@@ -122,7 +122,7 @@ export class ParserPanel {
 
     this.spacer = document.createElement("div");
     this.spacer.style.position = "relative";
-    this.spacer.style.width = "1px";
+    this.spacer.style.width = "100%";
 
     this.rowsBox = document.createElement("div");
     this.rowsBox.style.position = "absolute";
@@ -236,6 +236,7 @@ export class ParserPanel {
       const row = document.createElement("div");
       row.className = "can-row";
       row.dataset.rowIndex = String(i);
+      row.style.top = `${i * ROW_HEIGHT}px`;
       for (const value of [String(r.line), ...r.cells]) {
         const cell = document.createElement("div");
         cell.className = "can-cell";
