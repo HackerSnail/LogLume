@@ -170,7 +170,13 @@ fn scan_file(
         if matcher.matches(line) {
             let mut t = line.trim_end_matches('\r').to_string();
             if t.len() > LINE_TEXT_CAP {
-                t.truncate(LINE_TEXT_CAP);
+                // `truncate` requires a UTF-8 char boundary; step back from the
+                // byte cap so a multi-byte character is never cut in half.
+                let mut end = LINE_TEXT_CAP;
+                while !t.is_char_boundary(end) {
+                    end -= 1;
+                }
+                t.truncate(end);
             }
             batch.push(FifHit {
                 path: rel.clone(),
@@ -253,6 +259,23 @@ mod tests {
 
         assert!(FifMatcher::build("([", "regex", true).is_err());
         assert!(FifMatcher::build("", "literal", true).is_err());
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn unicode_long_line_truncates_at_char_boundary() {
+        let dir = std::env::temp_dir().join(format!("fif-utf8-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        // 167 x "中" is 501 bytes, so byte 500 falls inside the last char;
+        // "LogLume" makes the line a hit before truncation.
+        let line = format!("{}LogLume", "中".repeat(167));
+        write(&dir.join("cn.log"), line.as_bytes());
+        let m = FifMatcher::build("LogLume", "literal", true).unwrap();
+        let mut hits: Vec<FifHit> = Vec::new();
+        let stats = scan_dir(&dir, &m, 10_000, 1 << 20, &mut |b| hits.extend(b), &|| false);
+        assert_eq!(stats.hits, 1);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].text, "中".repeat(166));
         fs::remove_dir_all(&dir).ok();
     }
 
