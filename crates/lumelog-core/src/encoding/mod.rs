@@ -181,6 +181,20 @@ fn detect_utf16_without_bom(head: &[u8]) -> Option<EncodingLabel> {
     }
 }
 
+/// Whether the sample contains a complete GB18030 four-byte sequence.
+/// GB18030 encodes supplementary-plane characters as
+/// `81-FE 30-39 81-FE 30-39`; no other supported double-byte codec uses a
+/// digit as a trail byte, so a full group is unambiguous evidence of the
+/// wider label. This only inspects the already-bounded detection window.
+fn has_gb18030_four_byte(head: &[u8]) -> bool {
+    head.windows(4).any(|w| {
+        (0x81..=0xFE).contains(&w[0])
+            && (0x30..=0x39).contains(&w[1])
+            && (0x81..=0xFE).contains(&w[2])
+            && (0x30..=0x39).contains(&w[3])
+    })
+}
+
 /// Detect the encoding of a file from its leading bytes (spec §5.2).
 /// `head` is the first up-to-64KB of the file.
 pub fn detect(head: &[u8]) -> EncodingLabel {
@@ -240,6 +254,13 @@ pub fn detect(head: &[u8]) -> EncodingLabel {
                         }
                     }
                 }
+            }
+            // D-03: chardetng has no notion of GB18030's four-byte form and
+            // reports GBK for files containing `𠀀`. GBK decodes those bytes
+            // but rejects them on save, so promote the label here — after the
+            // Big5/Shift-JIS retry above has had its say.
+            if label == EncodingLabel::Gbk && has_gb18030_four_byte(head) {
+                return EncodingLabel::Gb18030;
             }
             return label;
         }
@@ -685,17 +706,11 @@ mod tests {
 
     #[test]
     fn detect_gb18030_four_byte_sample_stays_chinese() {
-        // E06's fixture uses a GB18030-only four-byte character (U+20000).
+        // D-03: a GB18030-only four-byte character (U+20000) must promote
+        // the label; GBK would decode the bytes but reject them on save.
         let text = "扩展字符 𠀀 测试\n";
         let raw = encoding_rs::GB18030.encode(text).0;
-        assert!(
-            matches!(
-                detect(&raw),
-                EncodingLabel::Gbk | EncodingLabel::Gb18030
-            ),
-            "GB18030 sample must stay Chinese, got {:?}",
-            detect(&raw)
-        );
+        assert_eq!(detect(&raw), EncodingLabel::Gb18030);
     }
 
     #[test]
