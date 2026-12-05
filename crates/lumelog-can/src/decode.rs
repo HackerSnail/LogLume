@@ -75,12 +75,37 @@ pub fn to_physical(raw_signed: i64, sig: &Signal) -> f64 {
     (raw_signed as f64) * sig.factor + sig.offset
 }
 
-/// Decode every signal of `msg` from `data`. Mux filtering (only the active
-/// multiplexed signals) happens downstream in the CLI / IPC layer; this returns
+/// Minimum number of payload bytes needed to read every bit of `sig`.
+/// The bit extractors stop at the end of `data` and leave missing bits as
+/// zero, so a signal that reaches past the frame would otherwise produce a
+/// plausible-looking but unfounded value.
+fn signal_required_bytes(sig: &Signal) -> usize {
+    let length = sig.length.min(64) as u64;
+    match sig.byte_order {
+        ByteOrder::LittleEndian => {
+            let last_bit = sig.start_bit as u64 + length.saturating_sub(1);
+            (last_bit / 8 + 1) as usize
+        }
+        ByteOrder::BigEndian => {
+            // Sawtooth: the first byte supplies `start_bit % 8 + 1` bits,
+            // then each further byte supplies eight.
+            let start_byte = sig.start_bit as u64 / 8;
+            let first_byte_bits = sig.start_bit as u64 % 8 + 1;
+            let remaining = length.saturating_sub(first_byte_bits);
+            (start_byte + 1 + (remaining + 7) / 8) as usize
+        }
+    }
+}
+
+/// Decode every signal of `msg` from `data`. Signals whose bits do not fit in
+/// `data` are skipped: a short DLC must not fabricate values from missing bits.
+/// Mux filtering (only the active multiplexed signals) happens downstream in
+/// the CLI / IPC layer; this returns
 /// all signals with `value_table` matches filled into `enum_text`.
 pub fn decode_signals(msg: &Message, data: &[u8]) -> Vec<SignalValue> {
     msg.signals
         .iter()
+        .filter(|sig| signal_required_bytes(sig) <= data.len())
         .map(|sig| {
             let raw_u = extract_raw(data, sig);
             let raw_i = if sig.is_signed { raw_to_signed(raw_u, sig.length) } else { raw_u as i64 };
@@ -96,4 +121,55 @@ pub fn decode_signals(msg: &Message, data: &[u8]) -> Vec<SignalValue> {
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dbc::parse_lenient;
+
+    const SAMPLE: &str = include_str!("../tests/data/sample.dbc");
+
+    fn message(name: &str) -> Message {
+        parse_lenient(SAMPLE)
+            .database
+            .messages
+            .into_iter()
+            .find(|m| m.name == name)
+            .expect("sample message")
+    }
+
+    #[test]
+    fn dlc_zero_yields_no_signals() {
+        let eng = message("EngineData");
+        assert!(decode_signals(&eng, &[]).is_empty());
+    }
+
+    #[test]
+    fn short_payload_keeps_only_signals_that_fit() {
+        let eng = message("EngineData");
+        // EngineSpeed needs bytes 0..1; CoolantTemp starts at byte 2.
+        let sigs = decode_signals(&eng, &[0x01, 0x02]);
+        let names: Vec<&str> = sigs.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, vec!["EngineSpeed"]);
+        assert_eq!(sigs[0].raw, 0x0201);
+    }
+
+    #[test]
+    fn full_payload_still_decodes_all_signals() {
+        let eng = message("EngineData");
+        let sigs = decode_signals(&eng, &[0xDE, 0xAD, 0xBE, 0xEF, 0, 0, 0, 0]);
+        let names: Vec<&str> = sigs.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, vec!["EngineSpeed", "CoolantTemp"]);
+        assert_eq!(sigs[0].raw, 0xADDE, "Intel @1 is little-endian: DE AD -> 0xADDE");
+        assert_eq!(sigs[1].raw, -66, "0xBE sign-extends to -66");
+    }
+
+    #[test]
+    fn motorola_short_payload_is_skipped() {
+        let ext = message("ExtFrame");
+        // SignalA is 7|16@0-, so it needs two bytes even though start_bit is 7.
+        assert!(decode_signals(&ext, &[0x12]).is_empty());
+        assert_eq!(decode_signals(&ext, &[0x12, 0x34]).len(), 1);
+    }
 }
