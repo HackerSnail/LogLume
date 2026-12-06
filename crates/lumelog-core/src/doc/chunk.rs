@@ -201,9 +201,31 @@ pub fn build_chunk(
     let mut text = String::new();
     let mut invalid_total = 0usize;
 
+    // UTF-16 decodes 2-byte code units. A byte-oriented line index (built
+    // before an encoding switch) cuts after `0x0A`, so LE spans start/end on
+    // odd offsets. Skip the leftover high byte at a start; at an end, pull in
+    // the high byte that follows the LF — unless we are already at EOF, where
+    // the incomplete unit is simply dropped.
+    let buffer_end = abs_start + bytes.len() as u64;
+    let align_utf16 = |start: u64, end: u64| {
+        if matches!(label, EncodingLabel::Utf16Le | EncodingLabel::Utf16Be) {
+            let start = (start + start % 2).min(buffer_end);
+            let end = end.min(buffer_end);
+            let end = if end % 2 == 1 {
+                if end < buffer_end { end + 1 } else { end - 1 }
+            } else {
+                end
+            };
+            (start, end.max(start))
+        } else {
+            (start, end)
+        }
+    };
+
     let mut li = start_line;
     while li < end_line {
-        let (ls, le) = index.line_range(li).unwrap_or((abs_start, abs_start));
+        let (raw_start, raw_end) = index.line_range(li).unwrap_or((abs_start, abs_start));
+        let (ls, le) = align_utf16(raw_start, raw_end);
         let mut seg = &bytes[to_rel(ls)..to_rel(le)];
         // Only the file's first line (span starting at offset 0) may carry a
         // BOM to strip; every other span is decoded region-wise so an interior
@@ -225,7 +247,8 @@ pub fn build_chunk(
             && li + 1 < end_line
         {
             li += 1;
-            let (_, le2) = index.line_range(li).unwrap_or((le, le));
+            let (_, next_end) = index.line_range(li).unwrap_or((le, le));
+            let (_, le2) = align_utf16(ls, next_end);
             raw_end = le2;
             seg = &bytes[to_rel(ls)..to_rel(le2)];
             dec = if ls == 0 {
@@ -291,6 +314,27 @@ mod tests {
         let c = build_chunk(&bytes, 0, &idx, EncodingLabel::Gbk, 0, idx.line_count());
         assert_eq!(c.text, text);
         assert_eq!(c.invalid_count, 0);
+    }
+
+    #[test]
+    fn utf16_byte_oriented_index_has_no_replacement() {
+        // Reproduces D-02: opening under a single-byte label builds a byte-
+        // oriented line index; switching to UTF-16 only replaces the label.
+        let text = "动力系统控制台台架测试数据记录\n错误 记录: 传感器异常\n";
+        for (label, little_endian) in [
+            (EncodingLabel::Utf16Le, true),
+            (EncodingLabel::Utf16Be, false),
+        ] {
+            let bytes: Vec<u8> = if little_endian {
+                text.encode_utf16().flat_map(|u| u.to_le_bytes()).collect()
+            } else {
+                text.encode_utf16().flat_map(|u| u.to_be_bytes()).collect()
+            };
+            let idx = build(&bytes).unwrap();
+            let c = build_chunk(&bytes, 0, &idx, label, 0, idx.line_count());
+            assert_eq!(c.text, text, "{label:?}");
+            assert_eq!(c.invalid_count, 0, "{label:?}");
+        }
     }
 
     #[test]

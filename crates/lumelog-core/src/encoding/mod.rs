@@ -126,6 +126,75 @@ pub struct Decoded {
     pub invalid_count: usize,
 }
 
+/// Heuristic for UTF-16 logs without a BOM. ASCII characters leave a `0x00`
+/// byte on every other code unit, so a strong even/odd NUL bias is a much
+/// better signal than chardetng (which reads the NULs as ISO-8859-1) or the
+/// strict UTF-8 pass (NUL is legal UTF-8, so pure ASCII UTF-16 looks UTF-8).
+fn detect_utf16_without_bom(head: &[u8]) -> Option<EncodingLabel> {
+    const MIN_SAMPLE: usize = 4;
+    const MIN_NULS: usize = 2;
+    const NUL_RATIO_PCT: usize = 25;
+    const PARITY_BIAS_PCT: usize = 80;
+    const PRINTABLE_RATIO_PCT: usize = 90;
+
+    if head.len() < MIN_SAMPLE {
+        return None;
+    }
+    let nul_even = head.iter().step_by(2).filter(|&&b| b == 0).count();
+    let nul_odd = head.iter().skip(1).step_by(2).filter(|&&b| b == 0).count();
+    let nuls = nul_even + nul_odd;
+    if nuls < MIN_NULS || nuls * 100 < head.len() * NUL_RATIO_PCT {
+        return None;
+    }
+    let label = if nul_odd * 100 > nuls * PARITY_BIAS_PCT {
+        EncodingLabel::Utf16Le
+    } else if nul_even * 100 > nuls * PARITY_BIAS_PCT {
+        EncodingLabel::Utf16Be
+    } else {
+        return None;
+    };
+    // A sample ending mid-code-unit is not clean UTF-16 evidence. Leave those
+    // truncated tails to the existing detector path (and to D-02) instead of
+    // changing how such files have always been decoded.
+    if head.len() % 2 != 0 {
+        return None;
+    }
+    let decoded = decode_all(label, head);
+    if decoded.invalid_count != 0 {
+        return None;
+    }
+    let total = decoded.text.chars().count();
+    if total == 0 {
+        return None;
+    }
+    // Newlines/tabs are normal in logs; only U+FFFD and other control chars
+    // count against the "printable" verdict.
+    let printable = decoded
+        .text
+        .chars()
+        .filter(|&c| matches!(c, '\n' | '\r' | '\t') || (!c.is_control() && c != '\u{FFFD}'))
+        .count();
+    if printable * 100 > total * PRINTABLE_RATIO_PCT {
+        Some(label)
+    } else {
+        None
+    }
+}
+
+/// Whether the sample contains a complete GB18030 four-byte sequence.
+/// GB18030 encodes supplementary-plane characters as
+/// `81-FE 30-39 81-FE 30-39`; no other supported double-byte codec uses a
+/// digit as a trail byte, so a full group is unambiguous evidence of the
+/// wider label. This only inspects the already-bounded detection window.
+fn has_gb18030_four_byte(head: &[u8]) -> bool {
+    head.windows(4).any(|w| {
+        (0x81..=0xFE).contains(&w[0])
+            && (0x30..=0x39).contains(&w[1])
+            && (0x81..=0xFE).contains(&w[2])
+            && (0x30..=0x39).contains(&w[3])
+    })
+}
+
 /// Detect the encoding of a file from its leading bytes (spec §5.2).
 /// `head` is the first up-to-64KB of the file.
 pub fn detect(head: &[u8]) -> EncodingLabel {
@@ -139,6 +208,11 @@ pub fn detect(head: &[u8]) -> EncodingLabel {
     }
     if head.starts_with(&[0xFE, 0xFF]) {
         return EncodingLabel::Utf16Be;
+    }
+    // 1b. BOM-less UTF-16: NUL parity is a stronger signal than either the
+    // UTF-8 pass (pure ASCII UTF-16 is valid UTF-8) or chardetng (NULs skew it).
+    if let Some(label) = detect_utf16_without_bom(head) {
+        return label;
     }
     // 2. strict UTF-8 over the head. A truncated sequence at the very end
     //    (error_len() == None) is just the 64KB window cutting a char in half —
@@ -180,6 +254,13 @@ pub fn detect(head: &[u8]) -> EncodingLabel {
                         }
                     }
                 }
+            }
+            // D-03: chardetng has no notion of GB18030's four-byte form and
+            // reports GBK for files containing `𠀀`. GBK decodes those bytes
+            // but rejects them on save, so promote the label here — after the
+            // Big5/Shift-JIS retry above has had its say.
+            if label == EncodingLabel::Gbk && has_gb18030_four_byte(head) {
+                return EncodingLabel::Gb18030;
             }
             return label;
         }
@@ -448,6 +529,46 @@ mod tests {
     }
 
     #[test]
+    fn detect_utf16le_without_bom() {
+        // Same 42-byte sample described in D-01 (report fixture).
+        let text = "UTF16LE 无BOM 第一行\n第二行\n";
+        let bytes: Vec<u8> = text
+            .encode_utf16()
+            .flat_map(|u| u.to_le_bytes())
+            .collect();
+        assert_eq!(bytes.len(), 42);
+        assert_eq!(detect(&bytes), EncodingLabel::Utf16Le);
+        assert_eq!(decode_all(EncodingLabel::Utf16Le, &bytes).text, text);
+    }
+
+    #[test]
+    fn detect_utf16be_without_bom() {
+        let text = "UTF16LE 无BOM 第一行\n第二行\n";
+        let bytes: Vec<u8> = text
+            .encode_utf16()
+            .flat_map(|u| u.to_be_bytes())
+            .collect();
+        assert_eq!(detect(&bytes), EncodingLabel::Utf16Be);
+        assert_eq!(decode_all(EncodingLabel::Utf16Be, &bytes).text, text);
+    }
+
+    #[test]
+    fn detect_pure_ascii_utf16_without_bom_beats_utf8() {
+        // NUL is legal UTF-8, so the strict UTF-8 pass alone calls this UTF-8.
+        let text = "hello world\nsecond line\n";
+        let le: Vec<u8> = text
+            .encode_utf16()
+            .flat_map(|u| u.to_le_bytes())
+            .collect();
+        let be: Vec<u8> = text
+            .encode_utf16()
+            .flat_map(|u| u.to_be_bytes())
+            .collect();
+        assert_eq!(detect(&le), EncodingLabel::Utf16Le);
+        assert_eq!(detect(&be), EncodingLabel::Utf16Be);
+    }
+
+    #[test]
     fn detect_utf8_strict_beats_chardetng() {
         // "中文" in UTF-8 is valid UTF-8 and would otherwise confuse a
         // statistical detector; step 2 must win.
@@ -585,17 +706,11 @@ mod tests {
 
     #[test]
     fn detect_gb18030_four_byte_sample_stays_chinese() {
-        // E06's fixture uses a GB18030-only four-byte character (U+20000).
+        // D-03: a GB18030-only four-byte character (U+20000) must promote
+        // the label; GBK would decode the bytes but reject them on save.
         let text = "扩展字符 𠀀 测试\n";
         let raw = encoding_rs::GB18030.encode(text).0;
-        assert!(
-            matches!(
-                detect(&raw),
-                EncodingLabel::Gbk | EncodingLabel::Gb18030
-            ),
-            "GB18030 sample must stay Chinese, got {:?}",
-            detect(&raw)
-        );
+        assert_eq!(detect(&raw), EncodingLabel::Gb18030);
     }
 
     #[test]
