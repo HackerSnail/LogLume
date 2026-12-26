@@ -9,6 +9,7 @@
 import { createTable, getCoreRowModel, type ColumnDef, type Table, type TableState } from "@tanstack/table-core";
 import type { ParserRow } from "./ipc";
 import { visibleWindow, ROW_HEIGHT } from "./listview";
+import { VirtualScroll } from "./virtualscroll";
 
 export interface ParserColumnSpec {
   key: string;
@@ -70,7 +71,7 @@ export class ParserPanel {
   private rowsBox!: HTMLElement;
   private statusEl!: HTMLElement;
 
-  private scrollScheduled = false;
+  private scroll!: VirtualScroll;
   private destroyed = false;
 
   constructor(host: HTMLElement, opts: ParserPanelOpts) {
@@ -81,6 +82,11 @@ export class ParserPanel {
   private opts: ParserPanelOpts;
 
   attachStore(store: RowStore): void {
+    if (this.store !== store) {
+      this.cachedRev = -1;
+      this.scroll.scrollTo(0);
+      this.bodyScroller.scrollLeft = 0;
+    }
     this.store = store;
     this.forceRepaint = true;
     this.render();
@@ -99,6 +105,7 @@ export class ParserPanel {
 
   destroy(): void {
     this.destroyed = true;
+    this.scroll.destroy();
     this.root.remove();
   }
 
@@ -106,7 +113,7 @@ export class ParserPanel {
 
   private buildSkeleton(host: HTMLElement): void {
     this.root = document.createElement("div");
-    this.root.className = "canpanel";
+    this.root.className = "canpanel parser-grid";
 
     const toolbar = document.createElement("div");
     toolbar.className = "can-toolbar";
@@ -116,11 +123,14 @@ export class ParserPanel {
 
     const scroller = document.createElement("div");
     scroller.className = "can-scroll";
+    scroller.tabIndex = 0;
+    scroller.setAttribute("aria-label", "解析表格");
     scroller.style.position = "relative";
     scroller.style.overflow = "auto";
     this.bodyScroller = scroller;
 
     this.spacer = document.createElement("div");
+    this.spacer.className = "parser-spacer";
     this.spacer.style.position = "relative";
     this.spacer.style.width = "100%";
 
@@ -134,10 +144,10 @@ export class ParserPanel {
     this.thead = document.createElement("div");
     this.thead.className = "can-thead";
 
-    scroller.addEventListener("scroll", () => this.onScroll());
-
-    this.root.append(toolbar, this.thead, scroller);
+    scroller.prepend(this.thead);
+    this.root.append(toolbar, scroller);
     host.append(this.root);
+    this.scroll = new VirtualScroll(scroller, this.spacer, ROW_HEIGHT, () => this.render(), this.thead);
   }
 
   // ---- column model (table-core) --------------------------------------------
@@ -198,13 +208,9 @@ export class ParserPanel {
       this.cachedCols = this.columns;
     }
     const n = store ? store.length : 0;
-    this.spacer.style.height = `${Math.max(n, 1) * ROW_HEIGHT}px`;
-
-    const { first, last } = visibleWindow(
-      this.bodyScroller.scrollTop,
-      this.bodyScroller.clientHeight,
-      n,
-    );
+    this.scroll.update(Math.max(n, 1) * ROW_HEIGHT);
+    const { first, last } = visibleWindow(this.scroll.top, this.scroll.height, n, ROW_HEIGHT, 16);
+    this.rowsBox.style.transform = `translateY(${this.scroll.position(first * ROW_HEIGHT)}px)`;
     if (dataChanged || this.forceRepaint || first !== this.lastFirst || last !== this.lastLast) {
       this.paintRows(store ? store.all() : [], first, last);
       this.lastFirst = first;
@@ -214,6 +220,10 @@ export class ParserPanel {
   }
 
   private renderHeader(table: Table<ParserRow>): void {
+    const width = 84 + 130 * this.columns.length;
+    const widths = this.columns.length ? `84px repeat(${this.columns.length}, minmax(130px, 1fr))` : "1fr";
+    this.bodyScroller.style.setProperty("--parser-width", width + "px");
+    this.bodyScroller.style.setProperty("--parser-cols", widths);
     this.thead.textContent = "";
     const hrow = document.createElement("div");
     hrow.className = "can-hrow";
@@ -236,11 +246,12 @@ export class ParserPanel {
       const row = document.createElement("div");
       row.className = "can-row";
       row.dataset.rowIndex = String(i);
-      row.style.top = `${i * ROW_HEIGHT}px`;
-      for (const value of [String(r.line), ...r.cells]) {
+      row.style.top = `${(i - first) * ROW_HEIGHT}px`;
+      for (const value of [String(r.line), ...this.columns.map((_, j) => r.cells[j] ?? "")]) {
         const cell = document.createElement("div");
         cell.className = "can-cell";
         cell.textContent = value === "" ? "–" : value;
+        cell.title = value;
         row.append(cell);
       }
       row.addEventListener("click", () => this.opts.onRowActivate(r.line));
@@ -249,14 +260,4 @@ export class ParserPanel {
     this.rowsBox.append(frag);
   }
 
-  // ---- scroll plumbing (mirrors canpanel/listview) ---------------------------
-
-  private onScroll(): void {
-    if (this.scrollScheduled) return;
-    this.scrollScheduled = true;
-    requestAnimationFrame(() => {
-      this.scrollScheduled = false;
-      this.paintNow();
-    });
-  }
 }

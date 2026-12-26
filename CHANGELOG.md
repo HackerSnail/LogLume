@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-26 — 超长日志和表格可滚到末行，Ctrl+G 支持相对行数、百分比和行列
+
+**Files:** `app/frontend/src/{virtualscroll,virtualscroll.test,jump,jump.test,listview,listview-dom.test,canpanel,canpanel.test,parserpanel,parserpanel.test,main}.ts`、`styles.css`、`README.md`、`docs/features.md` 和 `CHANGELOG.md`。
+**Why:** Windows 150% 缩放下，300 万行日志的原生滚动条只能到第 1,118,681 行。三个列表共用有限高度的滚动条和精确的逻辑行位置，按窗口取数，防止迟到请求清空已返回的缓存页。稳定固定行号、解析表头、末帧展开和尺寸变化时的尾追。Ctrl+G 增加整串校验、当前行提示、相对位置、百分比、末行及编辑器行列跳转，拦截 CodeMirror 的同键查找。
+**验证:** `virtualscroll.test.ts` 覆盖 3,000 万行、整数像素舍入和浏览器先钳制滚动位置的 resize 回归（修前失败），`listview-dom.test.ts` 覆盖快速跳回、稀疏结果与追加。前端 `npm run build`、`npm test` 356 例通过，`cargo test --locked --workspace` 481 通过、1 个手动基准忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings` 通过。Windows WebView2 打开 228,000,012 字节 / 3,000,001 行日志，定位 2,500,001、滚轮 120px 前进 6 行、横向滚动 80px 行号固定、End 和 710×455→1100×716 缩放均看到末行。编辑器 25:7、+2、50%、末行通过。另用 120 万条内存记录分别验证 CAN 和解析表格的末行、详情与表头对齐，并回归真实 2,400 帧的筛选和下钻。未在 macOS 或 Linux 图形环境实测。
+
 ## 2026-12-26 — 修复多标签正文错位、UTF-16 分块索引和日志追加
 
 **Files:** `crates/lumelog-core/{Cargo.toml,src/{bin/lumelog,doc/{chunk,file,line_index},encoding/mod}.rs,tests/{docfile,cli_smoke}.rs}`、`Cargo.lock`，`app/src-tauri/src/{commands,dto}.rs`，`app/frontend/src/{ipc,listview,listview-dom.test,main,tabs,tabs.test}.ts`、`styles.css`、`docs/features.md` 和 `CHANGELOG.md`。

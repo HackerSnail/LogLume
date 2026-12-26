@@ -1,8 +1,6 @@
 //! Read-only virtual list for large files (spec §4.3, >200 MB path). Renders a
-//! fixed-row-height window (visible ± `OVERSCAN` lines) and requests exactly one
-//! `doc_chunk` per window move — the whole file is never resident. Rows are
-//! absolutely positioned against a full-height spacer, so a 1 GiB log scrolls
-//! smoothly while only a few thousand line strings exist at a time.
+//! fixed-row-height window (visible ± `OVERSCAN` lines) with bounded prefetch.
+//! A scaled scrollbar allows exact jumps past the browser's layout limit.
 //!
 //! Two view modes (M3 spec §4.2):
 //!   * **contiguous** (default) — row slot k === original line k; text fetched
@@ -18,6 +16,7 @@
 //! scenario (`selectedLines()` returns original 0-based indices).
 
 import type { TabView } from "./tabs";
+import { VirtualScroll } from "./virtualscroll";
 import type { Cu16Range, IndexedText, LineHit } from "./ipc";
 
 /** Fixed row height in px — the scroll↔line mapping is arithmetic, not binary. */
@@ -47,6 +46,8 @@ export interface ListViewOpts {
   onInvalidCount?: (count: number) => void;
   /** Report scroll position (px) and max scroll after each scroll (tail follow). */
   onScrollTop?: (top: number, maxScroll: number) => void;
+  /** Pin the live tail while layout changes, unless the user has paused. */
+  followEnd?: () => boolean;
 }
 
 /** True when the viewport is within `threshold` px of the bottom (0 max => true). */
@@ -127,6 +128,7 @@ export class ListView implements TabView {
 
   private readonly spacer: HTMLElement;
   private readonly rows: HTMLElement;
+  private readonly scroll: VirtualScroll;
   private readonly opts: ListViewOpts;
 
   /** Cache of original line index → text; shared by both view modes. */
@@ -169,7 +171,7 @@ export class ListView implements TabView {
 
     this.spacer = document.createElement("div");
     this.spacer.style.position = "relative";
-    this.spacer.style.width = "1px"; // width driven by the host; 1px keeps a valid box
+    this.spacer.style.width = "100%";
 
     this.rows = document.createElement("div");
     this.rows.style.position = "absolute";
@@ -178,7 +180,7 @@ export class ListView implements TabView {
     this.spacer.append(this.rows);
     this.root.append(this.spacer);
 
-    this.root.addEventListener("scroll", () => this.onScroll());
+    this.scroll = new VirtualScroll(this.root, this.spacer, ROW_HEIGHT, (moved) => this.onScroll(moved), undefined, opts.followEnd);
     this.rows.addEventListener("mousedown", (e) => this.onRowMouseDown(e));
     this.refresh();
   }
@@ -226,6 +228,10 @@ export class ListView implements TabView {
     return sel !== null && line >= sel.from && line <= sel.to;
   }
 
+  hasVisibleLines(): boolean {
+    return this.viewTotal() > 0;
+  }
+
   /** Number of slots in the current view (subset length, or full line count). */
   private viewTotal(): number {
     if (this.hits && this.hideNon) return this.hits.length;
@@ -235,7 +241,8 @@ export class ListView implements TabView {
   /** Re-measure total height and (re)render — call after open + on index progress. */
   refresh(): void {
     const total = this.viewTotal();
-    this.spacer.style.height = `${Math.max(total, 1) * ROW_HEIGHT}px`;
+    this.scroll.update(Math.max(total, 1) * ROW_HEIGHT);
+    this.root.style.setProperty("--line-digits", String(Math.max(5, String(this.opts.totalLines()).length)));
     this.render(true);
   }
 
@@ -277,17 +284,25 @@ export class ListView implements TabView {
 
   /** Current vertical scroll offset (px) — kept across an external reload. */
   scrollTop(): number {
-    return this.root.scrollTop;
+    return this.scroll.top;
   }
 
-  /** Restore a scroll offset after a reload; the scroll event repaints. */
+  /** Original 0-based line at the top of the viewport, including in a subset. */
+  topLine(): number {
+    const slot = Math.min(Math.floor(this.scroll.top / ROW_HEIGHT), Math.max(0, this.viewTotal() - 1));
+    return this.hideNon ? this.hits?.[slot]?.line ?? 0 : slot;
+  }
+
+  /** Restore a scroll offset after a reload, even for subpixel native jumps. */
   setScrollTop(px: number): void {
-    this.root.scrollTop = Math.max(0, px);
+    this.scroll.scrollTo(px);
+    this.opts.onScrollTop?.(this.scroll.top, this.maxScrollTop());
+    this.render(true);
   }
 
   /** Highest scrollable offset (0 when the content fits). */
   maxScrollTop(): number {
-    return Math.max(0, this.root.scrollHeight - this.root.clientHeight);
+    return this.scroll.max;
   }
 
   /** Pin the viewport to the newest lines (tail follow). */
@@ -295,19 +310,17 @@ export class ListView implements TabView {
     // A hidden tab has no layout (clientHeight 0); scrolling it would clamp to 0
     // and lose the pinned position when it becomes visible again.
     if (this.root.clientHeight === 0) return;
-    this.root.scrollTop = this.maxScrollTop();
-    this.render(true);
+    this.setScrollTop(this.maxScrollTop());
   }
 
   /** Bring a slot into view: subset mode uses the slot index, plain mode the
    *  line index. Used by F3/Shift+F3 (caller tracks which hit index is current). */
   scrollToHit(hitIndex: number): void {
-    if (!this.hits) return;
+    if (!this.hits?.length) return;
     const slot = this.hideNon
       ? Math.min(Math.max(0, hitIndex), this.hits.length - 1)
       : this.hits[Math.min(Math.max(0, hitIndex), this.hits.length - 1)].line;
-    this.root.scrollTop = slot * ROW_HEIGHT;
-    this.render(true);
+    this.setScrollTop(slot * ROW_HEIGHT);
   }
 
   /** Bring an absolute (0-based) line into view; keeps it near the top. In
@@ -315,14 +328,12 @@ export class ListView implements TabView {
    *  jump/F3 locate by `hits`, not raw line count). */
   scrollToLine(zeroBasedLine: number): void {
     if (this.hits && this.hideNon && this.hits.length) {
-      this.root.scrollTop = this.slotForLine(zeroBasedLine) * ROW_HEIGHT;
-      this.render(true);
+      this.setScrollTop(this.slotForLine(zeroBasedLine) * ROW_HEIGHT);
       return;
     }
     const total = this.opts.totalLines();
     const line = Math.min(Math.max(0, zeroBasedLine), Math.max(0, total - 1));
-    this.root.scrollTop = line * ROW_HEIGHT;
-    this.render(true);
+    this.setScrollTop(line * ROW_HEIGHT);
   }
 
   /** Subset mode: first slot whose original line is >= `line` (clamped); hits
@@ -332,7 +343,7 @@ export class ListView implements TabView {
     let lo = 0;
     let hi = hits.length;
     while (lo < hi) {
-      const mid = (lo + hi) >> 1;
+      const mid = Math.floor((lo + hi) / 2);
       if (hits[mid].line < line) lo = mid + 1;
       else hi = mid;
     }
@@ -346,9 +357,8 @@ export class ListView implements TabView {
    * timer, so a fast scroll never strands the flash class on the wrong row.
    */
   revealLine(index0: number): void {
+    this.flashIndex = this.hideNon && this.hits?.length ? this.hits[this.slotForLine(index0)].line : index0;
     this.scrollToLine(index0);
-    this.flashIndex = index0;
-    this.render(true);
     window.clearTimeout(this.flashTimer);
     this.flashTimer = window.setTimeout(() => {
       this.flashIndex = -1;
@@ -363,11 +373,13 @@ export class ListView implements TabView {
   }
 
   focus(): void {
+    this.refresh();
     this.root.focus();
   }
 
   destroy(): void {
     this.destroyed = true;
+    this.scroll.destroy();
     window.clearTimeout(this.flashTimer);
     this.cache.clear();
     this.root.remove();
@@ -375,8 +387,8 @@ export class ListView implements TabView {
 
   // ---- internals --------------------------------------------------------------
 
-  private onScroll(): void {
-    this.opts.onScrollTop?.(this.root.scrollTop, this.maxScrollTop());
+  private onScroll(moved: boolean): void {
+    if (moved) this.opts.onScrollTop?.(this.scroll.top, this.maxScrollTop());
     if (this.scrollScheduled) return;
     this.scrollScheduled = true;
     requestAnimationFrame(() => {
@@ -393,8 +405,14 @@ export class ListView implements TabView {
   private render(force: boolean): void {
     const subset = this.hits !== null && this.hideNon;
     const total = this.viewTotal();
-    const { first, last } = visibleWindow(this.root.scrollTop, this.root.clientHeight, total);
-    if (!force && first === this.renderFirst && last === this.renderLast) return;
+    const { first, last } = visibleWindow(this.scroll.top, this.scroll.height, total);
+    if (!force && first === this.renderFirst && last === this.renderLast) {
+      this.positionRows(first);
+      return;
+    }
+    // Returning to an already cached range must also supersede an unfinished
+    // read for a distant window. No new IPC is issued in that case.
+    this.seq++;
     this.renderFirst = first;
     this.renderLast = last;
 
@@ -416,20 +434,22 @@ export class ListView implements TabView {
     const indexed = Math.min(this.opts.indexedLines(), total);
     const needEnd = Math.min(last, indexed);
     if (needEnd > first && (first < this.cacheStart || needEnd > this.cacheEnd)) {
-      void this.fetchAndRender(first, needEnd);
+      // Read past both edges, so a short wheel movement can reuse this page.
+      void this.fetchAndRender(Math.max(0, first - OVERSCAN), Math.min(indexed, needEnd + OVERSCAN));
       return;
     }
     this.paint(first, last, indexed);
   }
 
   private async fetchSubsetAndRender(indices: number[]): Promise<void> {
-    const mySeq = ++this.seq;
+    const mySeq = this.seq;
     const load = this.opts.loadLines;
     if (!load) return;
     let res: { lines: IndexedText[]; invalidCount: number };
     try {
       res = await load(indices);
     } catch {
+      if (this.destroyed || mySeq !== this.seq) return;
       this.renderFirst = -1;
       this.renderLast = -1;
       return;
@@ -438,18 +458,36 @@ export class ListView implements TabView {
     this.opts.onInvalidCount?.(res.invalidCount); // spec §5.4 persistent ⚠ in filtered view
     for (const it of res.lines) this.cache.set(it.index, it.text);
     const total = this.viewTotal();
-    const w = visibleWindow(this.root.scrollTop, this.root.clientHeight, total);
-    this.renderFirst = w.first;
-    this.renderLast = w.last;
+    const w = visibleWindow(this.scroll.top, this.scroll.height, total);
+    // A sparse scan can cover millions of hits. Only retain this page and
+    // invalidate the old contiguous cache bounds when evicting those entries.
+    if (this.cache.size > Math.max(1024, 3 * (w.last - w.first))) {
+      const page = new Map<number, string>();
+      if (this.hits) {
+        for (let i = w.first; i < w.last; i++) {
+          const line = this.hits[i].line;
+          const text = this.cache.get(line);
+          if (text !== undefined) page.set(line, text);
+        }
+      }
+      this.cache = page;
+      this.cacheStart = this.cacheEnd = -1;
+    }
+    // Native scrolling can happen before the queued animation frame.
+    if (w.first !== this.renderFirst || w.last !== this.renderLast) {
+      this.render(true);
+      return;
+    }
     if (this.hits && this.hideNon) this.paintSubset(w.first, w.last, this.hits);
   }
 
   private async fetchAndRender(first: number, needEnd: number): Promise<void> {
-    const mySeq = ++this.seq;
+    const mySeq = this.seq;
     let res: { first: number; lines: string[]; invalidCount: number };
     try {
       res = await this.opts.loadWindow(first, needEnd - first);
     } catch {
+      if (this.destroyed || mySeq !== this.seq) return;
       // A failed fetch must not leave `renderFirst/renderLast` claiming the
       // window is painted: the next scroll into the same range would hit the
       // `!force && first===renderFirst && last===renderLast` short-circuit and
@@ -466,9 +504,12 @@ export class ListView implements TabView {
     this.cacheStart = res.first;
     this.cacheEnd = gotEnd;
     const total = this.viewTotal();
-    const w = visibleWindow(this.root.scrollTop, this.root.clientHeight, total);
-    this.renderFirst = w.first;
-    this.renderLast = w.last;
+    const w = visibleWindow(this.scroll.top, this.scroll.height, total);
+    // Native scrolling can happen before the queued animation frame.
+    if (w.first !== this.renderFirst || w.last !== this.renderLast) {
+      this.render(true);
+      return;
+    }
     this.paint(w.first, w.last, Math.min(this.opts.indexedLines(), total));
   }
 
@@ -491,9 +532,13 @@ export class ListView implements TabView {
     }
   }
 
+  private positionRows(first: number): void {
+    this.rows.style.transform = `translateY(${this.scroll.position(first * ROW_HEIGHT)}px)`;
+  }
+
   /** Build the DOM rows for slots `[first, last)` in subset mode. */
   private paintSubset(first: number, last: number, hits: LineHit[]): void {
-    this.rows.style.transform = `translateY(${first * ROW_HEIGHT}px)`;
+    this.positionRows(first);
     this.rows.textContent = "";
     const frag = document.createDocumentFragment();
     for (let k = first; k < last; k++) {
@@ -521,7 +566,7 @@ export class ListView implements TabView {
 
   /** Build the DOM rows for `[first, last)` in contiguous mode. */
   private paint(first: number, last: number, indexed: number): void {
-    this.rows.style.transform = `translateY(${first * ROW_HEIGHT}px)`;
+    this.positionRows(first);
     this.rows.textContent = "";
     const frag = document.createDocumentFragment();
     for (let line = first; line < last; line++) {

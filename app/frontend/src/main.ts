@@ -124,6 +124,7 @@ import {
   type NamedMacro,
 } from "./editortools";
 import { ListView, isNearBottom } from "./listview";
+import { columnOffset, parseJump } from "./jump";
 import { CanPanel, FrameStore } from "./canpanel";
 import { CanFilterBar } from "./canfields";
 import { type CanFilter } from "./canfilter";
@@ -276,6 +277,7 @@ let inspectorCollapsed = false;
 
 const tabs = new TabStrip(tabsEl, {
   onActivate: (id) => {
+    document.getElementById("jump-panel")?.remove();
     hideSearchPanel(); // stale hit rows belong to the previous doc — drop the panel
     saveSession();
     if (id >= 0 && blfView) {
@@ -3943,6 +3945,10 @@ function mountList(info: DocInfo, path: string): void {
       }
     },
     onScrollTop: (top, maxScroll) => onListScroll(info.docId, top, maxScroll),
+    followEnd: () => {
+      const state = followStates.get(info.docId);
+      return !!state?.on && !state.paused;
+    },
   });
   followStates.set(info.docId, { on: false, paused: false });
   if (info.totalLines === null) indexing.add(info.docId);
@@ -4952,61 +4958,87 @@ function hideSearchPanel(): void {
   if (panel) panel.style.display = "none";
 }
 
-function jumpToLine(zeroBasedLine: number): void {
-  const a = tabs.active();
-  if (!a) return;
-  const handle = editors.get(a.info.docId);
-  if (handle) {
-    const st = handle.view.state;
-    const line = Math.min(Math.max(1, zeroBasedLine + 1), st.doc.lines);
-    const pos = st.doc.line(line).from;
-    handle.view.dispatch({ selection: { anchor: pos }, scrollIntoView: true });
-    handle.view.focus();
-    return;
-  }
-  lists.get(a.info.docId)?.scrollToLine(zeroBasedLine); // read-only list
-}
-
-/** Ctrl+G: a small inline go-to-line box (not `window.prompt` — unreliable on
- *  WKWebView / webkit2gtk, the same reason the search panel uses an `<input>`). */
+/** Inline Ctrl+G box shared by the editable and virtual views. */
 function openJumpPrompt(): void {
-  if (!tabs.active()) {
+  const active = tabs.active();
+  if (!active) {
     toastMsg("请先打开一个文档");
     return;
   }
-  const existing = document.getElementById("jump-panel");
+  const existing = document.querySelector<HTMLInputElement>("#jump-panel input");
   if (existing) {
-    (existing.querySelector("input") as HTMLInputElement | null)?.focus();
+    existing.focus();
+    existing.select();
     return;
   }
+  const id = active.info.docId;
+  const handle = editors.get(id);
+  const list = lists.get(id);
+  const position = () => {
+    const state = handle?.view.state;
+    return state
+      ? { current: state.doc.lineAt(state.selection.main.head).number, total: state.doc.lines }
+      : { current: (list?.topLine() ?? 0) + 1, total: docStates.get(id)?.totalLines ?? 0 };
+  };
   const panel = document.createElement("div");
   panel.id = "jump-panel";
   panel.className = "jump-panel";
+  panel.setAttribute("role", "dialog");
+  panel.setAttribute("aria-label", "跳转到行");
   const input = document.createElement("input");
   input.type = "text";
-  input.inputMode = "numeric";
-  input.placeholder = "跳转到行号";
-  const go = document.createElement("button");
-  go.textContent = "跳转";
-  const close = () => panel.remove();
-  const submit = () => {
-    const n = Number.parseInt(input.value, 10);
-    if (Number.isFinite(n) && n >= 1) {
-      jumpToLine(n - 1); // jumpToLine takes a 0-based line
-      close();
-    } else {
-      toastMsg("请输入有效行号（≥1）");
-    }
+  input.placeholder = handle ? "行号或行:列" : "原始行号";
+  input.setAttribute("aria-label", "跳转位置");
+  input.setAttribute("aria-describedby", "jump-hint");
+  const hint = document.createElement("div");
+  hint.id = "jump-hint";
+  hint.setAttribute("aria-live", "polite");
+  const showHint = () => {
+    const { current, total } = position();
+    input.removeAttribute("aria-invalid");
+    hint.textContent = `当前 ${current} / ${total} 行 · 可输入 +20、-5、50% 或末行`;
   };
-  go.addEventListener("click", submit);
-  input.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !isIMEEvent(e)) submit();
+  showHint();
+  input.addEventListener("input", showHint);
+  const close = () => {
+    panel.remove();
+    if (tabs.active()?.info.docId !== id) return;
+    if (handle) handle.view.focus();
+    else list?.root.focus({ preventScroll: true });
+  };
+  const submit = () => {
+    if (tabs.active()?.info.docId !== id) return close();
+    const { current, total } = position();
+    const target = parseJump(input.value, current, total, !!handle);
+    if (!target || (list && !list.hasVisibleLines())) {
+      input.setAttribute("aria-invalid", "true");
+      hint.textContent = list && !list.hasVisibleLines() ? "当前没有可见行，请先调整行过滤"
+        : `请输入 1 至 ${total} 的行号、相对行数或 0% 至 100%`;
+      input.focus();
+      input.select();
+      return;
+    }
+    if (handle) {
+      const line = handle.view.state.doc.line(target.line);
+      const pos = line.from + columnOffset(line.text, target.column);
+      handle.view.dispatch({ selection: { anchor: pos }, scrollIntoView: true });
+      updatePos(handle);
+    } else {
+      list?.revealLine(target.line - 1);
+    }
+    close();
+  };
+  panel.addEventListener("keydown", (e) => {
+    if (isIMEEvent(e)) return;
+    if (e.key === "Enter" && e.target === input) submit();
     else if (e.key === "Escape") close();
+    else return;
+    e.preventDefault();
+    e.stopPropagation();
   });
-  panel.append(input, go);
+  panel.append(input, mkBtn("跳转", "转到指定位置", submit), mkBtn("取消", "关闭跳转框", close), hint);
   document.getElementById("app")?.append(panel);
   input.focus();
-  input.select();
 }
 
 /** Single action source: palette rows, the keymap modal and dispatch all use it. */
@@ -5607,6 +5639,16 @@ function setBusy(b: boolean): void {
 }
 
 function registerShortcuts(): void {
+  // CodeMirror maps Mod-g to "next match". Handle the configured go-to
+  // gesture first, otherwise it changes the selection before the dialog opens.
+  window.addEventListener("keydown", (e) => {
+    if (keymapModalOpen || scriptModalOpen || aiModalOpen || isIMEEvent(e)) return;
+    const accel = eventToAccel(e);
+    if (!accel || keymapState.accelToAction[accel] !== "jump") return;
+    e.preventDefault();
+    e.stopPropagation();
+    openJumpPrompt();
+  }, true);
   window.addEventListener("keydown", (e) => {
     if (keymapModalOpen || scriptModalOpen || aiModalOpen) return; // a modal owns the keyboard
     if (e.key === "F3") {

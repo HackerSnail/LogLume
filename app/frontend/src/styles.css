@@ -2600,7 +2600,8 @@ html[data-tauri-platform="mac"] .win-btns {
 }
 .list-row {
   display: flex;
-  width: 100%;
+  min-width: 100%;
+  width: max-content;
 }
 .list-row:hover {
   background: var(--hover);
@@ -2611,8 +2612,12 @@ html[data-tauri-platform="mac"] .win-btns {
 }
 .list-gutter {
   flex: 0 0 auto;
-  min-width: 6ch;
-  padding-right: 12px;
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: var(--bg);
+  min-width: calc(var(--line-digits, 5) * 1ch + 20px);
+  padding: 0 12px 0 8px;
   text-align: right;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
@@ -2780,11 +2785,13 @@ html[data-tauri-platform="mac"] .win-btns {
  * fill, 1px border, 8px radius, 0 4 16 shadow, 8px padding. */
 .jump-panel {
   position: fixed;
-  left: 50%;
+  inset-inline: 0;
+  margin-inline: auto;
   top: 48px;
-  transform: translateX(-50%);
   z-index: var(--z-find);
-  display: flex;
+  display: grid;
+  width: min(390px, calc(100vw - 24px));
+  grid-template-columns: minmax(0, 1fr) auto auto;
   align-items: center;
   gap: 6px;
   padding: 8px;
@@ -2794,9 +2801,11 @@ html[data-tauri-platform="mac"] .win-btns {
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.16);
   animation: fade-up var(--dur-2) var(--ease-out);
 }
-.jump-panel input {
-  width: 10ch;
-}
+.jump-panel input { width: 100%; min-width: 0; }
+.jump-panel button { min-height: 28px; padding-inline: 10px; }
+.jump-panel button:first-of-type { background: var(--accent); color: var(--bg); }
+#jump-hint { grid-column: 1 / -1; color: var(--muted); font-size: 12px; }
+.jump-panel input[aria-invalid] ~ #jump-hint { color: var(--danger, #c54a4a); }
 
 /* Ctrl+Shift+P command palette. NoteLume ships no palette, so the shell is
  * derived from its two floating layers: `.nl-prompt` (bg/1px/radius 10/padding
@@ -3281,6 +3290,17 @@ html[data-tauri-platform="mac"] .win-btns {
 .can-row:hover {
   background: var(--hover);
 }
+.parser-grid .can-thead, .parser-grid .parser-spacer {
+  width: 100%;
+  min-width: var(--parser-width);
+}
+.parser-grid .can-thead { position: sticky; top: 0; z-index: 1; }
+.parser-grid .can-hrow, .parser-grid .can-row {
+  display: grid;
+  grid-template-columns: var(--parser-cols);
+}
+.parser-grid .can-cell { min-width: 0; }
+.parser-grid .can-scroll:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
 
 /* ---- AI settings (feat/ai-assist) ----------------------------------------- */
 .ai-box {

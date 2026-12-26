@@ -89,6 +89,28 @@ function setup() {
 }
 
 describe("CAN frames and statistics", () => {
+  it("reveals the last detail cleanly beyond the spacer limit and keeps keyboard selection", async () => {
+    const { host, store, panel } = setup();
+    const grid = host.querySelector<HTMLElement>(".can-scroll")!;
+    Object.defineProperty(grid, "clientHeight", { value: 240 });
+    store.push(Array(340_000).fill(frame(4)));
+    store.push([frame(340_004)]);
+    await new Promise(requestAnimationFrame);
+    const key = (key: string) => grid.dispatchEvent(new KeyboardEvent("keydown", { key, cancelable: true }));
+    key("End");
+    key(" ");
+    await new Promise(requestAnimationFrame);
+    const selected = host.querySelector<HTMLElement>(".can-row[aria-selected=true]")!;
+    expect(selected.dataset.lineNumber).toBe("340004");
+    const detail = host.querySelector<HTMLElement>(".can-signals")!;
+    const offset = parseFloat(detail.parentElement!.style.transform.replace("translateY(", ""));
+    expect(offset + parseFloat(detail.style.top) + parseFloat(detail.style.height)).toBeCloseTo(grid.scrollTop + 240);
+    key("PageUp");
+    await new Promise(requestAnimationFrame);
+    expect(host.querySelector<HTMLElement>(".can-row[aria-selected=true]")!.dataset.frameIndex).toBe("339994");
+    panel.destroy();
+  });
+
   it("copies all groups, drills down and restores the original filter", async () => {
     const { panel, host, button, opts } = setup();
     panel.setFilter({ dataHex: "DE" });

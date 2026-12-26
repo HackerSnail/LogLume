@@ -42,6 +42,28 @@ describe("RowStore", () => {
 });
 
 describe("ParserPanel", () => {
+  it("reaches the final row past the spacer limit and resets on a different store", async () => {
+    const { host, panel } = mount();
+    const grid = host.querySelector<HTMLElement>(".can-scroll")!;
+    Object.defineProperty(grid, "clientHeight", { value: 240 });
+    const store = new RowStore();
+    store.push([...Array(400_100).fill({ line: 1, cells: ["first"] }), { line: 400_101, cells: ["last"] }]);
+    panel.setColumns([{ key: "k", label: "K" }]);
+    panel.attachStore(store);
+    await flush();
+    grid.dispatchEvent(new KeyboardEvent("keydown", { key: "End", cancelable: true }));
+    await flush();
+    expect(host.querySelector(".can-row:last-child")?.textContent).toBe("400101last");
+    expect(host.querySelectorAll(".can-row").length).toBeLessThan(50);
+    const replacement = new RowStore();
+    replacement.push(rows([7, ["changed"]]));
+    panel.attachStore(replacement);
+    await flush();
+    expect(grid.scrollTop).toBe(0);
+    expect(host.querySelector(".can-row")?.textContent).toBe("7changed");
+    panel.destroy();
+  });
+
   it("renders dynamic column headers and pushed rows", async () => {
     const { host, panel } = mount();
     const store = new RowStore();

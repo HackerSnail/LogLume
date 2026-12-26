@@ -1,6 +1,7 @@
 // CAN frame and timing tables share a single virtual viewport. Source batches
 // are indexed once per filter, and scroll only rebuilds the visible slice.
 import type { FrameJson } from "./ipc";
+import { VirtualScroll } from "./virtualscroll";
 import { groupFilter, sameCanFilter, type CanFilter } from "./canfilter";
 import {
   CanViewIndex, DETAIL_HEIGHT, FRAME_HEIGHT, frameTop, frameWindow, kindLabel,
@@ -99,7 +100,7 @@ export class CanPanel {
   private readonly summaryButton: HTMLButtonElement;
   private readonly copyButton: HTMLButtonElement;
   private readonly timeButton: HTMLButtonElement;
-  private readonly observer?: ResizeObserver;
+  private readonly scroll: VirtualScroll;
   private pending = 0;
   private dirty = true;
   private lastWindow = "";
@@ -139,14 +140,10 @@ export class CanPanel {
     this.thead.setAttribute("role", "row");
     this.spacer.append(this.rowsBox);
     this.scroller.append(this.thead, this.spacer);
-    this.scroller.addEventListener("scroll", () => this.render());
     this.scroller.addEventListener("keydown", (event) => this.keyDown(event));
     this.root.append(toolbar, this.scroller);
     host.append(this.root);
-    if (typeof ResizeObserver !== "undefined") {
-      this.observer = new ResizeObserver(() => this.render());
-      this.observer.observe(this.scroller);
-    }
+    this.scroll = new VirtualScroll(this.scroller, this.spacer, FRAME_HEIGHT, () => this.render(), this.thead);
   }
 
   attachStore(store: FrameStore): void {
@@ -187,7 +184,7 @@ export class CanPanel {
   }
 
   private resetViewport(): void {
-    this.scroller.scrollTop = 0;
+    this.scroll.scrollTo(0);
     this.scroller.scrollLeft = 0;
     this.expanded = [];
     this.selected = -1;
@@ -201,7 +198,7 @@ export class CanPanel {
 
   destroy(): void {
     this.destroyed = true;
-    this.observer?.disconnect();
+    this.scroll.destroy();
     if (this.pending) cancelAnimationFrame(this.pending);
     this.root.remove();
   }
@@ -251,10 +248,11 @@ export class CanPanel {
       this.scroller.setAttribute("aria-rowcount", String(this.count + 1));
       this.status.textContent = (this.summary ? `${this.count} 组 · ` : "") +
         `${this.index.rows.length}/${store.length} 帧`;
-      this.spacer.style.height = `${this.count ? frameTop(this.count, this.expanded) : 54}px`;
     }
-    const height = this.scroller.clientHeight - this.thead.offsetHeight;
-    const { first, last } = frameWindow(this.scroller.scrollTop, Math.max(1, height), this.count, this.expanded);
+    this.scroll.update(this.count ? frameTop(this.count, this.expanded) : 54);
+    const { first, last } = frameWindow(this.scroll.top, Math.max(1, this.scroll.height), this.count, this.expanded);
+    const origin = frameTop(first, this.expanded);
+    this.rowsBox.style.transform = `translateY(${this.scroll.position(origin)}px)`;
     const key = `${first}:${last}`;
     if (this.dirty || (changed && (this.summary || this.count === 0)) || key !== this.lastWindow) {
       const frag = document.createDocumentFragment();
@@ -264,7 +262,7 @@ export class CanPanel {
       }
       for (let i = first; i < last; i++) {
         const row = this.row(i);
-        const top = frameTop(i, this.expanded);
+        const top = frameTop(i, this.expanded) - origin;
         row.style.top = `${top}px`;
         frag.append(row);
         if (row.getAttribute("aria-expanded") === "true") {
@@ -315,13 +313,18 @@ export class CanPanel {
     this.expanded = this.expanded.includes(i)
       ? this.expanded.filter((n) => n !== i) : [...this.expanded, i].sort((a, b) => a - b);
     if (jump) this.opts.onRowActivate(this.index.rows[i].lineNumber);
+    this.scroll.update(frameTop(this.count, this.expanded));
+    this.revealSelection(this.expanded.includes(i));
     this.repaint();
   }
 
   private keyDown(event: KeyboardEvent): void {
     if (!this.count || event.altKey || event.ctrlKey || event.metaKey) return;
-    const i = Math.max(0, this.selected);
+    const i = Math.min(Math.max(0, this.selected), this.count - 1);
+    const page = Math.max(1, Math.floor(this.scroll.height / FRAME_HEIGHT) - 1);
     switch (event.key) {
+      case "PageDown": this.selected = Math.min(this.count - 1, i + page); break;
+      case "PageUp": this.selected = Math.max(0, i - page); break;
       case "ArrowDown": this.selected = Math.min(this.count - 1, this.selected + 1); break;
       case "ArrowUp": this.selected = Math.max(0, i - 1); break;
       case "Home": this.selected = 0; break;
@@ -334,11 +337,17 @@ export class CanPanel {
       default: return;
     }
     event.preventDefault();
-    const y = frameTop(this.selected, this.expanded);
-    const h = this.scroller.clientHeight - this.thead.offsetHeight;
-    if (y < this.scroller.scrollTop) this.scroller.scrollTop = y;
-    else if (y + FRAME_HEIGHT > this.scroller.scrollTop + h) this.scroller.scrollTop = y + FRAME_HEIGHT - h;
+    this.revealSelection(false);
     this.repaint();
+  }
+
+  private revealSelection(detail: boolean): void {
+    const h = this.scroll.height;
+    if (!h) return;
+    const y = frameTop(this.selected, this.expanded);
+    const end = y + Math.min(h, FRAME_HEIGHT + (detail ? DETAIL_HEIGHT : 0));
+    if (y < this.scroll.top) this.scroll.scrollTo(y);
+    else if (end > this.scroll.top + h) this.scroll.scrollTo(end - h);
   }
 
   private duration(ms: number): string {
