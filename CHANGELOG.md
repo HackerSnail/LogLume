@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-26 — 报文面板可读性、周期统计、字节差异和筛选导出
+
+**Files:** `app/frontend/src/{canpanel,canseries,canfilter,canfields,ipc,main}.ts`、`styles.css` 和 `{canpanel,canseries,canfilter}.test.ts`，`app/src-tauri/src/{dto,can_export}.rs`，`README.md`、`docs/features.md`、`CHANGELOG.md`。
+**Why:** 修复表体只有 1px 宽、展开详情遮住下一行和切换文档时条件串用。表头与行共用滚动区域，按批增量统计，可按通道、ID、标准/扩展和帧类型分组查看数量、有效间隔与时钟倒退，复制统计、下钻及返回。明细中对比同组上帧字节，支持键盘和放大。新增完整字节等联合过滤，错误输入阻止导出。每个标签保留解析源和正则，.asc 默认用 ASC，可从 BLF 返回日志。
+**验证:** `cargo test --locked --workspace` 463 通过、1 个手动基准忽略，含 `frame_type_channel_and_data_filter_matches_view_for_both_exports`。`cargo clippy --locked --workspace --all-targets -- -D warnings`、前端 `npm run build` 和 `npm test`（340 例，含 `CanViewIndex`、`frameWindow`、`CAN frames and statistics`）通过。Windows Tauri/WebView2 实测 2,400 帧，默认表体 620px 与表头等宽，5 组中首组 800 帧、平均 10.000ms、倒退 399 次，第 3 行标出 8 个变化字节。下钻、返回、错误输入拦截、展开两行后 End 到末行和 640×400 放大/关闭通过。两标签切换保留正则和筛选，真实 ASC 导出 CSV、JSONL 均只含匹配的第 3 行；选取、保存路径通过测试替身提供，未操作系统对话框或真实剪贴板。
+
 ## 2026-12-26 — 修正 CAN 复用与远程帧解码，扩展 ASC、candump 和 BLF 读取
 
 **Files:** `crates/lumelog-can/src/{dbc.rs,dbc/parse.rs,decode.rs,frame.rs,blf.rs,source/{asc,candump,mod,regex_source}.rs,bin/lumelog-can.rs}`，`tests/{asc,candump,cli_can,dbc_golden}.rs`，`app/src-tauri/src/{commands,dto,can_export}.rs`，`README.md`、`docs/features.md`、`CHANGELOG.md`。

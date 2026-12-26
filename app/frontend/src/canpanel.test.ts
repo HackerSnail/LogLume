@@ -1,10 +1,9 @@
-import { describe, it, expect } from "vitest";
-import { FrameStore } from "./canpanel";
+// @vitest-environment jsdom
+import { describe, it, expect, vi } from "vitest";
+import { CanPanel, FrameStore } from "./canpanel";
+import { CanFilterBar } from "./canfields";
 import type { FrameJson } from "./ipc";
 
-// Only the headless, DOM-free half of CanPanel is unit-tested here: the frame
-// store's batch-append contract (what `canParse`'s `onBatch` feeds) and clear.
-// Column/virtual-scroll rendering is exercised under `tauri dev` (Task 7).
 function frame(lineNumber: number): FrameJson {
   return {
     lineNumber,
@@ -37,6 +36,26 @@ describe("FrameStore (spec §7.4 batched frame accumulation)", () => {
     expect(s.all()).toEqual([]);
   });
 
+  it("keeps the frame row across the scroll viewport and anchors its details below it", async () => {
+    const host = document.createElement("div");
+    const store = new FrameStore();
+    store.push([frame(1), frame(2)]);
+    const view = new CanPanel(host, {
+      onRowActivate: () => {},
+      onError: (err) => { throw new Error(err); },
+    });
+    view.attachStore(store);
+    await new Promise(requestAnimationFrame);
+    const first = host.querySelector<HTMLElement>(".can-row")!;
+    expect(first.parentElement!.parentElement!.style.width).not.toBe("1px");
+    first.click();
+    await new Promise(requestAnimationFrame);
+    const detail = host.querySelector<HTMLElement>(".can-signals")!;
+    const second = host.querySelectorAll<HTMLElement>(".can-row")[1];
+    expect(parseInt(second.style.top)).toBe(parseInt(detail.style.top) + parseInt(detail.style.height));
+    view.destroy();
+  });
+
   it("frame_store_revision: bumps on every mutation, so the panel can skip re-filtering on scroll", () => {
     const s = new FrameStore();
     const r0 = s.revision;
@@ -52,4 +71,99 @@ describe("FrameStore (spec §7.4 batched frame accumulation)", () => {
     void s.length;
     expect(s.revision).toBe(before);
   });
+});
+
+function setup() {
+  const host = document.createElement("div");
+  const store = new FrameStore();
+  store.push([frame(1), frame(2), { ...frame(1), lineNumber: 3, dataHex: "DEADBE00" }]);
+  const opts = {
+    onRowActivate: vi.fn(), onCopy: vi.fn(), onFilterChange: vi.fn(),
+    onError: (err: string) => { throw new Error(err); },
+  };
+  const panel = new CanPanel(host, opts);
+  panel.attachStore(store);
+  const button = (s: string) => Array.from(host.querySelectorAll("button")).find((el) => el.textContent === s)!;
+  const key = (key: string) => host.querySelector(".can-scroll")!.dispatchEvent(new KeyboardEvent("keydown", { key }));
+  return { host, store, panel, opts, button, key };
+}
+
+describe("CAN frames and statistics", () => {
+  it("copies all groups, drills down and restores the original filter", async () => {
+    const { panel, host, button, opts } = setup();
+    panel.setFilter({ dataHex: "DE" });
+    button("ID 统计").click();
+    await new Promise(requestAnimationFrame);
+    expect(host.querySelectorAll(".can-row")).toHaveLength(2);
+    button("复制统计").click();
+    expect(opts.onCopy.mock.calls[0][0].split("\n")).toHaveLength(3);
+    host.querySelector<HTMLElement>(".can-row")!.click();
+    await new Promise(requestAnimationFrame);
+    expect(opts.onFilterChange).toHaveBeenLastCalledWith({
+      idFrom: 0x101, idTo: 0x101, dataHex: "DE", extended: false, channel: 1, frameKind: "classic",
+    });
+    expect(host.querySelector(".can-status")!.textContent).toBe("2/3 帧");
+    expect(opts.onRowActivate).not.toHaveBeenCalled();
+    button("返回统计").click();
+    await new Promise(requestAnimationFrame);
+    expect(opts.onFilterChange).toHaveBeenLastCalledWith({ dataHex: "DE" });
+    expect(host.querySelector(".can-status")!.textContent).toBe("2 组 · 3/3 帧");
+    panel.destroy();
+  });
+
+  it("keeps expanded details during appends and resets on clear or same-generation doc switch", async () => {
+    const { host, store, panel, key, opts } = setup();
+    await new Promise(requestAnimationFrame);
+    key("End");
+    key(" ");
+    await new Promise(requestAnimationFrame);
+    expect(opts.onRowActivate).not.toHaveBeenCalled();
+    expect(host.querySelector(".can-bytes mark")!.textContent).toBe("00");
+    store.push([frame(4)]);
+    panel.setFilter({});
+    panel.render();
+    await new Promise(requestAnimationFrame);
+    expect(host.querySelector(".can-signals")!.textContent).toContain("第 1 行");
+    key("Home");
+    key("Enter");
+    expect(opts.onRowActivate).toHaveBeenCalledWith(1);
+    const second = new FrameStore();
+    second.push([frame(42)]);
+    panel.attachStore(second);
+    await new Promise(requestAnimationFrame);
+    expect(host.querySelector(".can-row")!.getAttribute("data-line-number")).toBe("42");
+    expect(host.querySelector(".can-signals")).toBeNull();
+    second.clear();
+    second.push([frame(43)]);
+    panel.render();
+    await new Promise(requestAnimationFrame);
+    expect(host.querySelector(".can-row")!.getAttribute("data-line-number")).toBe("43");
+    panel.destroy();
+  });
+});
+
+it("blocks invalid export drafts, focuses their field and restores valid advanced conditions", () => {
+  const apply = vi.fn();
+  const toolbar = new CanFilterBar(apply);
+  document.body.append(toolbar.element);
+  const input = (name: string) => toolbar.element.querySelector<HTMLInputElement>("[name=" + name + "]")!;
+  input("dataHex").value = "A";
+  expect(toolbar.commit(true)).toBe(false);
+  expect(apply).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(input("dataHex"));
+  expect(input("dataHex").getAttribute("aria-invalid")).toBe("true");
+  expect(toolbar.element.querySelector<HTMLElement>(".can-extra")!.hidden).toBe(false);
+  input("dataHex").value = "ab cd";
+  input("dataHex").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  expect(apply).toHaveBeenLastCalledWith({ dataHex: "ABCD" });
+  toolbar.restore({ idFrom: 0x123, channel: 0, extended: false, signalValue: 0, signalName: "Temp", signalOp: "<" });
+  expect(input("idFrom").value).toBe("0x123");
+  expect(input("extended").value).toBe("standard");
+  expect(input("channel").value).toBe("0");
+  expect(input("signalOp").value).toBe("<");
+  toolbar.element.querySelectorAll("button")[1].click();
+  expect(apply).toHaveBeenLastCalledWith({});
+  expect(input("signalOp").value).toBe(">");
+  expect(toolbar.element.querySelector("[aria-invalid]")).toBeNull();
+  toolbar.element.remove();
 });

@@ -53,6 +53,8 @@ Windows 需要 10 及以上，这是 Tauri v2 与 WebView2 运行时的最低要
 
 打开后用 `Ctrl+O` 选日志文件，`Ctrl+Shift+F` 做行过滤与高亮，`Ctrl+G` 跳到指定行，`Ctrl+Shift+P` 搜命令。导入 DBC 后在报文面板看信号解码结果，MF4 文件有独立的表格与波形视图。
 
+排查丢帧或周期抖动时，在「工控工具」中解析日志，点「ID 统计」查看同通道、同 ID、同格式和帧类型的数量、平均/最小/最大间隔和时间倒退次数。点一组查看明细，再点「返回统计」恢复原筛选。「复制统计」可直接粘贴到表格。明细表里用 ↑/↓ 选帧、空格展开与同组上一帧的字节差异、回车定位源行。可按通道、帧类型和连续字节（如 `DE AD`）等条件筛选后导出 CSV 或 JSONL。
+
 **从源码运行**：需要 Rust 1.89+ 与 Node.js 20+（开发环境实测 Node 24 / npm 11）。
 
 ```bash
@@ -184,6 +186,8 @@ The full feature list is in [docs/features.md](docs/features.md), design notes i
 Windows 10 or later is required by Tauri v2 and the WebView2 runtime. Linux needs WebKit2GTK and the other Tauri v2 prerequisites; macOS needs the Xcode Command Line Tools.
 
 Open a log with `Ctrl+O`, filter and highlight lines with `Ctrl+Shift+F`, jump to a line with `Ctrl+G`, and search commands with `Ctrl+Shift+P`. Import a DBC file to see decoded signals in the message panel; MF4 files get their own table and waveform views.
+
+For CAN timing checks, open ID statistics (「ID 统计」) after decoding a log. Each channel, ID, ID format and frame type has its own count, mean/min/max interval and clock reversal count. Open any group to inspect frames, return to restore the previous filters, or copy the summary into a spreadsheet. In the frame grid, use ↑/↓ to select a frame, Space to compare bytes with the previous visible frame in its group, and Enter to jump to the source. Channel, frame type and contiguous byte filters such as `DE AD` also apply to CSV and JSONL exports.
 
 **Run from source**: Rust 1.89+ and Node.js 20+ (developed on Node 24 / npm 11).
 

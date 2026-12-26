@@ -125,6 +125,7 @@ import {
 } from "./editortools";
 import { ListView, isNearBottom } from "./listview";
 import { CanPanel, FrameStore } from "./canpanel";
+import { CanFilterBar } from "./canfields";
 import { type CanFilter } from "./canfilter";
 import { TabStrip } from "./tabs";
 import { Statusbar } from "./statusbar";
@@ -226,6 +227,7 @@ let aiPanel: AiPanel | null = null;
 // restores that doc's table instead of the previous one's.
 const canStores = new Map<number, FrameStore>();
 const canFilters = new Map<number, CanFilter>();
+const canSources = new Map<number, { kind: string; regex: string }>();
 // BLF view (Roadmap-2): no source document; its store/filter use a pseudo key.
 const BLF_KEY = -2;
 let blfView: { path: string; store: FrameStore } | null = null;
@@ -249,7 +251,10 @@ let canExportBtns: HTMLButtonElement[] = [];
 let canRunBtn: HTMLButtonElement | null = null;
 let canHostEl: HTMLElement | null = null;
 // filter inputs (per-active-doc view filter)
-const canF = {} as Record<string, HTMLInputElement | HTMLSelectElement>;
+let canFields: CanFilterBar | null = null;
+// TabStrip focuses the next document before onActivate runs. A pending
+// input change on blur still belongs to the document displayed in the dock.
+let canFieldKey: number | undefined;
 
 const tabsEl = document.createElement("div");
 tabsEl.id = "tabs";
@@ -274,7 +279,7 @@ const tabs = new TabStrip(tabsEl, {
     saveSession();
     if (id >= 0 && blfView) {
       blfView = null; // switching to a real document leaves the BLF view
-      if (canDockVisible) switchCanView();
+      canFilters.delete(BLF_KEY);
     }
     if (id < 0) status.clear();
     else syncStatus(id);
@@ -1149,7 +1154,9 @@ function openTableContextMenu(e: MouseEvent): void {
         .map((c) => c.textContent ?? "")
         .join("\t");
   const first = row?.querySelector(".can-cell")?.textContent ?? "";
-  const lineNumber = Number(first);
+  const lineNumber = Number(row?.dataset.lineNumber ?? first);
+  const isFrame = !!row?.closest(".can-frames");
+  const summary = row?.dataset.summary === "true";
   const rows: CtxRow[] = [
     {
       label: "复制单元格",
@@ -1167,10 +1174,14 @@ function openTableContextMenu(e: MouseEvent): void {
     {
       label: "在日志中定位",
       icon: "i-target",
-      disabled: !row || !Number.isInteger(lineNumber) || blfView !== null,
+      disabled: !row || summary || !Number.isInteger(lineNumber) || blfView !== null,
       run: () => revealSourceLine(lineNumber),
     },
   ];
+  if (isFrame && row) {
+    const index = Number(row.dataset.frameIndex);
+    rows.push({ label: "只看此通道、ID 和帧类型", run: () => canPanel?.focusGroup(index) });
+  }
   showContextMenu(e.clientX, e.clientY, rows);
 }
 
@@ -1456,6 +1467,7 @@ function buildCanDock(): HTMLElement {
 
   canSrcSel = document.createElement("select");
   canSrcSel.className = "can-src";
+  canSrcSel.setAttribute("aria-label", "报文源");
   for (const [v, t] of [
     ["candump", "candump"],
     ["asc", "ASC"],
@@ -1466,9 +1478,7 @@ function buildCanDock(): HTMLElement {
     o.textContent = t;
     canSrcSel.append(o);
   }
-  canSrcSel.addEventListener("change", () => {
-    if (canRegexRow) canRegexRow.style.display = canSrcSel!.value === "regex" ? "" : "none";
-  });
+  canSrcSel.addEventListener("change", rememberCanSource);
 
   canRegexRow = document.createElement("span");
   canRegexRow.className = "can-regex-row";
@@ -1476,14 +1486,16 @@ function buildCanDock(): HTMLElement {
   canRegexInput = document.createElement("input");
   canRegexInput.type = "text";
   canRegexInput.placeholder = "命名组 (?<id>...) 与 (?<data>...)";
+  canRegexInput.addEventListener("input", rememberCanSource);
   canRegexRow.append(document.createTextNode("正则 "), canRegexInput);
 
   const importBtn = mkBtn("导入 DBC", "导入 .dbc 信号数据库", () => void importDbc());
   canDbcLine = document.createElement("span");
   canDbcLine.className = "can-dbc-line";
-  canDbcLine.textContent = "未导入 DBC";
+  canDbcLine.hidden = true;
 
   canRunBtn = mkBtn("解析报文", "解码当前文档为报文表格", () => void onCanRunClick());
+  canRunBtn.classList.add("can-run");
   const decodeBtn = mkBtn("识别选中", "把编辑器选中文本识别为一条报文", () => void decodeSelection());
   const blfBtn = mkBtn("打开 BLF…", "打开 Vector BLF 二进制日志（压缩/未压缩）", () => void openBlfFile());
   const csvBtn = mkBtn("导出 CSV", "把当前过滤的报文导出为宽表 CSV", () => void onCanExport("csv"));
@@ -1494,22 +1506,40 @@ function buildCanDock(): HTMLElement {
   canExportStatus = document.createElement("span");
   canExportStatus.className = "can-export-status";
 
+  const leaveBlf = mkBtn("返回日志", "关闭 BLF 并返回当前文档的报文", () => {
+    if (canParsing || canExportBusy) return toastMsg("请等待当前任务完成，或先停止任务");
+    blfView = null;
+    canFilters.delete(BLF_KEY);
+    switchCanView();
+  });
+  leaveBlf.className = "can-leave-blf";
+  const expand = mkBtn("放大", "切换报文面板大小", () => {
+    const expanded = dock.classList.toggle("is-large");
+    expand.textContent = expanded ? "还原" : "放大";
+    expand.setAttribute("aria-pressed", String(expanded));
+  });
+  const close = mkBtn("×", "关闭报文面板", () => toggleCanDock());
+  close.classList.add("can-close");
+  close.setAttribute("aria-label", "关闭报文面板");
   bar.append(
-    document.createTextNode("源 "),
+    leaveBlf,
     canSrcSel,
     canRegexRow,
+    canRunBtn,
     importBtn,
     canDbcLine,
-    canRunBtn,
-    decodeBtn,
     blfBtn,
     csvBtn,
     jsonlBtn,
+    decodeBtn,
     canExportCancelBtn,
     canExportStatus,
   );
 
-  dock.append(bar, buildCanFilterRow(), (canHostEl = mkHost()));
+  const controls = document.createElement("div");
+  controls.className = "can-controls";
+  controls.append(bar, expand, close);
+  dock.append(controls, buildCanFilterRow(), (canHostEl = mkHost()));
   canDockEl = dock;
   return dock;
 }
@@ -2352,56 +2382,38 @@ async function exportViewer(): Promise<void> {
   }
 }
 
-/** The view-filter toolbar; each change rebuilds the active doc's `CanFilter`. */
-function buildCanFilterRow(): HTMLElement {
-  const row = document.createElement("div");
-  row.className = "can-filter";
-  const num = (key: string, ph: string): HTMLInputElement => {
-    const i = document.createElement("input");
-    i.type = "text";
-    i.placeholder = ph;
-    i.className = "can-fnum";
-    canF[key] = i;
-    i.addEventListener("change", () => applyFilterFromInputs());
-    row.append(i);
-    return i;
-  };
-  const txt = (key: string, ph: string): HTMLInputElement => {
-    const i = num(key, ph);
-    i.classList.add("can-ftxt");
-    return i;
-  };
-  row.append(document.createTextNode("ID "));
-  txt("idFrom", "起(hex/dec)");
-  row.append(document.createTextNode("–"));
-  txt("idTo", "止");
-  row.append(document.createTextNode(" 消息 "));
-  txt("msgName", "名");
-  row.append(document.createTextNode(" 信号 "));
-  txt("signalName", "名");
-  const op = document.createElement("select");
-  canF.signalOp = op;
-  for (const o of [">", "<", ">=", "<=", "=="]) {
-    const opt = document.createElement("option");
-    opt.value = o;
-    opt.textContent = o;
-    op.append(opt);
+function rememberCanSource(): void {
+  const id = tabs.active()?.info.docId;
+  if (id === undefined || blfView || !canSrcSel || !canRegexInput) return;
+  canSources.set(id, { kind: canSrcSel.value, regex: canRegexInput.value });
+  if (canRegexRow) canRegexRow.style.display = canSrcSel.value === "regex" ? "" : "none";
+}
+
+function syncCanSource(): void {
+  if (!canSrcSel || !canRegexInput || !canRegexRow) return;
+  const active = tabs.active()?.info;
+  const saved = active && canSources.get(active.docId);
+  canSrcSel.value = saved?.kind ?? (extOf(active?.path ?? "") === "asc" ? "asc" : "candump");
+  canRegexInput.value = saved?.regex ?? "";
+  canSrcSel.hidden = !!blfView;
+  canRegexRow.style.display = !blfView && canSrcSel.value === "regex" ? "" : "none";
+  const back = canDockEl?.querySelector<HTMLButtonElement>(".can-leave-blf");
+  if (back) {
+    back.hidden = !blfView;
+    if (blfView) back.title = "当前 BLF 文件 " + blfView.path + "，点击返回日志";
   }
-  op.addEventListener("change", () => applyFilterFromInputs());
-  row.append(op);
-  txt("signalValue", "值");
-  row.append(document.createTextNode(" 时间(ms) "));
-  num("timeFromMs", "起");
-  row.append(document.createTextNode("–"));
-  num("timeToMs", "止");
-  const clear = mkBtn("清除过滤", "清空视图过滤条件", () => {
-    for (const el of Object.values(canF)) el.value = "";
-    // the operator is a select: reset it to its default rather than a blank `-1`
-    if (canF.signalOp) (canF.signalOp as HTMLSelectElement).value = ">";
-    applyFilterFromInputs();
+}
+
+function saveCanFilter(filter: CanFilter): void {
+  if (canFieldKey !== undefined) canFilters.set(canFieldKey, filter);
+}
+
+function buildCanFilterRow(): HTMLElement {
+  canFields = new CanFilterBar((filter) => {
+    saveCanFilter(filter);
+    canPanel?.setFilter(filter);
   });
-  row.append(clear);
-  return row;
+  return canFields.element;
 }
 
 function mkHost(): HTMLElement {
@@ -2410,45 +2422,17 @@ function mkHost(): HTMLElement {
   return host;
 }
 
-/** Parse a filter field: numeric, or hex `0x..`; empty → undefined. */
-function parseNum(v: string): number | undefined {
-  const s = v.trim();
-  if (s === "") return undefined;
-  const n = s.toLowerCase().startsWith("0x")
-    ? Number.parseInt(s, 16)
-    : Number(s);
-  return Number.isFinite(n) ? n : undefined;
-}
-
-/** Rebuild a `CanFilter` from the input row and push it to the panel. */
-function applyFilterFromInputs(): void {
-  const key = blfView ? BLF_KEY : tabs.active()?.info.docId;
-  if (key === undefined) return;
-  const f: CanFilter = {};
-  const idFrom = parseNum(canF.idFrom?.value ?? "");
-  const idTo = parseNum(canF.idTo?.value ?? "");
-  const sigVal = parseNum(canF.signalValue?.value ?? "");
-  const tFrom = parseNum(canF.timeFromMs?.value ?? "");
-  const tTo = parseNum(canF.timeToMs?.value ?? "");
-  if (idFrom !== undefined) f.idFrom = idFrom;
-  if (idTo !== undefined) f.idTo = idTo;
-  const msg = canF.msgName?.value.trim();
-  if (msg) f.msgName = msg;
-  const sig = canF.signalName?.value.trim();
-  if (sig && sigVal !== undefined) {
-    f.signalName = sig;
-    f.signalOp = (canF.signalOp as HTMLSelectElement).value as CanFilter["signalOp"];
-    f.signalValue = sigVal;
-  }
-  if (tFrom !== undefined) f.timeFromMs = tFrom;
-  if (tTo !== undefined) f.timeToMs = tTo;
-  canFilters.set(key, f);
-  canPanel?.setFilter(f);
+function restoreFilterInputs(filter: CanFilter | undefined): void {
+  canFieldKey = blfView ? BLF_KEY : tabs.active()?.info.docId;
+  canFields?.restore(filter);
 }
 
 function toggleCanDock(): void {
   canDockVisible = !canDockVisible;
-  if (canDockEl) canDockEl.style.display = canDockVisible ? "" : "none";
+  if (canDockEl) {
+    canDockEl.style.display = canDockVisible ? "" : "none";
+    canDockEl.classList.toggle("is-open", canDockVisible);
+  }
   if (canDockVisible) {
     if (mf4SessionId !== null) closeMf4(); // one bottom dock at a time
     if (parserDockVisible) toggleParserDock();
@@ -2462,13 +2446,19 @@ function toggleCanDock(): void {
 function ensurePanel(): void {
   if (canPanel || !canHostEl) return;
   canPanel = new CanPanel(canHostEl, {
-    onRowActivate: (lineNumber) => revealSourceLine(lineNumber),
+    onRowActivate: (lineNumber) => { if (!blfView) revealSourceLine(lineNumber); },
+    onFilterChange: (filter) => {
+      saveCanFilter(filter);
+      restoreFilterInputs(filter);
+    },
+    onCopy: copyText,
     onError: (e) => toastMsg(e),
   });
 }
 
 /** Show the active document's store+filter in the shared panel. */
 function switchCanView(): void {
+  syncCanSource();
   if (!canPanel) return;
   if (blfView) {
     canPanel.attachStore(blfView.store);
@@ -2491,25 +2481,6 @@ function switchCanView(): void {
   canPanel.setFilter((docId >= 0 && canFilters.get(docId)) || {});
   restoreFilterInputs(docId >= 0 ? canFilters.get(docId) : undefined);
   if (canRunBtn && !canParsing) canRunBtn.textContent = "解析报文";
-}
-
-/** Reflect a doc's filter back into the input row (blank when none). */
-function restoreFilterInputs(f: CanFilter | undefined): void {
-  const set = (k: string, v?: number | string) => {
-    const el = canF[k];
-    if (el) el.value = v === undefined ? "" : String(v);
-  };
-  set("idFrom", f?.idFrom);
-  set("idTo", f?.idTo);
-  set("msgName", f?.msgName);
-  set("signalName", f?.signalName);
-  set("signalValue", f?.signalValue);
-  set("timeFromMs", f?.timeFromMs);
-  set("timeToMs", f?.timeToMs);
-  // Always reset the operator select (default `>` when the doc has no signal
-  // filter) so a doc switch doesn't leave the previous doc's operator showing.
-  const opEl = canF.signalOp as HTMLSelectElement | undefined;
-  if (opEl) opEl.value = f?.signalOp ?? ">";
 }
 
 /** Frame row click → jump the matching source line (list 0-based, CM 1-based). */
@@ -2536,6 +2507,8 @@ async function importDbc(): Promise<void> {
     lastDbcId = info.dbcId;
     const name = basenameOf(picked);
     canDbcLine!.textContent = `DBC：${name}（${info.messages.length} 报文）`;
+    canDbcLine!.title = canDbcLine!.textContent;
+    canDbcLine!.hidden = false;
     if (info.errors.length > 0) {
       toastMsg(`已宽容导入 ${name}，${info.errors.length} 处告警（坏信号行已跳过）`);
     } else {
@@ -2564,7 +2537,9 @@ async function startBlfParse(path: string): Promise<void> {
   if (!canDockVisible) toggleCanDock();
   ensurePanel();
   const store = new FrameStore();
+  if (blfView?.path !== path) canFilters.delete(BLF_KEY);
   blfView = { path, store };
+  syncCanSource();
   store.clear();
   canPanel!.attachStore(store);
   const f = canFilters.get(BLF_KEY) ?? {};
@@ -2635,7 +2610,16 @@ async function onCanExport(format: "csv" | "jsonl"): Promise<void> {
     toastMsg("CAN 任务进行中，请稍候…");
     return;
   }
+  if (canFields && !canFields.commit(true)) {
+    if (!canDockVisible) toggleCanDock();
+    toastMsg("请先修正报文筛选条件");
+    return;
+  }
   const docId = a ? a.info.docId : null;
+  const filter = canFilters.get(blf ? BLF_KEY : docId!) ?? {};
+  const dbcId = lastDbcId;
+  const sourceKind = canSrcSel!.value;
+  const regex = sourceKind === "regex" ? canRegexInput!.value : null;
   const ds = docId !== null ? docStates.get(docId) : undefined;
   const base = blf ? basenameOf(blf.path) : ds ? basenameOf(ds.path) : "can";
   const path = await save({
@@ -2643,7 +2627,6 @@ async function onCanExport(format: "csv" | "jsonl"): Promise<void> {
     filters: [{ name: format === "csv" ? "CSV" : "JSONL", extensions: [format] }],
   });
   if (typeof path !== "string") return;
-  const filter = canFilters.get(blf ? BLF_KEY : docId!) ?? {};
   updateCanExportUi(true);
   canExportReqId = null;
   if (canExportStatus) canExportStatus.textContent = "导出中…";
@@ -2662,14 +2645,12 @@ async function onCanExport(format: "csv" | "jsonl"): Promise<void> {
   };
   try {
     if (blf) {
-      const args = { path: blf.path, dbcId: lastDbcId, filter, targetPath: path, onProgress, onDone };
+      const args = { path: blf.path, dbcId, filter, targetPath: path, onProgress, onDone };
       canExportReqId = format === "csv" ? await exportBlfCsv(args) : await exportBlfJsonl(args);
     } else {
-      const sourceKind = canSrcSel!.value;
-      const regex = sourceKind === "regex" ? canRegexInput!.value : null;
       const args = {
         docId: docId!,
-        dbcId: lastDbcId,
+        dbcId,
         sourceKind,
         regex,
         filter,
@@ -2706,6 +2687,11 @@ async function parseActive(): Promise<void> {
   }
   if (!canDockVisible) toggleCanDock();
   ensurePanel();
+  if (blfView) {
+    blfView = null;
+    canFilters.delete(BLF_KEY);
+    switchCanView();
+  }
   const docId = a.info.docId;
 
   // Validate inputs BEFORE touching the store: a rejected launch (empty regex)
@@ -4167,6 +4153,7 @@ async function handleClose(docId: number): Promise<boolean> {
   lists.delete(docId);
   indexed.delete(docId);
   canStores.delete(docId);
+  canSources.delete(docId);
   canFilters.delete(docId); // a closed doc drops its table; the panel is rebuilt on demand
   queryHits.delete(docId); // drop the doc's filter hits/cursor (spec §4.1) — else a
   queryCursor.delete(docId); // late `filter_run` onDone repopulates a closed, never-reused id

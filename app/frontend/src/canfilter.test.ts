@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { applyCanFilter, type CanFilter } from "./canfilter";
+import { applyCanFilter, frameMatches, groupFilter, parseCanFilter, type CanFilter } from "./canfilter";
 import type { FrameJson, SignalValueJson } from "./ipc";
 
 // Fixed frames covering the filter's axes: an in-range/EngineData frame with a
@@ -78,5 +78,52 @@ describe("applyCanFilter (spec §7.4 view filter)", () => {
     const f: CanFilter = { idFrom: 0x100, signalName: "Speed", signalOp: ">", signalValue: 0 };
     applyCanFilter(FRAMES, f);
     expect(FRAMES).toEqual(before);
+  });
+});
+
+describe("CAN filter form", () => {
+  it("accepts channel zero, inclusive ID limits, bare hex digits and whitespace", () => {
+    expect(parseCanFilter({ idFrom: " 256 ", idTo: "1fffffff", channel: "0", msgName: "  Motor " }))
+      .toEqual({ filter: { idFrom: 256, idTo: 0x1fffffff, channel: 0, msgName: "Motor" } });
+    expect(parseCanFilter({ idFrom: "0Xabc", channel: "255" }))
+      .toEqual({ filter: { idFrom: 0xabc, channel: 255 } });
+    expect(parseCanFilter({ idFrom: "", dataHex: " ", signalOp: "<" })).toEqual({ filter: {} });
+  });
+
+  it.each([
+    ["idFrom", "0x123junk"], ["idFrom", "-1"], ["idTo", "0x20000000"],
+    ["channel", "1.5"], ["channel", "256"], ["channel", "-1"], ["channel", "0xa"],
+    ["timeFromMs", "NaN"], ["timeToMs", "Infinity"], ["signalValue", "oops"],
+    ["dataHex", "0x"], ["dataHex", "3 A"], ["dataHex", "dd XX"], ["dataHex", "ab".repeat(65)],
+  ])("does not silently ignore malformed %s input %s", (field, value) => {
+    expect(parseCanFilter({ [field]: value })).toMatchObject({ field });
+  });
+
+  it("reports inverted bounds and incomplete signal conditions", () => {
+    expect(parseCanFilter({ idFrom: "0x11", idTo: "16" })).toMatchObject({ field: "idTo" });
+    expect(parseCanFilter({ timeFromMs: "1", timeToMs: "-0.0005" })).toMatchObject({ field: "timeToMs" });
+    expect(parseCanFilter({ signalName: "X" })).toMatchObject({ field: "signalValue" });
+    expect(parseCanFilter({ signalValue: "0" })).toMatchObject({ field: "signalName" });
+    expect(parseCanFilter({ signalName: "X", signalValue: "0", signalOp: ">=" }))
+      .toEqual({ filter: { signalName: "X", signalValue: 0, signalOp: ">=" } });
+  });
+
+  it("matches complete bytes, including when the first substring starts mid-byte", () => {
+    expect(parseCanFilter({ dataHex: " 0xde ad:be.ef-10,11 " })).toEqual({ filter: { dataHex: "DEADBEEF1011" } });
+    expect(frameMatches(frame(), { dataHex: "EADB" })).toBe(false);
+    expect(frameMatches(frame({ dataHex: "DEADB0EADB" }), { dataHex: "EADB" })).toBe(true);
+    expect(frameMatches(frame({ dataHex: "" }), { dataHex: "DEAD" })).toBe(false);
+  });
+
+  it("keeps data and time filters while drilling down into one bus, ID, format and frame kind", () => {
+    const f = frame({ isExtended: true, channel: 0, isFd: true, timestampMs: 12 });
+    const filter = groupFilter({ dataHex: "BEEF", timeToMs: 12 }, f);
+    expect(frameMatches(f, filter)).toBe(true);
+    for (const patch of [{ channel: 1 }, { isExtended: false }, { isFd: false }, { canId: 1 },
+      { isRemote: true }, { errorFrame: true }, { dataHex: "DEAD" }, { timestampMs: 13 }]) {
+      expect(frameMatches({ ...f, ...patch }, filter)).toBe(false);
+    }
+    expect(frameMatches(frame({ isRemote: true }), { frameKind: "remote", extended: false })).toBe(true);
+    expect(frameMatches(frame({ errorFrame: true }), { frameKind: "error" })).toBe(true);
   });
 });

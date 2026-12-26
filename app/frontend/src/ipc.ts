@@ -85,6 +85,7 @@ export interface FrameJson {
   canIdHex: string;
   dlc: number;
   dataHex: string;
+  isExtended?: boolean;
   isRemote: boolean;
   isFd: boolean;
   errorFrame: boolean;

@@ -1,27 +1,17 @@
-// CanPanel: the M2 message table (spec §7.4). Two pieces live here:
-//   * `FrameStore`  — pure, DOM-free accumulation of the batches `canParse`
-//                     streams in (`onBatch` → `push`); unit-tested in
-//                     canpanel.test.ts.
-//   * `CanPanel`    — the virtualized table. Columns come from
-//                     `@tanstack/table-core`'s row/column model; DOM is built
-//                     by hand (`document.createElement`, never innerHTML on frame
-//                     data) and only the visible ± buffer window is painted, the
-//                     same strategy as listview.ts. A row click reports its
-//                     1-based `lineNumber` back through `onRowActivate` so the
-//                     editor/list can jump there (Task 7 wiring).
-
-import { createTable, getCoreRowModel, type ColumnDef, type Table, type TableState } from "@tanstack/table-core";
+// CAN frame and timing tables share a single virtual viewport. Source batches
+// are indexed once per filter, and scroll only rebuilds the visible slice.
 import type { FrameJson } from "./ipc";
-import { applyCanFilter, type CanFilter } from "./canfilter";
-import { visibleWindow, ROW_HEIGHT } from "./listview";
-
-/** Extra px a signal-detail sub-row adds beneath an expanded frame row. */
-const EXPAND_H = 120;
+import { groupFilter, sameCanFilter, type CanFilter } from "./canfilter";
+import {
+  CanViewIndex, DETAIL_HEIGHT, FRAME_HEIGHT, frameTop, frameWindow, kindLabel,
+  seriesCells, seriesTsv, summaryHeaders,
+} from "./canseries";
 
 /** Accumulates decoded frames in arrival order; the table's data source. */
 export class FrameStore {
   private frames: FrameJson[] = [];
   private rev = 0;
+  private epoch = 0;
 
   push(frames: FrameJson[]): void {
     // Copy so a caller reusing its batch array can't mutate our history.
@@ -35,7 +25,12 @@ export class FrameStore {
 
   clear(): void {
     this.frames = [];
+    this.epoch++;
     this.rev++;
+  }
+
+  get generation(): number {
+    return this.epoch;
   }
 
   get length(): number {
@@ -50,379 +45,349 @@ export class FrameStore {
 }
 
 export interface CanPanelOpts {
-  /** Fires with the frame's 1-based source line when a row is activated. */
   onRowActivate(lineNumber: number): void;
-  /** Surfaces a render-time problem in Chinese (never throws into the host). */
   onError(e: string): void;
+  onFilterChange?(filter: CanFilter): void;
+  onCopy?(text: string, message: string): void;
 }
 
-/** Minimal table state the columns read; also drives the header toggles. */
-interface ViewFlags {
-  idHex: boolean; // true → "0x1A0", false → decimal
-  relTime: boolean; // true → relative to earliest ts, false → absolute
-  micros: boolean; // true → µs, false → ms
+function div(cls: string, text = ""): HTMLDivElement {
+  const el = document.createElement("div");
+  el.className = cls;
+  el.textContent = text;
+  return el;
+}
+
+function button(label: string, title: string, action: () => void): HTMLButtonElement {
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "can-toggle";
+  btn.textContent = label;
+  btn.title = title;
+  btn.addEventListener("click", action);
+  return btn;
+}
+
+function cells(row: HTMLElement, values: string[], header = false): void {
+  for (const value of values) {
+    const cell = div("can-cell", value);
+    cell.setAttribute("role", header ? "columnheader" : "gridcell");
+    cell.title = value;
+    row.append(cell);
+  }
 }
 
 export class CanPanel {
-  private readonly host: HTMLElement;
-  private readonly opts: CanPanelOpts;
   private store: FrameStore | null = null;
   private filter: CanFilter = {};
-  private flags: ViewFlags = { idHex: true, relTime: false, micros: false };
-  private expanded = new Set<number>(); // filtered-index → open signal row
-  private viewMinTs: number | null = null; // earliest ts in the current filtered view
-  private baseState: TableState | null = null; // controlled table state (feature defaults, built once)
-
-  // Render caches (spec ⑥): the filtered row array + built table are reused for
-  // scroll-only repaints so streaming/scrolling stay O(visible), not O(n²).
-  private cachedStore: FrameStore | null = null;
-  private cachedRev = -1;
-  private cachedFilter: CanFilter | null = null;
-  private cachedRows: readonly FrameJson[] = [];
-  private cachedTable: Table<FrameJson> | null = null;
-  private lastFirst = -1;
-  private lastLast = -1;
-  private forceRepaint = false; // set when a toggle/expand changes layout with no data change
-  private renderQueued = false; // coalesce burst of onBatch renders into one per frame
-
-  private root!: HTMLElement;
-  private thead!: HTMLElement;
-  private bodyScroller!: HTMLElement;
-  private spacer!: HTMLElement;
-  private rowsBox!: HTMLElement;
-  private statusEl!: HTMLElement;
-
-  private scrollScheduled = false;
+  private index = new CanViewIndex(this.filter);
+  private revision = -1;
+  private generation = -1;
+  private expanded: number[] = [];
+  private selected = -1;
+  private hex = true;
+  private relative = false;
+  private micros = false;
+  private summary = false;
+  private returnFilter: CanFilter | null = null;
+  private readonly root = div("canpanel can-frames");
+  private readonly scroller = div("can-scroll");
+  private readonly thead = div("can-hrow");
+  private readonly spacer = div("can-spacer");
+  private readonly rowsBox = div("can-rows");
+  private readonly status = div("can-status");
+  private readonly summaryButton: HTMLButtonElement;
+  private readonly copyButton: HTMLButtonElement;
+  private readonly timeButton: HTMLButtonElement;
+  private readonly observer?: ResizeObserver;
+  private pending = 0;
+  private dirty = true;
+  private lastWindow = "";
   private destroyed = false;
 
-  constructor(host: HTMLElement, opts: CanPanelOpts) {
-    this.host = host;
-    this.opts = opts;
-    this.buildSkeleton();
+  constructor(host: HTMLElement, private readonly opts: CanPanelOpts) {
+    const toolbar = div("can-toolbar");
+    this.summaryButton = button("ID 统计", "按通道、ID 和帧类型查看数量与时间间隔", () => {
+      const previous = this.returnFilter;
+      this.summary = !this.summary;
+      this.returnFilter = null;
+      if (previous) this.changeFilter(previous);
+      this.resetViewport();
+    });
+    this.copyButton = button("复制统计", "复制所有分组，粘贴到电子表格", () => {
+      this.opts.onCopy?.(seriesTsv(this.index.groups, this.hex, this.micros), "已复制报文统计");
+    });
+    const id = button("十六进制", "切换 ID 进制", () => {
+      this.hex = !this.hex;
+      id.textContent = this.hex ? "十六进制" : "十进制";
+      this.repaint();
+    });
+    this.timeButton = button("绝对时间", "切换绝对时间或相对最早时间戳的偏移", () => {
+      this.relative = !this.relative;
+      this.timeButton.textContent = this.relative ? "相对时间" : "绝对时间";
+      this.repaint();
+    });
+    const unit = button("ms", "切换毫秒和微秒", () => {
+      this.micros = !this.micros;
+      unit.textContent = this.micros ? "µs" : "ms";
+      this.repaint();
+    });
+    toolbar.append(this.summaryButton, this.copyButton, id, this.timeButton, unit, this.status);
+    this.scroller.tabIndex = 0;
+    this.scroller.setAttribute("role", "grid");
+    this.scroller.setAttribute("aria-label", "CAN 报文，上下键选择，空格展开，回车定位");
+    this.thead.setAttribute("role", "row");
+    this.spacer.append(this.rowsBox);
+    this.scroller.append(this.thead, this.spacer);
+    this.scroller.addEventListener("scroll", () => this.render());
+    this.scroller.addEventListener("keydown", (event) => this.keyDown(event));
+    this.root.append(toolbar, this.scroller);
+    host.append(this.root);
+    if (typeof ResizeObserver !== "undefined") {
+      this.observer = new ResizeObserver(() => this.render());
+      this.observer.observe(this.scroller);
+    }
   }
 
   attachStore(store: FrameStore): void {
+    if (this.store === store && this.generation === store.generation) return;
     this.store = store;
-    this.expanded.clear();
-    this.forceRepaint = true;
-    this.render();
+    this.summary = false;
+    this.resetIndex({});
   }
 
-  setFilter(f: CanFilter): void {
-    this.filter = f;
-    this.expanded.clear();
-    this.forceRepaint = true;
+  setFilter(filter: CanFilter): void {
+    if (sameCanFilter(this.filter, filter) && this.generation === this.store?.generation) return;
+    this.resetIndex(filter);
+  }
+
+  private resetIndex(filter: CanFilter): void {
+    this.filter = filter;
+    this.index = new CanViewIndex(filter);
+    this.generation = this.store?.generation ?? -1;
+    this.revision = -1;
+    this.returnFilter = null;
+    this.resetViewport();
+  }
+
+  private changeFilter(filter: CanFilter): void {
+    this.setFilter(filter);
+    this.opts.onFilterChange?.(filter);
+  }
+
+  /** Used by both the row context menu and summary drill-down. */
+  focusGroup(i: number): void {
+    const f = this.summary ? this.index.groups[i]?.frame : this.index.rows[i];
+    if (!f) return;
+    const previous = this.summary ? this.filter : null;
+    this.summary = false;
+    this.changeFilter(groupFilter(this.filter, f));
+    this.returnFilter = previous;
+    this.resetViewport();
+  }
+
+  private resetViewport(): void {
+    this.scroller.scrollTop = 0;
+    this.scroller.scrollLeft = 0;
+    this.expanded = [];
+    this.selected = -1;
+    this.repaint();
+  }
+
+  private repaint(): void {
+    this.dirty = true;
     this.render();
   }
 
   destroy(): void {
     this.destroyed = true;
+    this.observer?.disconnect();
+    if (this.pending) cancelAnimationFrame(this.pending);
     this.root.remove();
   }
 
-  // ---- DOM skeleton ---------------------------------------------------------
-
-  private buildSkeleton(): void {
-    this.root = document.createElement("div");
-    this.root.className = "canpanel";
-
-    const toolbar = document.createElement("div");
-    toolbar.className = "can-toolbar";
-    toolbar.append(
-      this.toggleButton("ID: HEX/DEC", () => (this.flags.idHex = !this.flags.idHex), () => this.flags.idHex),
-      this.toggleButton("时间: 绝对/相对", () => (this.flags.relTime = !this.flags.relTime), () => !this.flags.relTime),
-      this.toggleButton("单位: ms/µs", () => (this.flags.micros = !this.flags.micros), () => !this.flags.micros),
-    );
-
-    this.statusEl = document.createElement("span");
-    this.statusEl.className = "can-status";
-    toolbar.append(this.statusEl);
-
-    const scroller = document.createElement("div");
-    scroller.className = "can-scroll";
-    scroller.style.position = "relative";
-    scroller.style.overflow = "auto";
-    this.bodyScroller = scroller;
-
-    this.spacer = document.createElement("div");
-    this.spacer.style.position = "relative";
-    this.spacer.style.width = "1px";
-
-    this.rowsBox = document.createElement("div");
-    this.rowsBox.style.position = "absolute";
-    this.rowsBox.style.left = "0";
-    this.rowsBox.style.right = "0";
-    this.spacer.append(this.rowsBox);
-    scroller.append(this.spacer);
-
-    this.thead = document.createElement("div");
-    this.thead.className = "can-thead";
-
-    scroller.addEventListener("scroll", () => this.onScroll());
-
-    this.root.append(toolbar, this.thead, scroller);
-    this.host.append(this.root);
-  }
-
-  /** A header toggle whose label reflects the current value; repaints on click. */
-  private toggleButton(label: string, flip: () => void, isActive: () => boolean): HTMLElement {
-    const [on, off] = label.split(": ");
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "can-toggle";
-    btn.textContent = `${on}: ${off!.split("/")[isActive() ? 0 : 1]}`;
-    btn.addEventListener("click", () => {
-      flip();
-      btn.textContent = `${on}: ${off!.split("/")[isActive() ? 0 : 1]}`;
-      this.forceRepaint = true; // formatting changes re-render every visible cell
-      this.render();
-    });
-    return btn;
-  }
-
-  // ---- column model (table-core) --------------------------------------------
-
-  private table(rows: readonly FrameJson[]): Table<FrameJson> {
-    const columns: ColumnDef<FrameJson>[] = [
-      { id: "line", header: "行号", accessorKey: "lineNumber" },
-      { id: "time", header: "时间", accessorKey: "timestampMs" },
-      { id: "channel", header: "通道", accessorKey: "channel" },
-      { id: "id", header: "ID", accessorKey: "canId" },
-      { id: "msg", header: "消息", accessorKey: "msgName" },
-      { id: "dlc", header: "DLC", accessorKey: "dlc" },
-      { id: "signals", header: "信号", accessorKey: "signals" },
-      { id: "data", header: "原始数据", accessorKey: "dataHex" },
-    ];
-    // table-core has no framework adapter here, so we drive it as a fully
-    // controlled table: the feature-default `initialState` is captured once and
-    // fed back as `state` (an empty `state` would crash a feature's first
-    // `getState()` read). Data changes flow through `rows`; the state (column
-    // visibility/ordering, none of which this v1 panel mutates) stays stable.
-    const base = {
-      data: rows as FrameJson[],
-      columns,
-      getCoreRowModel: getCoreRowModel(),
-      onStateChange: () => {},
-      renderFallbackValue: null,
-    };
-    if (this.baseState === null) {
-      this.baseState = createTable<FrameJson>({ ...base, state: {} as TableState }).initialState;
-    }
-    return createTable<FrameJson>({ ...base, state: this.baseState });
-  }
-
-  // ---- rendering ------------------------------------------------------------
-
   render(): void {
-    if (this.destroyed || this.renderQueued) return;
-    // Coalesce: a burst of `onBatch` pushes collapses into one repaint per
-    // animation frame, so the table rebuilds at most once per frame.
-    this.renderQueued = true;
-    requestAnimationFrame(() => {
-      this.renderQueued = false;
-      this.paintNow();
-    });
-  }
-
-  /**
-   * Paint immediately. Both the batch-coalesce path and the scroll path funnel
-   * here so a repaint stays a single frame - routing scroll back through
-   * `render()` would add a second `requestAnimationFrame` and lag the view one
-   * frame behind the scrollbar.
-   */
-  private paintNow(): void {
-    if (this.destroyed) return;
-    try {
-      this.renderInner();
-    } catch (e) {
-      this.opts.onError(`报文表格渲染出错：${String(e)}`);
-    }
-  }
-
-  private renderInner(): void {
-    const store = this.store;
-    const rev = store ? store.revision : 0;
-    const dataChanged =
-      store !== this.cachedStore || rev !== this.cachedRev || this.filter !== this.cachedFilter;
-    if (dataChanged) {
-      const all = store ? store.all() : [];
-      this.cachedRows = applyCanFilter(all as FrameJson[], this.filter);
-      this.cachedTable = this.table(this.cachedRows);
-      this.viewMinTs = this.minTimestamp(this.cachedRows);
-      this.cachedStore = store;
-      this.cachedRev = rev;
-      this.cachedFilter = this.filter;
-      this.renderHeader(this.cachedTable);
-    }
-    const n = this.cachedRows.length;
-    const total = store ? store.length : 0;
-    const expandCount = this.countExpanded(n);
-    this.spacer.style.height = `${Math.max(n, 1) * ROW_HEIGHT + expandCount * EXPAND_H}px`;
-
-    // Scroll-only repaints reuse the cached filtered rows + table and skip the
-    // window entirely when its bounds are unchanged — the O(n²) rebuild is gone.
-    const { first, last } = visibleWindow(this.bodyScrollerTop(), this.bodyScrollerHeight(), n);
-    if (dataChanged || this.forceRepaint || first !== this.lastFirst || last !== this.lastLast) {
-      this.paintRows(this.cachedRows, first, last);
-      this.lastFirst = first;
-      this.lastLast = last;
-      this.forceRepaint = false;
-    }
-    this.statusEl.textContent = `报文 ${n}/${total}`;
-  }
-
-  /** Static header labels — rebuilt only when the data/filter (hence table) changes. */
-  private renderHeader(table: Table<FrameJson>): void {
-    this.thead.textContent = "";
-    const hrow = document.createElement("div");
-    // Not `can-row`: that is `position:absolute` and would pull the header out of
-    // the document flow, collapsing `.can-thead` and letting the header overlap
-    // the first body row. `.can-hrow` carries its own in-flow height (CSS).
-    hrow.className = "can-hrow";
-    for (const header of table.getFlatHeaders()) {
-      const cell = document.createElement("div");
-      cell.className = "can-cell";
-      const def = header.column.columnDef.header;
-      cell.textContent = typeof def === "string" ? def : header.column.id;
-      hrow.append(cell);
-    }
-    this.thead.append(hrow);
-  }
-
-  private paintRows(rows: readonly FrameJson[], first: number, last: number): void {
-    this.rowsBox.textContent = "";
-    const frag = document.createDocumentFragment();
-    // Cumulative extra offset from expanded rows above the window.
-    let offset = 0;
-    for (let i = 0; i < first; i++) if (this.expanded.has(i)) offset += EXPAND_H;
-
-    for (let i = first; i < last; i++) {
-      const f = rows[i];
-      const row = this.frameRow(f, i);
-      row.style.top = `${i * ROW_HEIGHT + offset}px`;
-      frag.append(row);
-      if (this.expanded.has(i)) {
-        const detail = this.signalDetail(f);
-        detail.style.top = `${i * ROW_HEIGHT + offset + ROW_HEIGHT}px`;
-        frag.append(detail);
-        offset += EXPAND_H;
+    if (this.pending || this.destroyed) return;
+    this.pending = requestAnimationFrame(() => {
+      this.pending = 0;
+      try {
+        this.paint();
+      } catch (e) {
+        this.opts.onError(`报文表格渲染出错：${String(e)}`);
       }
-    }
-    this.rowsBox.append(frag);
-    this.rowsBox.style.transform = "translateY(0)";
+    });
   }
 
-  private frameRow(f: FrameJson, index: number): HTMLElement {
-    const row = document.createElement("div");
-    row.className = "can-row";
-    row.dataset.frameIndex = String(index);
-    const cells: Array<string | number> = [
-      f.lineNumber,
-      this.formatTime(f),
-      f.channel,
-      this.flags.idHex ? f.canIdHex : String(f.canId),
-      f.msgName ?? "–",
-      f.dlc,
-      f.signals.length ? `${f.signals.length} 信号` : "–",
-      f.dataHex !== "" ? f.dataHex : "–",
-    ];
-    for (const value of cells) {
-      const cell = document.createElement("div");
-      cell.className = "can-cell";
-      cell.textContent = String(value);
-      row.append(cell);
+  private get count(): number {
+    return this.summary ? this.index.groups.length : this.index.rows.length;
+  }
+
+  private paint(): void {
+    const store = this.store;
+    if (!store) return;
+    if (store.generation !== this.generation) this.resetIndex(this.filter);
+    const changed = this.revision !== store.revision;
+    if (changed) {
+      const min = this.index.minTimestamp;
+      this.index.appendFrom(store.all());
+      if (this.relative && min !== this.index.minTimestamp) this.dirty = true;
+      this.revision = store.revision;
     }
-    row.addEventListener("click", () => {
-      this.expanded.has(index) ? this.expanded.delete(index) : this.expanded.add(index);
-      this.opts.onRowActivate(f.lineNumber);
-      this.forceRepaint = true; // expand/collapse shifts every row below
-      this.render();
-    });
+    if (this.dirty) {
+      this.root.classList.toggle("is-summary", this.summary);
+      this.scroller.setAttribute("aria-label", this.summary
+        ? "CAN 报文统计，上下键选择，回车查看明细" : "CAN 报文，上下键选择，空格展开，回车定位");
+      this.summaryButton.textContent = this.summary ? "报文明细" : this.returnFilter ? "返回统计" : "ID 统计";
+      this.summaryButton.setAttribute("aria-pressed", String(this.summary));
+      this.copyButton.hidden = !this.summary;
+      this.timeButton.hidden = this.summary;
+      this.thead.replaceChildren();
+      cells(this.thead, this.summary ? summaryHeaders(this.micros) : [
+        "行号", this.micros ? "时间 (µs)" : "时间 (ms)", "通道", "ID", "帧类型", "DLC", "原始数据", "消息", "信号",
+      ], true);
+    }
+    if (changed || this.dirty) {
+      this.copyButton.disabled = this.count === 0;
+      this.scroller.setAttribute("aria-rowcount", String(this.count + 1));
+      this.status.textContent = (this.summary ? `${this.count} 组 · ` : "") +
+        `${this.index.rows.length}/${store.length} 帧`;
+      this.spacer.style.height = `${this.count ? frameTop(this.count, this.expanded) : 54}px`;
+    }
+    const height = this.scroller.clientHeight - this.thead.offsetHeight;
+    const { first, last } = frameWindow(this.scroller.scrollTop, Math.max(1, height), this.count, this.expanded);
+    const key = `${first}:${last}`;
+    if (this.dirty || (changed && (this.summary || this.count === 0)) || key !== this.lastWindow) {
+      const frag = document.createDocumentFragment();
+      if (!this.count) {
+        const message = store.length ? "没有符合条件的报文，可清除过滤后重试" : "选择报文源后点击「解析报文」，或打开 BLF 文件";
+        frag.append(div("can-empty", message));
+      }
+      for (let i = first; i < last; i++) {
+        const row = this.row(i);
+        const top = frameTop(i, this.expanded);
+        row.style.top = `${top}px`;
+        frag.append(row);
+        if (row.getAttribute("aria-expanded") === "true") {
+          const detail = this.detail(i);
+          detail.style.top = `${top + FRAME_HEIGHT}px`;
+          detail.style.height = `${DETAIL_HEIGHT}px`;
+          frag.append(detail);
+        }
+      }
+      this.rowsBox.replaceChildren(frag);
+      this.lastWindow = key;
+      this.dirty = false;
+    }
+  }
+
+  private row(i: number): HTMLElement {
+    const row = div("can-row");
+    row.dataset.frameIndex = String(i);
+    row.setAttribute("role", "row");
+    row.setAttribute("aria-rowindex", String(i + 2));
+    row.setAttribute("aria-selected", String(i === this.selected));
+    if (this.summary) {
+      const group = this.index.groups[i];
+      row.dataset.summary = "true";
+      row.title = "查看这组报文";
+      cells(row, seriesCells(group, this.hex, this.micros));
+      const count = row.children[4] as HTMLElement;
+      count.style.setProperty("--share", `${100 * group.count / this.index.maxCount}%`);
+      count.title = `${group.count} 帧 · 点击查看此组明细`;
+    } else {
+      const f = this.index.rows[i];
+      const t = f.timestampMs;
+      const time = t === undefined ? "—" : this.duration(t - (this.relative ? this.index.minTimestamp ?? 0 : 0));
+      cells(row, [
+        String(f.lineNumber), time, String(f.channel), this.hex ? f.canIdHex : String(f.canId),
+        kindLabel(f), String(f.dlc), f.dataHex || "—", f.msgName ?? "—", String(f.signals.length || "—"),
+      ]);
+      row.setAttribute("aria-expanded", String(this.expanded.includes(i)));
+      row.dataset.lineNumber = String(f.lineNumber);
+    }
+    row.addEventListener("click", () => this.activate(i, true));
     return row;
   }
 
-  /** Expanded signal breakdown (name / raw / physical / enum / unit). */
-  private signalDetail(f: FrameJson): HTMLElement {
-    const box = document.createElement("div");
-    box.className = "can-signals";
-    box.style.position = "absolute";
-    box.style.height = `${EXPAND_H}px`;
-    box.style.overflow = "auto";
-    if (f.signals.length === 0) {
-      box.textContent = f.errorFrame ? "错误帧，无数据" : f.isRemote ? "远程帧，无数据" : "无信号（未匹配 DBC 或空载荷）";
+  private activate(i: number, jump: boolean): void {
+    if (this.summary) return this.focusGroup(i);
+    this.selected = i;
+    this.expanded = this.expanded.includes(i)
+      ? this.expanded.filter((n) => n !== i) : [...this.expanded, i].sort((a, b) => a - b);
+    if (jump) this.opts.onRowActivate(this.index.rows[i].lineNumber);
+    this.repaint();
+  }
+
+  private keyDown(event: KeyboardEvent): void {
+    if (!this.count || event.altKey || event.ctrlKey || event.metaKey) return;
+    const i = Math.max(0, this.selected);
+    switch (event.key) {
+      case "ArrowDown": this.selected = Math.min(this.count - 1, this.selected + 1); break;
+      case "ArrowUp": this.selected = Math.max(0, i - 1); break;
+      case "Home": this.selected = 0; break;
+      case "End": this.selected = this.count - 1; break;
+      case " ":
+      case "Enter":
+        event.preventDefault();
+        this.activate(i, event.key === "Enter");
+        return;
+      default: return;
+    }
+    event.preventDefault();
+    const y = frameTop(this.selected, this.expanded);
+    const h = this.scroller.clientHeight - this.thead.offsetHeight;
+    if (y < this.scroller.scrollTop) this.scroller.scrollTop = y;
+    else if (y + FRAME_HEIGHT > this.scroller.scrollTop + h) this.scroller.scrollTop = y + FRAME_HEIGHT - h;
+    this.repaint();
+  }
+
+  private duration(ms: number): string {
+    return this.micros ? (ms * 1000).toFixed(0) : ms.toFixed(3);
+  }
+
+  private detail(i: number): HTMLElement {
+    const f = this.index.rows[i];
+    const before = this.index.rows[this.index.previous[i]];
+    const box = div("can-signals");
+    const data = div("can-bytes");
+    let note = before ? `上一帧在第 ${before.lineNumber} 行` : "组内首帧";
+    if (before?.timestampMs !== undefined && f.timestampMs !== undefined) {
+      const dt = f.timestampMs - before.timestampMs;
+      note += ` · ${dt < 0 ? "时间倒退" : "间隔"} ${this.duration(Math.abs(dt))} ${this.micros ? "µs" : "ms"}`;
+    }
+    if (before && before.dlc !== f.dlc) note += ` · DLC ${before.dlc} → ${f.dlc}`;
+    box.append(div("can-detail-note", note));
+    for (let p = 0; p < f.dataHex.length; p += 2) {
+      const byte = f.dataHex.slice(p, p + 2);
+      const prev = before?.dataHex.slice(p, p + 2);
+      const changed = prev !== undefined && byte !== prev;
+      const span = document.createElement(changed ? "mark" : "span");
+      span.textContent = byte;
+      span.title = `字节 ${p / 2} · ${changed ? (prev || "新增") + " → " : ""}${byte}`;
+      data.append(span);
+    }
+    if (data.childElementCount) box.append(data);
+    if (!f.signals.length) {
+      const reason = f.errorFrame ? "错误帧，无数据" : f.isRemote ? "远程请求帧，无数据" :
+        f.msgName ? "当前载荷没有可解码的信号" : "未匹配 DBC";
+      box.append(div("can-detail-note", reason));
       return box;
     }
     const table = document.createElement("table");
-    const thead = document.createElement("thead");
-    const trh = document.createElement("tr");
-    for (const h of ["信号", "原始值", "物理值", "枚举", "单位"]) {
+    const head = table.createTHead().insertRow();
+    for (const name of ["信号", "原始值", "物理值", "枚举", "单位"]) {
       const th = document.createElement("th");
-      th.textContent = h;
-      trh.append(th);
+      th.textContent = name;
+      head.append(th);
     }
-    thead.append(trh);
-    const tbody = document.createElement("tbody");
+    const body = table.createTBody();
     for (const s of f.signals) {
-      const tr = document.createElement("tr");
-      const add = (t: string) => {
-        const td = document.createElement("td");
-        td.textContent = t;
-        tr.append(td);
-      };
-      add(s.name);
-      add(String(s.raw));
-      add(String(s.physical));
-      add(s.enumText ?? "–");
-      add(s.unit || "–");
-      tbody.append(tr);
+      const row = body.insertRow();
+      for (const value of [s.name, s.raw, s.physical, s.enumText ?? "—", s.unit || "—"]) {
+        row.insertCell().textContent = String(value);
+      }
     }
-    table.append(thead, tbody);
     box.append(table);
     return box;
-  }
-
-  // ---- time/id formatting ---------------------------------------------------
-
-  private minTimestamp(rows: readonly FrameJson[]): number | null {
-    let min: number | null = null;
-    for (const f of rows) {
-      if (f.timestampMs === undefined) continue;
-      if (min === null || f.timestampMs < min) min = f.timestampMs;
-    }
-    return min;
-  }
-
-  private formatTime(f: FrameJson): string {
-    if (f.timestampMs === undefined) return "–";
-    let v = f.timestampMs;
-    if (this.flags.relTime && this.viewMinTs !== null) v = v - this.viewMinTs;
-    const unit = this.flags.micros ? "µs" : "ms";
-    const num = this.flags.micros ? v * 1000 : v;
-    return `${num.toFixed(this.flags.micros ? 0 : 3)} ${unit}`;
-  }
-
-  // ---- scroll plumbing (mirrors listview.ts) --------------------------------
-
-  private countExpanded(n: number): number {
-    let c = 0;
-    for (const i of this.expanded) if (i < n) c++;
-    return c;
-  }
-
-  private bodyScrollerTop(): number {
-    return this.bodyScroller.scrollTop;
-  }
-
-  private bodyScrollerHeight(): number {
-    return this.bodyScroller.clientHeight;
-  }
-
-  private onScroll(): void {
-    if (this.scrollScheduled) return;
-    this.scrollScheduled = true;
-    requestAnimationFrame(() => {
-      this.scrollScheduled = false;
-      this.paintNow();
-    });
   }
 }

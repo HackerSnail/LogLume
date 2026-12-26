@@ -319,12 +319,43 @@ pub enum SignalOp {
     Eq,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CanFrameKind {
+    Classic,
+    Fd,
+    Remote,
+    Error,
+}
+
+impl FrameJson {
+    pub fn kind(&self) -> CanFrameKind {
+        if self.error_frame {
+            CanFrameKind::Error
+        } else if self.is_remote {
+            CanFrameKind::Remote
+        } else if self.is_fd {
+            CanFrameKind::Fd
+        } else {
+            CanFrameKind::Classic
+        }
+    }
+}
+
 /// The CanPanel view filter, mirrored server-side so `export_csv`/`export_jsonl`
 /// reproduce exactly what the panel shows. Field-for-field equal to
 /// `canfilter.ts`'s `CanFilter`; every axis optional (absent = not applied).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct CanFilterJson {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub channel: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frame_kind: Option<CanFrameKind>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub extended: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data_hex: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id_from: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]

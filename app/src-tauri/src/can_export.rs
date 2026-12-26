@@ -256,6 +256,20 @@ pub fn export_can<W: Write>(
 /// `canfilter.ts`'s `applyCanFilter` exactly — including `Object.is` float
 /// equality for `==` (bit-equal: `NaN==NaN` is true, `+0 != -0`).
 pub fn frame_matches(fj: &FrameJson, f: &CanFilterJson) -> bool {
+    if f.channel.is_some_and(|ch| ch != fj.channel)
+        || f.frame_kind.is_some_and(|k| k != fj.kind())
+        || f.extended.is_some_and(|ext| ext != fj.is_extended)
+    {
+        return false;
+    }
+    if let Some(needle) = f.data_hex.as_deref().filter(|s| !s.is_empty()) {
+        if !needle.len().is_multiple_of(2)
+            || !fj.data_hex.as_bytes().windows(needle.len()).step_by(2)
+                .any(|part| part.eq_ignore_ascii_case(needle.as_bytes()))
+        {
+            return false;
+        }
+    }
     // ID closed range; a reversed range matches nothing.
     if let Some(from) = f.id_from {
         if fj.can_id < from {
@@ -563,6 +577,26 @@ mod tests {
         let p0: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
         assert_eq!(p0["canId"].as_u64(), Some(0x100));
         assert!(!s.errored && !s.cancelled);
+    }
+
+    #[test]
+    fn frame_type_channel_and_data_filter_matches_view_for_both_exports() {
+        let (_k, arc) = doc_arc(concat!(
+            "can0 00000123##1DEAD\ncan1 00000123##1DEAD\ncan1 123##1DEAD\n",
+            "can1 00000123#DEAD\ncan1 00000123##1ADEADB\ncan1 00000123##1FFDEADAA\n"
+        ));
+        let filter: CanFilterJson = serde_json::from_str(
+            r#"{"channel":1,"frameKind":"fd","extended":true,"dataHex":"DEAD"}"#,
+        ).unwrap();
+        for wide in [true, false] {
+            let mut out = Vec::new();
+            let stats = export_can(&arc, None, "candump", &None, &filter, &mut out, &mut |_| {}, &|| false, wide);
+            let body = String::from_utf8(out).unwrap();
+            assert_eq!(stats.written, 2, "{body}");
+            assert_eq!(stats.scanned, 6);
+            assert!(!body.contains("ADEADB"));
+            assert!(body.contains("FFDEADAA"));
+        }
     }
 
     #[test]

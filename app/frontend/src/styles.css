@@ -3722,6 +3722,207 @@ html[data-tauri-platform="mac"] .win-btns {
   border-bottom: 1px solid var(--border-soft);
 }
 
+/* Both frame and timing rows scroll with their own sticky column headers.
+   The plugin and document viewers share the generic .can-* rules above. */
+#can-dock {
+  height: 52%;
+  max-height: 70%;
+  min-width: 0;
+  color: var(--text);
+  font-size: var(--fs-12);
+  container-type: inline-size;
+}
+#can-dock.is-large {
+  height: 74%;
+  max-height: 74%;
+}
+.workspace:has(#can-dock.is-open.is-large) > :is(.sidebar, .pane-resizer, .inspector) {
+  display: none;
+}
+#can-dock [hidden] {
+  display: none;
+}
+.can-controls, .can-field-group {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.can-controls {
+  padding: 0 6px;
+  flex: 0 0 auto;
+  gap: 0;
+}
+.can-controls .can-dockbar {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 4px 0;
+  gap: 2px;
+}
+.can-controls .can-dbc-line {
+  max-width: 22ch;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+#can-dock :is(button, input, select) {
+  height: 24px;
+  flex-shrink: 0;
+  padding: 0 6px;
+  white-space: nowrap;
+}
+#can-dock .can-close {
+  font-size: 18px;
+  line-height: 1;
+}
+#can-dock .can-run,
+#can-dock .can-filter .has-filter,
+#can-dock button[aria-pressed="true"] {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+#can-dock .can-filter, .can-frames .can-toolbar {
+  gap: 5px;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  padding: 4px 8px;
+  scrollbar-width: thin;
+  white-space: nowrap;
+  font-family: var(--font-ui);
+}
+#can-dock .can-filter input {
+  width: 84px;
+  font-family: var(--font-mono);
+}
+#can-dock input[name="channel"] { width: 48px; }
+#can-dock input[name="signalValue"] { width: 68px; }
+#can-dock input[name="dataHex"] { width: 108px; }
+#can-dock .can-extra { flex-wrap: wrap; }
+#can-dock .can-filter [aria-invalid] { border-color: var(--danger); }
+.can-filter-form {
+  flex: 0 1 auto;
+  min-height: 34px;
+  max-height: 38%;
+  overflow: auto;
+}
+.can-filter-error {
+  display: block;
+  padding: 2px 10px;
+  color: var(--danger);
+}
+#can-dock .can-host, .can-frames { min-width: 0; }
+#can-dock .can-host { flex-basis: 0; }
+.can-frames .can-toolbar {
+  border-top: 1px solid var(--border);
+  color: var(--text);
+}
+.can-frames .can-status {
+  padding-right: 4px;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.can-frames .can-scroll {
+  position: relative;
+  background: var(--bg);
+  --can-width: 724px;
+  --can-cols: minmax(56px, .7fr) minmax(108px, 1.25fr) 46px minmax(86px, 1fr) 76px 44px minmax(150px, 2fr) minmax(96px, 1.4fr) 52px;
+}
+.can-frames.is-summary .can-scroll {
+  --can-width: 776px;
+  --can-cols: 46px minmax(86px, 1fr) 76px minmax(96px, 1.4fr) minmax(82px, 1fr) repeat(3, minmax(104px, 1.25fr)) 74px;
+}
+.can-frames .can-scroll:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+.can-frames .can-spacer, .can-frames .can-hrow {
+  width: 100%;
+  min-width: var(--can-width);
+}
+.can-frames .can-spacer { position: relative; }
+.can-frames .can-rows, .can-frames .can-signals { position: absolute; inset: 0; }
+.can-frames .can-signals {
+  overflow: auto;
+  padding: 5px 10px;
+  background: var(--bg-panel);
+  border: 0;
+  border-left: 2px solid var(--accent);
+  border-radius: 0;
+}
+.can-frames .can-hrow, .can-frames .can-row {
+  display: grid;
+  grid-template-columns: var(--can-cols);
+  height: 24px;
+  align-items: stretch;
+  border-bottom: 1px solid var(--border);
+}
+.can-frames .can-hrow {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  font-family: var(--font-ui);
+  background: var(--bg-panel);
+}
+.can-frames .can-cell {
+  line-height: 23px;
+  min-width: 0;
+  padding: 0 6px;
+  font-variant-numeric: tabular-nums;
+}
+.can-frames .can-row[aria-selected="true"] { background: var(--accent-soft); }
+.can-frames .can-row[aria-expanded="true"] { box-shadow: inset 2px 0 var(--accent); }
+.can-frames .can-row:not([data-summary]) .can-cell:nth-child(4),
+.can-frames .can-row[data-summary] .can-cell:nth-child(2) {
+  color: var(--accent);
+  font-weight: 600;
+}
+.can-frames.is-summary .can-row .can-cell:nth-child(5) {
+  background: linear-gradient(to right, var(--accent-soft) var(--share), transparent var(--share));
+}
+.can-frames .can-empty {
+  padding: 14px;
+  font-family: var(--font-ui);
+  color: var(--text);
+}
+.can-detail-note {
+  color: var(--text);
+  font: var(--fs-12)/1.6 var(--font-ui);
+}
+.can-bytes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 3px 0;
+}
+.can-bytes > * {
+  padding: 1px 4px;
+  background: var(--bg);
+  border-radius: var(--r-xs);
+}
+.can-bytes mark {
+  color: var(--text);
+  background: var(--highlight-yellow);
+  font-weight: 600;
+}
+@container (max-width: 720px) {
+  .can-controls .can-dockbar { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: thin; }
+  .can-controls .can-dbc-line { flex-shrink: 0; }
+  #can-dock .can-dockbar > button { padding: 0 4px; }
+  .can-frames .can-scroll {
+    --can-width: 574px;
+    --can-cols: 44px minmax(86px, 1fr) 40px 72px 65px 38px minmax(125px, 1.8fr) minmax(60px, 1fr) 40px;
+  }
+  .can-frames .can-cell { padding: 0 4px; }
+}
+@media (max-height: 580px) {
+  #can-dock { height: 68%; }
+  #can-dock.is-large { height: 86%; max-height: 86%; }
+  .can-controls .can-dockbar { flex-wrap: nowrap; overflow-x: auto; }
+  #can-dock .can-extra { flex-wrap: nowrap; }
+}
+@media (max-width: 960px) {
+  .workspace:has(#can-dock.is-open) > :is(.sidebar, .pane-resizer, .inspector) { display: none; }
+}
+
 /* CanPanel → list linkage flash (listview.revealLine). */
 .list-flash {
   background: var(--bg-hover);
