@@ -20,6 +20,8 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "camelCase")]
 pub struct DocInfo {
     pub doc_id: u64,
+    /// Opaque identity of the disk snapshot read by this view.
+    pub revision: u64,
     pub size: u64,
     pub mtime_millis: u64,
     pub encoding: String,
@@ -121,6 +123,7 @@ pub struct SearchStatsJson {
 pub struct SaveReportJson {
     pub replace_count: u64,
     pub conflict: bool,
+    pub info: DocInfo,
 }
 
 /// A row of the currently-open documents (`doc_list`, front-end restore).

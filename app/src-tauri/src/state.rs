@@ -95,11 +95,15 @@ impl AppDocs {
 
     /// Replace a document's `DocFile` in place, keeping its id and `Arc` so any
     /// in-flight reader (`DocLines`/export) immediately sees the fresh file.
-    /// Returns false for an unknown id.
-    pub fn replace(&self, id: u64, doc: DocFile) -> bool {
+    /// Refuse stale reloads if a concurrent save or retarget won the race.
+    pub fn replace(&self, id: u64, expected_revision: u64, doc: DocFile) -> bool {
         match self.get(id) {
             Some(arc) => {
-                *arc.lock().unwrap_or_else(|p| p.into_inner()) = doc;
+                let mut current = arc.lock().unwrap_or_else(|p| p.into_inner());
+                if current.revision() != expected_revision {
+                    return false;
+                }
+                *current = doc;
                 true
             }
             None => false,
@@ -186,9 +190,11 @@ mod tests {
 
         let id = s.insert(DocFile::open(a.path(), 1 << 20).unwrap());
         let fresh = DocFile::open(b.path(), 1 << 20).unwrap();
-        assert!(s.replace(id, fresh));
+        let original = s.get(id).unwrap().lock().unwrap().revision();
+        assert!(s.replace(id, original, fresh));
+        assert!(!s.replace(id, original, DocFile::open(a.path(), 1024).unwrap()));
         let lines = s.get(id).unwrap().lock().unwrap().line_count();
         assert_eq!(lines, 3, "same id now serves the replacement doc");
-        assert!(!s.replace(9_999, DocFile::open(b.path(), 1 << 20).unwrap()));
+        assert!(!s.replace(9_999, original, DocFile::open(b.path(), 1 << 20).unwrap()));
     }
 }

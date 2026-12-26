@@ -145,6 +145,19 @@ pub fn save_text(
     opts: &SaveOptions,
     disk_meta: (u64, SystemTime),
 ) -> Result<SaveReport, CoreError> {
+    save_text_at_revision(doc, text, opts, disk_meta, None)
+}
+
+/// Asynchronous clients pass the revision whose text they actually displayed.
+/// A reload may have advanced the backend while the user kept editing. Even if
+/// disk metadata now agrees with that new backend state, confirmation is due.
+pub fn save_text_at_revision(
+    doc: &mut DocFile,
+    text: &str,
+    opts: &SaveOptions,
+    disk_meta: (u64, SystemTime),
+    expected_revision: Option<u64>,
+) -> Result<SaveReport, CoreError> {
     let target = opts
         .path
         .clone()
@@ -166,7 +179,9 @@ pub fn save_text(
     let output = OutputTarget::prepare(&real_target).map_err(map_write_error)?;
     let current = output.disk_meta();
     let conflict = shares_original
-        && (current != Some(disk_meta) || !output.matches_source(doc)?);
+        && (expected_revision.is_some_and(|r| r != doc.revision())
+            || current != Some(disk_meta)
+            || !output.matches_source(doc)?);
 
     // Encode *before* the conflict gate so a conflict response can also report
     // the unmappable consequence of forcing. `encode_all` is pure (no disk side
@@ -343,6 +358,27 @@ mod tests {
         assert_eq!(dec.invalid_count, 0);
         assert_eq!(dec.text, "台架1\r\n数据2\r\n", "each line expanded to CRLF");
         fs::remove_file(&p).ok();
+    }
+
+    #[test]
+    fn watcher_reload_cannot_approve_an_older_edit_buffer() {
+        let p = write_tmp(b"old");
+        let mut doc = DocFile::open(&p, 1024).unwrap();
+        let shown = doc.revision();
+        fs::write(&p, "new disk contents").unwrap();
+        doc = DocFile::open(&p, 1024).unwrap();
+        let latest = doc.disk_meta();
+        let mut options = opts(None, EncodingLabel::Gbk, EolStyle::Lf);
+        let err = save_text_at_revision(&mut doc, "my edit🚛", &options, latest, Some(shown)).unwrap_err();
+        assert!(matches!(err, CoreError::Conflict { unmappable: 1, .. }));
+        assert_eq!(fs::read(&p).unwrap(), b"new disk contents");
+        let before = doc.revision();
+        options.overwrite_policy = OverwritePolicy::Force;
+        let report = save_text_at_revision(&mut doc, "mine", &options, latest, Some(shown)).unwrap();
+        assert!(report.conflict);
+        assert_ne!(doc.revision(), before);
+        assert_eq!(fs::read(&p).unwrap(), b"mine");
+        fs::remove_file(p).unwrap();
     }
 
     #[test]

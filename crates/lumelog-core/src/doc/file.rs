@@ -6,6 +6,7 @@ use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 
 use crate::doc::chunk::{build_chunk, chunk_size, CharMap, Chunk};
@@ -19,8 +20,13 @@ const CACHE_LIMIT_BYTES: usize = 64 * 1024 * 1024;
 /// Streaming read granularity for index building and chunk reads.
 const READ_CHUNK: u64 = 8 * 1024 * 1024;
 
+// Distinguish a buffer the UI actually loaded from a file reopened by a
+// watcher while its new text is still crossing the IPC boundary.
+static NEXT_REVISION: AtomicU64 = AtomicU64::new(1);
+
 /// A document opened from disk.
 pub struct DocFile {
+    revision: u64,
     file: File,
     path: PathBuf,
     index: LineIndex,
@@ -96,6 +102,7 @@ impl DocFile {
         let tail_sig = sample_tail(&mut file, size)?;
 
         Ok(DocFile {
+            revision: NEXT_REVISION.fetch_add(1, Ordering::Relaxed),
             file,
             path: path.to_path_buf(),
             index: LineIndex::empty(),
@@ -146,6 +153,10 @@ impl DocFile {
         self.index_done
     }
 
+    /// Process-local identity of this disk snapshot, renewed on reopen or append.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -241,6 +252,7 @@ impl DocFile {
         }
         self.invalidate_tail(before);
         self.file = probe;
+        self.revision = NEXT_REVISION.fetch_add(1, Ordering::Relaxed);
         self.size = new_size;
         self.indexed_bytes = new_size;
         self.u16_carry = carry;

@@ -3,6 +3,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { language } from "@codemirror/language";
 import { EditorSelection, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
+import { undo, redo } from "@codemirror/commands";
 import type { DocInfo } from "./ipc";
 
 // The mocked document text — most tests use "b\na", the multi-cursor ones
@@ -25,6 +26,7 @@ beforeAll(() => {
 function info(): DocInfo {
   return {
     docId: 1,
+    revision: 1,
     size: 4,
     mtimeMillis: 0,
     encoding: "UTF-8",
@@ -48,6 +50,41 @@ function flush(): Promise<void> {
 }
 
 describe("EditorHandle parity commands (Plan 27)", () => {
+  it("clears the dirty dot on undo to the saved text and restores it on redo", async () => {
+    const handle = await mount("txt");
+    handle.view.dispatch({ changes: { from: 0, insert: "x" } });
+    expect(handle.isDirty()).toBe(true);
+    expect(undo(handle.view)).toBe(true);
+    expect(handle.isDirty()).toBe(false);
+    expect(redo(handle.view)).toBe(true);
+    expect(handle.isDirty()).toBe(true);
+    handle.destroy();
+  });
+
+  it("marks only the exact text and line ending sent to an asynchronous save", async () => {
+    const handle = await mount("txt");
+    handle.replaceText("saving");
+    const pending = handle.snapshot();
+    handle.replaceText("saving and still typing");
+    expect(handle.unchanged(pending)).toBe(false);
+    handle.markSaved(pending);
+    expect(handle.isDirty()).toBe(true);
+    handle.replaceText("saving");
+    expect(handle.isDirty()).toBe(false);
+    const beforeEol = handle.snapshot();
+    handle.setEol("crlf");
+    handle.markSaved(beforeEol);
+    expect(handle.isDirty()).toBe(true);
+    expect(handle.eol()).toBe("CRLF");
+    handle.setEol("LF");
+    expect(handle.isDirty()).toBe(false);
+    handle.setEol("mixed");
+    handle.markSaved(handle.snapshot(), "crlf");
+    expect(handle.eol()).toBe("CRLF");
+    expect(handle.isDirty()).toBe(false);
+    handle.destroy();
+  });
+
   it("lineOp sorts the whole document when nothing is selected", async () => {
     const handle = await mount("txt");
     handle.lineOp("sort-asc");

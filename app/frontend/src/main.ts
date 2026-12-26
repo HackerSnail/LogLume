@@ -63,6 +63,7 @@ import {
   type ExternalEvent,
   IpcError,
   type DocInfo,
+  type SaveReportJson,
   type IndexProgress,
   type FrameJson,
   type DbcInfo,
@@ -115,7 +116,7 @@ import {
 } from "./aitasks";
 import { openScriptModal } from "./script-ui";
 import { Mf4View, type Mf4Query } from "./mf4-ui";
-import { openEditable, type EditorHandle } from "./editor";
+import { openEditable, type EditorHandle, type EditorSnapshot } from "./editor";
 import {
   MACRO_STORE_MAX,
   parseMacros,
@@ -174,6 +175,9 @@ const theme = initTheme();
 
 interface DocState {
   path: string;
+  revision: number;
+  explicitEncoding?: string;
+  syntax?: string;
   encoding: string;
   eol: string;
   totalLines: number;
@@ -192,6 +196,9 @@ const lists = new Map<number, ListView>();
 /** Lines indexed so far per doc; drives the list "待索引" placeholder (Task 11). */
 const indexed = new Map<number, number>();
 let busy = false;
+const idleWaiters = new Set<() => void>();
+const writingDocs = new Set<number>();
+const modifiedDocs = new Map<number, string>();
 /** Crash-recovery schedule (spec §4.4): 2s idle → write the doc's shadow. */
 let recoveryOn = true; // refreshed from config.toml at startup (Task 6)
 const recoveryDebounce = new Debouncer(2000, (docId) => fireRecovery(docId));
@@ -278,6 +285,9 @@ let inspectorCollapsed = false;
 const tabs = new TabStrip(tabsEl, {
   onActivate: (id) => {
     document.getElementById("jump-panel")?.remove();
+    if (extBarDocId !== null) hideExtBar(extBarDocId);
+    const changed = modifiedDocs.get(id);
+    if (changed) showExtBar(id, changed);
     hideSearchPanel(); // stale hit rows belong to the previous doc — drop the panel
     saveSession();
     if (id >= 0 && blfView) {
@@ -1210,6 +1220,13 @@ function openTabContextMenu(e: MouseEvent): void {
   const path = docPathOf(docId);
   const many = tabs.list().length > 1;
   const rows: CtxRow[] = [
+    { label: "保存", disabled: !editors.has(docId), run: () => void saveDocument(docId) },
+    { label: "另存为…", disabled: !editors.has(docId), run: () => void saveDocument(docId, true) },
+    { label: "从磁盘重新加载", run: () => {
+      tabs.activate(docId);
+      reloadActive();
+    } },
+    "sep",
     { label: "关闭", icon: "i-close", run: () => tabs.requestClose(docId) },
     { label: "关闭其他", disabled: !many, run: () => closeOtherDocs(docId) },
     { label: "关闭全部", run: closeAllDocs },
@@ -1246,6 +1263,13 @@ function openSideItemContextMenu(e: MouseEvent): void {
   const many = tabs.list().length > 1;
   const rows: CtxRow[] = [
     { label: "切换到该文档", icon: "i-doc", run: () => tabs.activate(docId) },
+    "sep",
+    { label: "保存", disabled: !editors.has(docId), run: () => void saveDocument(docId) },
+    { label: "另存为…", disabled: !editors.has(docId), run: () => void saveDocument(docId, true) },
+    { label: "从磁盘重新加载", run: () => {
+      tabs.activate(docId);
+      reloadActive();
+    } },
     "sep",
     { label: "关闭", icon: "i-close", run: () => tabs.requestClose(docId) },
     { label: "关闭其他", disabled: !many, run: () => closeOtherDocs(docId) },
@@ -2791,10 +2815,11 @@ async function decodeSelection(): Promise<void> {
 
 async function openFile(): Promise<void> {
   const picked = await open({
-    multiple: false,
+    multiple: true,
     filters: [{ name: "日志/文本", extensions: ["*"] }],
   });
   if (typeof picked === "string") await openPath(picked);
+  else if (Array.isArray(picked)) await openPaths(picked);
 }
 
 /**
@@ -2818,7 +2843,8 @@ async function openImageOcr(): Promise<void> {
       toast.classList.add("visible");
     });
     const path = await call<string>("write_temp_text", { name: "ocr", content: outcome.table.text });
-    await openPath(path);
+    setBusy(false);
+    if (!(await openPath(path))) return;
     const cols = outcome.table.column_count;
     const rows = outcome.table.rows.length;
     toastMsg(`识别完成（${outcome.engine} · ${outcome.language}）：${cols} 列 × ${rows} 行`);
@@ -2829,9 +2855,23 @@ async function openImageOcr(): Promise<void> {
   }
 }
 
+async function openPaths(paths: string[]): Promise<void> {
+  let failed = 0;
+  for (const path of paths) {
+    if (!(await openPath(path))) failed++;
+  }
+  if (paths.length > 1 && failed) toastMsg(`已处理 ${paths.length} 个文件，${failed} 个无法打开`);
+}
+
 async function openPath(path: string, opts?: { quiet?: boolean }): Promise<boolean> {
-  if (busy) return false;
+  while (busy) await new Promise<void>((resolve) => idleWaiters.add(resolve));
+  const existing = tabs.list().find((t) => t.path === path);
+  if (existing) {
+    tabs.activate(existing.docId);
+    return true;
+  }
   setBusy(true);
+  let opened: number | undefined;
   try {
     // A small number of very long lines can finish indexing before the open
     // response gets back. Replay the latest early tick after mounting the list.
@@ -2840,7 +2880,12 @@ async function openPath(path: string, opts?: { quiet?: boolean }): Promise<boole
     const info = await docOpen(path, (progress) => {
       if (mounted) onIndexProgress(progress);
       else early = progress;
-    });
+    }, tabs.list().map(({ docId }) => docId));
+    if (tabs.get(info.docId)) {
+      tabs.activate(info.docId);
+      return true;
+    }
+    opened = info.docId;
     // The shell owns the ≤200MB split (spec §4.3/A1) via `DocInfo.mode`.
     if (info.mode === "readonly") mountList(info, path);
     else await mountDoc(info, path);
@@ -2851,6 +2896,11 @@ async function openPath(path: string, opts?: { quiet?: boolean }): Promise<boole
     saveSession();
     return true;
   } catch (err) {
+    if (opened !== undefined && !tabs.get(opened)) {
+      docStates.delete(opened);
+      indexed.delete(opened);
+      void docClose(opened).catch(() => {});
+    }
     if (!opts?.quiet) reportError(err); // startup restore skips missing files
     return false;
   } finally {
@@ -3066,17 +3116,25 @@ async function restoreRecovery(e: RecoveryEntry): Promise<void> {
     return;
   }
   try {
+    const before = h.snapshot();
+    if (h.isDirty() && !await ask("恢复将替换当前未保存的编辑，是否继续？", {
+      title: "恢复文档", kind: "warning", okLabel: "恢复", cancelLabel: "取消",
+    })) return;
     const c = await recoveryLoad(e.path);
+    if (docStates.get(docId) !== ds || ds.path !== e.path || !h.unchanged(before)) {
+      toastMsg("恢复期间文档有新改动，已保留编辑内容");
+      return;
+    }
     h.replaceText(c.text); // triggers onEdit -> a fresh shadow after the next idle
     ds.encoding = c.encoding || ds.encoding;
     ds.eol = c.eol || ds.eol;
-    status.setEncoding(ds.encoding);
-    status.setEol(ds.eol);
+    h.setEol(ds.eol);
+    syncStatus(docId);
     tabs.refreshDirty(docId);
     updateInspector(docId);
     refreshSidebar();
-    // Drop the consumed shadow; the dirty editor re-writes it after 2s idle.
-    await recoveryDiscard(e.path).catch(() => {});
+    // Keep the only recoverable copy on disk until the tab is saved or discarded.
+    if (!h.isDirty()) cancelRecovery(docId, ds.path);
     recoveryEntries = recoveryEntries.filter((x) => x.path !== e.path);
     renderRecoveryBanner();
     toastMsg(`已恢复 ${basenameOf(e.path)}（仍未保存）`);
@@ -3625,14 +3683,7 @@ function initDragDrop(): void {
           overlay.style.display = "flex";
         } else if (dropped !== null) {
           overlay.style.display = "none";
-          // Sequential: openPath carries the busy guard; the first failure
-          // (unreadable file, cancelled confirm) stops the batch.
-          void (async () => {
-            for (const p of dropped) {
-              const ok = await openPath(p);
-              if (!ok) break;
-            }
-          })();
+          void openPaths(dropped);
         } else {
           overlay.style.display = "none"; // leave
         }
@@ -3671,8 +3722,14 @@ function handleExternalEvent(e: ExternalEvent): void {
   }
   for (const docId of hits) {
     if (e.kind === "removed") {
+      modifiedDocs.delete(docId);
+      hideExtBar(docId);
       tabs.setExternalFlag(docId, true);
       toastMsg(`文件已被外部删除：${basenameOf(e.path)}`);
+      continue;
+    }
+    if (writingDocs.has(docId)) {
+      watchPending.add(docId);
       continue;
     }
     const h = editors.get(docId);
@@ -3691,6 +3748,8 @@ function handleExternalEvent(e: ExternalEvent): void {
 
 /** Non-blocking bar for a dirty doc whose file changed on disk. */
 function showExtBar(docId: number, path: string): void {
+  modifiedDocs.set(docId, path);
+  if (tabs.active()?.info.docId !== docId) return;
   if (extBarDocId !== null) hideExtBar(extBarDocId);
   const box = document.createElement("div");
   box.className = "ext-bar";
@@ -3701,7 +3760,10 @@ function showExtBar(docId: number, path: string): void {
   const reloadBtn = mkBtn("重新加载（丢弃我的修改）", "用磁盘内容覆盖当前编辑", () =>
     void reloadDirtyFromDisk(docId, path),
   );
-  const keepBtn = mkBtn("保留我的修改", "黄点保留，保存时再决定", () => hideExtBar(docId));
+  const keepBtn = mkBtn("保留我的修改", "黄点保留，保存时再决定", () => {
+    modifiedDocs.delete(docId);
+    hideExtBar(docId);
+  });
   box.append(label, reloadBtn, keepBtn);
   document.body.append(box);
   extBarEl = box;
@@ -3715,8 +3777,17 @@ function hideExtBar(docId: number): void {
   extBarDocId = null;
 }
 
+function clearExternalWarning(docId: number): void {
+  modifiedDocs.delete(docId);
+  tabs.setExternalFlag(docId, false);
+  hideExtBar(docId);
+}
+
 /** Dirty "重新加载": confirm discarding local edits, then reload from disk. */
 async function reloadDirtyFromDisk(docId: number, path: string): Promise<void> {
+  if (writingDocs.has(docId)) return;
+  const before = editors.get(docId)?.snapshot();
+  if (!before) return;
   const go = await ask("重新加载会丢弃当前未保存的修改，是否继续？", {
     title: "外部修改",
     kind: "warning",
@@ -3724,8 +3795,7 @@ async function reloadDirtyFromDisk(docId: number, path: string): Promise<void> {
     cancelLabel: "取消",
   });
   if (!go) return;
-  hideExtBar(docId);
-  await reloadDocFromDisk(docId, path);
+  await reloadDocFromDisk(docId, path, before);
 }
 
 /** Three-way save-conflict choice (spec §4.4; `ask` is only two buttons). */
@@ -3771,88 +3841,94 @@ function confirmExternalConflict(detail: string): Promise<"reload" | "overwrite"
   });
 }
 
-/** Reload a clean doc from disk, keeping cursor/scroll; dirty callers confirm first. */
-async function reloadDocFromDisk(docId: number, path: string): Promise<void> {
+/** Reload only the version that was clean, or the exact edit snapshot the
+ * user explicitly agreed to discard. Check again after all text has arrived. */
+async function reloadDocFromDisk(docId: number, path: string, discard?: EditorSnapshot): Promise<void> {
+  const ds = docStates.get(docId);
+  if (!ds || ds.path !== path || !tabs.get(docId)) return;
   if (watchReloading.has(docId)) {
     watchPending.add(docId);
     return;
   }
-  watchReloading.add(docId);
-  const ds = docStates.get(docId);
-  const h = editors.get(docId);
+  const handle = editors.get(docId);
   const list = lists.get(docId);
-  let scroll = 0;
-  let sel: { anchor: number; head: number } | null = null;
-  if (h) {
-    scroll = h.view.scrollDOM.scrollTop;
-    const m = h.view.state.selection.main;
-    sel = { anchor: m.anchor, head: m.head };
-  } else if (list) {
-    scroll = list.scrollTop();
-  }
-  try {
-    const info = await docReload(docId, () => {});
-    // The tab may have been closed/re-opened while the reload was in flight.
-    if (!ds || docStates.get(docId) !== ds || !tabs.get(docId)) return;
-    if (info.mode !== ds.mode) {
-      // Grew/shrank across the 200 MB threshold: reopen keeps views truthful.
-      // The user already consented on the dirty path; do not ask twice.
-      if (h && h.isDirty()) h.markSaved();
-      const closed = await handleClose(docId);
-      if (!closed) return;
-      watchPending.delete(docId); // the tab is gone: never replay onto a dead id
-      await openPath(path);
-      toastMsg("文件大小变化导致视图模式切换，已重新打开");
-      return;
-    }
-    const hNow = editors.get(docId);
-    const listNow = lists.get(docId);
-    // The user may have typed during the reload: never overwrite fresh edits.
-    if (hNow && hNow.isDirty()) {
+  const before = discard ?? handle?.snapshot();
+  const canApply = (): boolean => {
+    if (docStates.get(docId) !== ds || ds.path !== path || !tabs.get(docId)) return false;
+    if (handle && ((!discard && handle.isDirty()) || !before || !handle.unchanged(before))) {
       tabs.setExternalFlag(docId, true);
       showExtBar(docId, path);
-      return;
+      return false;
     }
-    ds.encoding = info.encoding;
-    ds.eol = info.eol;
-    ds.totalLines = info.totalLines ?? info.lineCountEstimate;
-    ds.invalid = 0;
-    ds.size = info.size;
-    ds.mtime = info.mtimeMillis;
-    indexing.delete(docId);
-    pendingTail.delete(docId);
-    indexed.set(docId, ds.totalLines);
-    if (hNow) {
-      const { text, invalidCount } = await loadAllText(docId, ds.totalLines);
-      ds.invalid = invalidCount;
-      hNow.replaceText(text);
-      hNow.markSaved();
-      const len = hNow.view.state.doc.length;
-      if (sel) {
-        hNow.view.dispatch({
+    return true;
+  };
+  if (!canApply()) return;
+  watchReloading.add(docId);
+  try {
+    const info = await docReload(docId, () => {}, ds.explicitEncoding);
+    if (!canApply()) return;
+    const total = info.totalLines ?? info.lineCountEstimate;
+    const content = handle && info.mode === "edit" ? await loadAllText(docId, total) : null;
+    if (!canApply()) return;
+    if (info.mode !== ds.mode) {
+      // Keep the same document id and tab even when crossing 200 MiB.
+      if (info.mode === "readonly") {
+        editors.delete(docId);
+        mountList(info, path);
+      } else {
+        await mountDoc(info, path);
+        lists.delete(docId);
+      }
+      const current = docStates.get(docId);
+      if (current) current.explicitEncoding = ds.explicitEncoding;
+    } else {
+      ds.revision = info.revision;
+      ds.encoding = info.encoding;
+      ds.eol = info.eol;
+      ds.totalLines = total;
+      ds.invalid = content?.invalidCount ?? 0;
+      ds.size = info.size;
+      ds.mtime = info.mtimeMillis;
+      indexed.set(docId, total);
+      if (handle && content) {
+        const scroll = handle.view.scrollDOM.scrollTop;
+        const sel = handle.view.state.selection.main;
+        handle.replaceText(content.text);
+        handle.markSaved(handle.snapshot(), info.eol);
+        const len = handle.view.state.doc.length;
+        handle.view.dispatch({
           selection: { anchor: Math.min(sel.anchor, len), head: Math.min(sel.head, len) },
         });
+        handle.view.scrollDOM.scrollTop = scroll;
+        tabs.refreshDirty(docId);
+      } else if (list) {
+        const scroll = list.scrollTop();
+        list.invalidate(false);
+        list.setView(null, false, false);
+        list.clearSelection();
+        const follow = followStates.get(docId);
+        if (follow?.on && !follow.paused) list.scrollToBottom();
+        else list.setScrollTop(scroll);
       }
-      hNow.view.scrollDOM.scrollTop = scroll;
-      tabs.refreshDirty(docId);
-    } else if (listNow) {
-      listNow.invalidate(false);
-      listNow.setView(null, false, false);
-      queryHits.delete(docId);
-      queryCursor.delete(docId);
-      lastQuery.delete(docId);
-      const st = followStates.get(docId);
-      if (st?.on && !st.paused) listNow.scrollToBottom();
-      else listNow.setScrollTop(scroll);
     }
+    indexing.delete(docId);
+    pendingTail.delete(docId);
+    queryHits.delete(docId);
+    queryCursor.delete(docId);
+    lastQuery.delete(docId);
+    canStores.delete(docId);
+    cancelRecovery(docId, path);
+    clearExternalWarning(docId);
     syncStatus(docId);
-    updateInspector(docId);
-    refreshSidebar();
-    tabs.setExternalFlag(docId, false);
-    hideExtBar(docId);
-    toastMsg(`文件已变化，已重新加载：${basenameOf(path)}`);
+    if (tabs.active()?.info.docId === docId) {
+      hideSearchPanel();
+      refreshPanels();
+    } else refreshSidebar();
+    toastMsg(`已重新加载：${basenameOf(path)}`);
   } catch (err) {
-    tabs.setExternalFlag(docId, true); // reload failed (deleted/locked): keep the warning
+    if (docStates.get(docId) !== ds) return;
+    tabs.setExternalFlag(docId, true);
+    if (handle?.isDirty()) showExtBar(docId, path);
     reportError(err);
   } finally {
     watchReloading.delete(docId);
@@ -3860,12 +3936,21 @@ async function reloadDocFromDisk(docId: number, path: string): Promise<void> {
   }
 }
 
+function reloadActive(): void {
+  const id = tabs.active()?.info.docId;
+  if (id === undefined || busy) return;
+  const ds = docStates.get(id);
+  if (!ds) return;
+  if (editors.get(id)?.isDirty()) void reloadDirtyFromDisk(id, ds.path);
+  else void reloadDocFromDisk(id, ds.path);
+}
+
 async function mountDoc(info: DocInfo, path: string): Promise<void> {
-  followStates.delete(info.docId); // edit mode never follows
+  const previous = docStates.get(info.docId);
   const total = info.totalLines ?? info.lineCountEstimate;
-  indexed.set(info.docId, total);
-  docStates.set(info.docId, {
+  const state: DocState = {
     path,
+    revision: info.revision,
     encoding: info.encoding,
     eol: info.eol || "LF",
     totalLines: total,
@@ -3873,7 +3958,7 @@ async function mountDoc(info: DocInfo, path: string): Promise<void> {
     invalid: 0,
     size: info.size,
     mtime: info.mtimeMillis,
-  });
+  };
   // The cursor count arrives before `handle` exists on the first dispatch, so
   // the callback reads it through this holder instead of the const below.
   let editorRef: EditorHandle | null = null;
@@ -3884,26 +3969,35 @@ async function mountDoc(info: DocInfo, path: string): Promise<void> {
     path,
     wrap: editorWrapOn,
     onDirty: () => tabs.refreshDirty(info.docId),
-    // onDirty fires once per dirty cycle; every edit must re-arm the 2s timer.
-    onEdit: () => scheduleRecovery(info.docId),
+    onEdit: () => {
+      if (!editorRef) return;
+      state.totalLines = editorRef.view.state.doc.lines;
+      if (editorRef.isDirty()) scheduleRecovery(info.docId);
+      else cancelRecovery(info.docId, state.path);
+    },
     // Multi-cursor count → status bar ("N 个光标").
     onCursors: () => {
-      if (editorRef) updatePos(editorRef);
+      if (editorRef && info.docId === tabs.active()?.info.docId) updatePos(editorRef);
     },
     onInvalid: (n) => {
       // Persistent ⚠ beside the encoding (spec §5.4), not a transient toast —
       // a wrong-encoding file must stay discoverable while it is open.
-      const d = docStates.get(info.docId);
-      if (d) d.invalid = n;
-      status.setInvalidCount(n);
+      state.invalid = n;
     },
     // Plan 38: bookmarks survive document close, keyed by file path.
     onBookmarksChanged: (lines) => {
-      if (lines.length === 0) delete bookmarkStore[path];
-      else bookmarkStore[path] = lines;
+      if (lines.length === 0) delete bookmarkStore[state.path];
+      else bookmarkStore[state.path] = lines;
       persistBookmarks();
     },
   });
+  if (docStates.get(info.docId) !== previous) {
+    handle.destroy();
+    return;
+  }
+  followStates.delete(info.docId);
+  indexed.set(info.docId, total);
+  docStates.set(info.docId, state);
   handle.loadBookmarkLines(bookmarkStore[path] ?? []);
   editorRef = handle;
   editors.set(info.docId, handle);
@@ -3920,6 +4014,7 @@ function mountList(info: DocInfo, path: string): void {
   indexed.set(info.docId, info.totalLines ?? 0);
   docStates.set(info.docId, {
     path,
+    revision: info.revision,
     encoding: info.encoding,
     eol: info.eol || "LF",
     totalLines: total,
@@ -3969,91 +4064,89 @@ function updatePos(handle: EditorHandle): void {
   const line = handle.view.state.doc.lineAt(st).number;
   const col = st - handle.view.state.doc.line(line).from + 1;
   const cursors = handle.view.state.selection.ranges.length;
-  status.setPos(line, col, docStates.get(handle.docId)?.totalLines ?? line, cursors);
+  if (tabs.active()?.info.docId === handle.docId) {
+    status.setPos(line, col, handle.view.state.doc.lines, cursors);
+  }
 }
 
-async function saveActive(saveAs = false): Promise<void> {
-  const a = tabs.active();
-  if (!a || busy) return;
-  const handle = editors.get(a.info.docId);
+async function saveActive(saveAs = false): Promise<boolean> {
+  const active = tabs.active();
+  if (!active || busy) return false;
+  return saveDocument(active.info.docId, saveAs);
+}
+
+/** Save an immutable snapshot. Changes while the dialog or disk write is
+ * pending belong to the next save and must keep their dirty dot and recovery. */
+async function saveDocument(docId: number, saveAs = false): Promise<boolean> {
+  const handle = editors.get(docId);
+  const ds = docStates.get(docId);
+  if (!ds || busy || writingDocs.has(docId)) return false;
   if (!handle) {
     toastMsg("只读视图不支持编辑或保存");
-    return;
+    return false;
   }
-  const ds = docStates.get(a.info.docId);
-  if (!ds) return;
-  const prevPath = ds.path; // shadow key before a possible Save-As rebind
-
-  // Save-As (Ctrl+Shift+S): pick a destination first; cancelling aborts quietly.
-  let target = ds.path;
-  if (saveAs) {
-    const dest = await save({
-      defaultPath: ds.path,
-      filters: [{ name: "日志/文本", extensions: ["*"] }],
-    });
-    if (typeof dest !== "string") return;
-    target = dest;
+  if (watchReloading.has(docId)) {
+    toastMsg("文件正在重新加载，请稍后再保存");
+    return false;
   }
-
+  const prevPath = ds.path;
+  writingDocs.add(docId);
   setBusy(true);
   try {
-    const report = await docSave({
-      docId: a.info.docId,
-      text: handle.getText(),
-      path: target,
-      encoding: ds.encoding,
-      eol: ds.eol,
-      force: false,
-    });
-    afterSave(a.info.docId, handle, ds, report.replaceCount, report.conflict, false, target, prevPath);
-  } catch (err) {
-    const ipcErr = err instanceof IpcError ? err : null;
-    const code = ipcErr?.payload.code ?? "";
-    if (code !== "conflict" && code !== "unmappable") {
-      reportError(err);
-      return;
-    }
-    // Cross-platform async dialog (I4): window.confirm is unreliable on
-    // WKWebView / webkit2gtk.
-    setBusy(false);
-    if (code === "conflict") {
-      // Three-way (spec §4.4): reload discards local edits, overwrite forces
-      // the write, cancel keeps editing. `ask` only has two buttons.
-      const choice = await confirmExternalConflict(ipcErr!.zh);
-      if (choice === "reload") {
-        await reloadDocFromDisk(a.info.docId, ds.path);
-        return;
-      }
-      if (choice === "cancel") return;
-    } else {
-      // Encoding gate keeps the two-button informed prompt (spec §5.4).
-      const go = await ask(`${ipcErr!.zh}\n\n确定要强制覆盖吗？`, {
-        title: "编码无法表示",
-        kind: "warning",
-        okLabel: "强制覆盖",
-        cancelLabel: "取消",
+    let target = prevPath;
+    if (saveAs) {
+      const dest = await save({
+        defaultPath: prevPath,
+        filters: [{ name: "日志/文本", extensions: ["*"] }],
       });
-      if (!go) return;
+      if (typeof dest !== "string") return false;
+      target = dest;
     }
-    setBusy(true);
+    if (docStates.get(docId) !== ds || editors.get(docId) !== handle) return false;
+    const snapshot = handle.snapshot();
+    const request = {
+      docId, text: snapshot.doc.toString(), path: target,
+      encoding: ds.encoding, eol: snapshot.eol, expectedRevision: ds.revision,
+      openDocs: target === prevPath ? [] : tabs.list().map((tab) => tab.docId),
+    };
+    let report: SaveReportJson;
     try {
-      const report = await docSave({
-        docId: a.info.docId,
-        text: handle.getText(),
-        path: target,
-        encoding: ds.encoding,
-        eol: ds.eol,
-        force: true,
-      });
-      afterSave(a.info.docId, handle, ds, report.replaceCount, report.conflict, true, target, prevPath);
-    } catch (err2) {
-      reportError(err2);
-    } finally {
-      setBusy(false);
+      report = await docSave({ ...request, force: false });
+    } catch (err) {
+      if (!(err instanceof IpcError)) throw err;
+      const code = err.payload.code;
+      if (code === "conflict") {
+        tabs.setExternalFlag(docId, true);
+        const choice = await confirmExternalConflict(err.zh);
+        if (choice === "reload") {
+          await reloadDocFromDisk(docId, prevPath, snapshot);
+          return false;
+        }
+        if (choice !== "overwrite") return false;
+      } else if (code === "unmappable") {
+        const go = await ask(`${err.zh}\n\n确定要强制覆盖吗？`, {
+          title: "编码无法表示", kind: "warning", okLabel: "强制覆盖", cancelLabel: "取消",
+        });
+        if (!go) return false;
+      } else throw err;
+      if (!handle.unchanged(snapshot) || docStates.get(docId) !== ds) {
+        toastMsg("确认期间文档有新改动，已取消覆盖，请重新保存");
+        return false;
+      }
+      report = await docSave({ ...request, force: true });
     }
-    return;
+    if (docStates.get(docId) !== ds || editors.get(docId) !== handle) return false;
+    afterSave(docId, handle, ds, snapshot, report, target);
+    return !handle.isDirty();
+  } catch (err) {
+    reportError(err);
+    return false;
   } finally {
+    writingDocs.delete(docId);
     setBusy(false);
+    if (watchPending.delete(docId) && ds.path === prevPath) {
+      void reloadDocFromDisk(docId, prevPath);
+    }
   }
 }
 
@@ -4061,31 +4154,50 @@ function afterSave(
   docId: number,
   handle: EditorHandle,
   ds: DocState,
-  replaceCount: number,
-  conflict: boolean,
-  forced: boolean,
+  snapshot: EditorSnapshot,
+  report: SaveReportJson,
   target: string,
-  prevPath: string,
 ): void {
-  ds.path = target; // a Save-As rebinds the tab to its new file
-  handle.markSaved();
-  tabs.refreshDirty(docId);
-  const total = handle.view.state.doc.lines; // line count after edits (Nit3)
-  ds.totalLines = total;
-  if (replaceCount > 0) {
-    toastMsg(`已保存，但 ${replaceCount} 个字符在当前编码中写为占位符 ?`);
-  } else if (conflict && forced) {
-    toastMsg("检测到外部修改，已按你的选择强制覆盖");
-  } else {
-    updatePos(handle);
+  const prevPath = ds.path;
+  const info = report.info;
+  ds.path = target;
+  ds.revision = info.revision;
+  ds.encoding = info.encoding;
+  ds.size = info.size;
+  ds.mtime = info.mtimeMillis;
+  ds.invalid = 0;
+  // A one-line file has no detectable EOL. Keep the user's choice for typing.
+  const applied = snapshot.eol.toUpperCase() === "MIXED" ? "CRLF" : snapshot.eol;
+  handle.markSaved(snapshot, applied);
+  ds.eol = handle.eol();
+  ds.totalLines = handle.view.state.doc.lines;
+  indexed.set(docId, info.totalLines ?? info.lineCountEstimate);
+  if (prevPath !== target) {
+    tabs.rename(docId, target);
+    const bookmarks = handle.bookmarkLines();
+    if (bookmarks.length) bookmarkStore[target] = bookmarks;
+    else delete bookmarkStore[target];
+    persistBookmarks();
+    if ((ds.syntax ?? "auto") === "auto") applyMode(docId, "auto");
+    saveSession();
+    void refreshRecent();
+    cancelRecovery(docId, prevPath);
   }
-  // Saved: the shadow is stale — clear both the pre-Save-As and the new path.
-  cancelRecovery(docId, prevPath);
-  cancelRecovery(docId, ds.path);
-  // A successful write resolves any external-change warning.
-  tabs.setExternalFlag(docId, false);
-  hideExtBar(docId);
-  // Save-As may have moved the file to a directory that failed to watch.
+  tabs.refreshDirty(docId);
+  clearExternalWarning(docId);
+  if (handle.isDirty()) {
+    scheduleRecovery(docId);
+    toastMsg("已保存提交时的版本，后续编辑仍待保存");
+  } else {
+    cancelRecovery(docId, target);
+    if (report.replaceCount > 0) toastMsg(`已保存，但 ${report.replaceCount} 个字符在当前编码中写为占位符 ?`);
+    else if (report.conflict) toastMsg("检测到外部修改，已按你的选择强制覆盖");
+    else if (prevPath !== target) toastMsg(`已另存为 ${basenameOf(target)}`);
+  }
+  if (docId === tabs.active()?.info.docId) {
+    syncStatus(docId);
+    refreshPanels();
+  } else refreshSidebar();
   void refreshWatchStatus();
 }
 
@@ -4098,12 +4210,18 @@ function afterSave(
  */
 async function changeEncoding(label: string): Promise<void> {
   const a = tabs.active();
-  if (!a || busy) return;
+  if (!a) return;
   const docId = a.info.docId;
   const ds = docStates.get(docId);
   if (!ds || ds.encoding === label) return;
+  if (busy || watchReloading.has(docId)) {
+    status.setEncoding(ds.encoding);
+    toastMsg("文件操作尚未结束，请稍后再切换编码");
+    return;
+  }
   const handle = editors.get(docId); // undefined for a read-only doc
   const list = lists.get(docId);
+  const before = handle?.snapshot();
   if (handle && handle.isDirty()) {
     const keep = await ask("切换编码会丢弃未保存的改动，是否继续？", {
       title: "未保存改动",
@@ -4116,22 +4234,30 @@ async function changeEncoding(label: string): Promise<void> {
       return;
     }
   }
+  if (busy || docStates.get(docId) !== ds || (before && !handle?.unchanged(before))) {
+    if (docId === tabs.active()?.info.docId) status.setEncoding(ds.encoding);
+    return;
+  }
   setBusy(true);
+  let revert = true;
   try {
-    const before = handle?.view.state.doc;
     const updated = await docSetEncoding(docId, label);
     if (docStates.get(docId) !== ds) return;
     const total = updated.totalLines ?? updated.lineCountEstimate;
     const content = handle ? await loadAllText(docId, total) : null;
     if (docStates.get(docId) !== ds) return;
-    if (handle && handle.view.state.doc !== before) {
+    if (before && !handle?.unchanged(before)) {
       // A background re-index must never overwrite edits made while it ran.
+      revert = false;
       await docSetEncoding(docId, ds.encoding);
       if (docId === tabs.active()?.info.docId) status.setEncoding(ds.encoding);
       toastMsg("切换期间文档有新改动，已保留编辑内容并取消切换");
       return;
     }
+    revert = false;
+    ds.revision = updated.revision;
     ds.encoding = updated.encoding;
+    ds.explicitEncoding = updated.encoding;
     ds.eol = updated.eol || ds.eol;
     ds.totalLines = total;
     ds.invalid = content?.invalidCount ?? 0;
@@ -4165,6 +4291,9 @@ async function changeEncoding(label: string): Promise<void> {
     refreshSidebar();
     if (pendingTail.delete(docId)) void handleReadonlyAppend(docId, ds.path);
   } catch (err) {
+    if (revert && docStates.get(docId) === ds) {
+      await docSetEncoding(docId, ds.encoding).catch(() => tabs.setExternalFlag(docId, true));
+    }
     reportError(err);
     if (docId === tabs.active()?.info.docId) status.setEncoding(ds.encoding);
   } finally {
@@ -4178,6 +4307,7 @@ function applyMode(docId: number, mode: string): void {
   if (!ds || !handle) return;
   // `mode` comes from the dropdown / caller as a plain string (builtin name or
   // `plugin:<id>`); only AUTO needs resolution against the doc's extension.
+  ds.syntax = mode;
   const resolved = (mode === "auto" ? autoModeIdForPath(ds.path) : mode) as ModeId | null;
   handle.setMode(resolved === "plain" ? null : resolved); // reconfigure language only
 }
@@ -4185,6 +4315,10 @@ function applyMode(docId: number, mode: string): void {
 async function handleClose(docId: number): Promise<boolean> {
   const view = tabs.get(docId);
   if (!view) return false;
+  if (writingDocs.has(docId)) {
+    toastMsg("正在保存，请稍后再关闭");
+    return false;
+  }
   if (view.isDirty()) {
     const go = await ask("文档有未保存改动，确定关闭？", {
       title: "关闭文档",
@@ -4197,7 +4331,8 @@ async function handleClose(docId: number): Promise<boolean> {
   const closing = docStates.get(docId);
   if (closing) cancelRecovery(docId, closing.path);
   if (parserReqId !== null) stopParserRun(); // results are per-run, not per-doc
-  hideExtBar(docId);
+  clearExternalWarning(docId);
+  watchPending.delete(docId);
   followStates.delete(docId);
   tailToast.delete(docId);
   indexing.delete(docId);
@@ -4224,6 +4359,7 @@ function syncStatus(docId: number): void {
   const ds = docStates.get(docId);
   if (!ds || docId !== tabs.active()?.info.docId) return;
   status.setEncoding(ds.encoding);
+  status.setMode(ds.syntax ?? "auto", ds.mode === "edit");
   status.setEol(ds.eol);
   status.setInvalidCount(ds.invalid); // §5.4 — per-doc, restored on tab switch
   const view = tabs.get(docId);
@@ -5291,6 +5427,7 @@ function buildCommands(): Command[] {
   return [
     ...recents,
     ...bound,
+    { id: "reload-current", title: "从磁盘重新加载当前文件", run: reloadActive },
     { id: "recent-clear", title: "清除最近文件记录", run: () => void clearRecentList() },
     {
       id: "csv-view",
@@ -5625,17 +5762,24 @@ function reportError(err: unknown): void {
   console.error(err);
 }
 
+let toastTimer = 0;
 function toastMsg(msg: string): void {
   const toast = document.getElementById("toast");
   if (!toast) return;
   toast.textContent = msg;
   toast.classList.add("visible");
-  window.setTimeout(() => toast.classList.remove("visible"), 4000);
+  window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => toast.classList.remove("visible"), 4000);
 }
 
 function setBusy(b: boolean): void {
   busy = b;
   status.setBusy(b);
+  if (!busy && idleWaiters.size) {
+    const waiting = [...idleWaiters];
+    idleWaiters.clear();
+    for (const resolve of waiting) resolve();
+  }
 }
 
 function registerShortcuts(): void {
@@ -5695,13 +5839,12 @@ void initSyntaxPlugins();
 void initKeymap();
 void initAiConfig();
 void initRecent();
-void restoreSession();
-void openLaunchArgs();
+void restoreSession().finally(openLaunchArgs);
 initDragDrop();
 
 // Plan 43: a second instance hands its file args to this one.
 void listen<string[]>("second-instance-open", (e) => {
-  for (const p of e.payload) void openPath(p);
+  void openPaths(e.payload);
 });
 
 // Native app menu (macOS): Rust menu items forward their `menu:` ids here.
@@ -5779,7 +5922,7 @@ function runMenuAction(raw: string): void {
 /** Files from the initial command line (double-click / file association). */
 async function openLaunchArgs(): Promise<void> {
   try {
-    for (const p of await launchArgs()) await openPath(p);
+    await openPaths(await launchArgs());
   } catch {
     /* non-Tauri environment */
   }

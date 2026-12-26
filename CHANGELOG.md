@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-27 — 保住读写期间的编辑，修复重新加载和另存为，批量打开文件
+
+**Files:** `crates/lumelog-core/src/doc/{file,save}.rs`、`app/src-tauri/src/{commands,dto,state}.rs`、`app/frontend/src/{editor,editor.test,ipc,ipc-doc.test,main,statusbar,tabs,tabs.test}.ts`、`README.md`、`docs/features.md`、`CHANGELOG.md`。
+**Why:** 确认放弃修改后仍被旧 dirty 标记拦截，后台却已更新冲突基线。现按读入的磁盘版本和编辑器快照核对，重载分块完成后再次检查本地修改，旧重载不能覆盖新的保存。撤销回保存点会清除修改标记。缺块或错位拒绝载入。另存为同步编码、路径、标签、书签、最近记录和启动会话。打开与保存移至后台。多选、拖放、启动文件顺序处理，复用同文件标签，避免写到另一个已开文件。文件大小跨阈值时原地换视图，侧栏和标签右键可手动重新加载。
+**验证:** Windows WebView2 先复现确认后未重载和另存为未改名。修复后用真实文件和 IPC，选择框提供测试路径、确认框仅针对夹具应答，故意延迟 doc_save、doc_reload、doc_chunk 回包，验证写入中继续输入、撤销、重载中编辑、取消、重新加载、强制覆盖，核对磁盘字节与状态。另测多选夹缺失项、硬链接、拒绝覆盖另一标签，文件从两行增长为 3,000,001 行再缩回两行后仍用原标签保存。`watcher_reload_cannot_approve_an_older_edit_buffer`、`save_as_retains_codec_and_returns_the_new_disk_snapshot`、`ipc-doc.test.ts` 等通过。`cargo test --locked --workspace` 489 通过、1 个手动基准忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings`、前端 `npm run build`、`npm test`（363 例）通过。未实测 macOS、Linux 桌面和系统文件关联启动。
+
 ## 2026-12-26 — 保留 UTF-16 原始 BOM 状态，保存与导出共同检查写入目标
 
 **Files:** `crates/lumelog-core/{Cargo.toml,src/doc/{file,mod,output,save}.rs}`、`Cargo.lock`、`app/src-tauri/src/export_file.rs`、`docs/features.md`、`CHANGELOG.md`。

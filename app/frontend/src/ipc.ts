@@ -10,6 +10,7 @@ import type { CanFilter } from "./canfilter";
 /** Summary returned by `doc_open` (Rust `DocInfo`). */
 export interface DocInfo {
   docId: number;
+  revision: number;
   size: number;
   mtimeMillis: number;
   encoding: string;
@@ -55,6 +56,7 @@ export interface SearchStatsJson {
 
 /** Outcome of `doc_save` (Rust `SaveReportJson`). */
 export interface SaveReportJson {
+  info: DocInfo;
   replaceCount: number;
   conflict: boolean;
 }
@@ -389,10 +391,11 @@ export function ocrImage(
 export function docOpen(
   path: string,
   onProgress: (p: IndexProgress) => void,
+  openDocs: number[] = [],
 ): Promise<DocInfo> {
   const ch = new Channel<IndexProgress>();
   ch.onmessage = onProgress;
-  return call<DocInfo>("doc_open", { path, onProgress: ch });
+  return call<DocInfo>("doc_open", { path, onProgress: ch, openDocs });
 }
 
 export function docChunk(
@@ -411,6 +414,8 @@ export function docSave(args: {
   encoding: string;
   eol: string;
   force: boolean;
+  expectedRevision: number;
+  openDocs: number[];
 }): Promise<SaveReportJson> {
   return call<SaveReportJson>("doc_save", args);
 }
@@ -449,32 +454,45 @@ export function searchCancel(requestId: number): Promise<void> {
  * `doc_chunk` / `doc_set_encoding` deliver their payload over a Tauri
  * `Channel`. The channel callback runs separately from the invoke response and
  * can land a tick later, so callers wait for the payload instead of reading it
- * immediately after `await`. `settle` also propagates an invoke rejection.
+ * immediately after `await`. A lost chunk must never become an editable
+ * partial document that could later overwrite the original file.
  */
-function oneShotChannel<T>(onMessage: (m: T) => void): {
+function oneShotChannel<T>(): {
   ch: Channel<T>;
-  settle: (invokeDone: Promise<unknown>) => Promise<void>;
+  receive: (invokeDone: Promise<unknown>) => Promise<T>;
 } {
   const ch = new Channel<T>();
-  let notify!: () => void;
-  const arrived = new Promise<void>((resolve) => {
-    notify = resolve;
+  const arrived = new Promise<T>((resolve) => {
+    ch.onmessage = resolve;
   });
-  ch.onmessage = (m) => {
-    onMessage(m);
-    notify();
-  };
   return {
     ch,
-    settle: async (invokeDone: Promise<unknown>) => {
+    receive: async (invokeDone) => {
       await invokeDone;
-      // Fallback for a command that sent nothing: never hang the list view.
-      await Promise.race([
-        arrived,
-        new Promise<void>((resolve) => setTimeout(resolve, 2000)),
-      ]);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        return await Promise.race([
+          arrived,
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new IpcError({
+              code: "io", message: "等待文档数据超时，未载入不完整内容，请重试",
+            })), 10_000);
+          }),
+        ]);
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
     },
   };
+}
+
+async function readChunk(docId: number, start: number, count: number): Promise<ChunkPayload> {
+  const { ch, receive } = oneShotChannel<ChunkPayload>();
+  const result = await receive(docChunk(docId, start, count, ch));
+  if (result.startLine !== start) {
+    throw new IpcError({ code: "io", message: "文档分块位置已变化，请重新加载" });
+  }
+  return result;
 }
 
 /** Concatenate every `doc_chunk` block for `[0, totalLines)` — edit-mode full load. */
@@ -483,17 +501,14 @@ export async function loadAllText(
   totalLines: number,
   blockLines = 20000,
 ): Promise<{ text: string; invalidCount: number }> {
+  if (!Number.isSafeInteger(blockLines) || blockLines <= 0) throw new RangeError("无效的分块行数");
   let text = "";
   let invalid = 0;
   for (let start = 0; start < totalLines; start += blockLines) {
     const count = Math.min(blockLines, totalLines - start);
-    const { ch, settle } = oneShotChannel<ChunkPayload>((c) => {
-      text += c.text;
-      invalid += c.invalidCount;
-    });
-    // No manual release: the JS `Channel` unregisters its callback as soon as
-    // the Rust command returns and drops its `Channel` (the `end` marker).
-    await settle(docChunk(docId, start, count, ch));
+    const chunk = await readChunk(docId, start, count);
+    text += chunk.text;
+    invalid += chunk.invalidCount;
   }
   return { text, invalidCount: invalid };
 }
@@ -508,7 +523,7 @@ export function docSetEncoding(
   totalLines = 0,
   onData: (c: ChunkPayload) => void = () => {},
 ): Promise<DocInfo> {
-  const { ch, settle } = oneShotChannel<ChunkPayload>(onData);
+  const { ch, receive } = oneShotChannel<ChunkPayload>();
   const pending = call<DocInfo>("doc_set_encoding", {
     docId,
     encoding,
@@ -516,7 +531,10 @@ export function docSetEncoding(
     lineCount: Math.max(0, Math.min(20000, totalLines)),
     onData: ch,
   });
-  return settle(pending).then(() => pending);
+  return receive(pending).then((chunk) => {
+    onData(chunk);
+    return pending;
+  });
 }
 
 /** Release the shell-side document (closes handle + frees index/cache, I5). */
@@ -535,13 +553,7 @@ export async function loadWindow(
   start: number,
   count: number,
 ): Promise<{ first: number; lines: string[]; invalidCount: number }> {
-  let payload: ChunkPayload | undefined;
-  const { ch, settle } = oneShotChannel<ChunkPayload>((c) => {
-    payload = c;
-  });
-  await settle(docChunk(docId, start, count, ch));
-  const p = payload;
-  if (!p) return { first: start, lines: [], invalidCount: 0 };
+  const p = await readChunk(docId, start, count);
   // The core keeps each line's raw terminator in the chunk text, so a CRLF
   // file arrives with a `\r` before every `\n`. Split on `\r\n`/`\n` only — a
   // bare trailing `\r` (no LF) is line *content* in a mixed-EOL log and must
@@ -1349,10 +1361,11 @@ export function watchSubscribe(
 export function docReload(
   docId: number,
   onProgress: (p: IndexProgress) => void,
+  encoding?: string,
 ): Promise<DocInfo> {
   const ch = new Channel<IndexProgress>();
   ch.onmessage = onProgress;
-  return call<DocInfo>("doc_reload", { docId, onProgress: ch });
+  return call<DocInfo>("doc_reload", { docId, onProgress: ch, encoding: encoding ?? null });
 }
 
 /** Current watcher health (degradation can appear when a new dir fails). */

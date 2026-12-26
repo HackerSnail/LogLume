@@ -110,6 +110,13 @@ export class Statusbar {
     if (modes.some((m) => m.id === current)) this.modeSel.value = current;
   }
 
+  setMode(mode: string, editable: boolean): void {
+    this.modeSel.value = mode;
+    if (!this.modeSel.value) this.modeSel.value = "auto";
+    this.modeSel.disabled = !editable;
+    this.eolSel.disabled = !editable;
+  }
+
   /** Reflect the follow state on the button. */
   setFollow(on: boolean): void {
     this.followBtn.classList.toggle("active", on);

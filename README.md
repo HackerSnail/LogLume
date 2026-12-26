@@ -104,9 +104,9 @@ macOS 上 `Ctrl` 对应 `⌘`（`app/frontend/src/keymap.ts` 里 Ctrl 同时匹�
 
 | 键位 | 作用 |
 | --- | --- |
-| `Ctrl+O` | 打开文件… |
+| `Ctrl+O` | 打开一个或多个文件，重复打开会回到已有标签 |
 | `Ctrl+S` | 保存 |
-| `Ctrl+Shift+S` | 另存为… |
+| `Ctrl+Shift+S` | 另存为并切换到新路径，保留所选编码和书签 |
 | `Ctrl+Shift+F` | 行过滤 / 高亮命中… |
 | `Ctrl+G` | 跳到原行号、`+20` / `-5`、`50%` 或 `末行`，编辑时可用 `行:列` |
 | `Ctrl+Shift+P` | 命令面板 |
@@ -238,9 +238,9 @@ On macOS `Ctrl` means `⌘` (`app/frontend/src/keymap.ts` matches Ctrl to Cmd). 
 
 | Keys | Action |
 | --- | --- |
-| `Ctrl+O` | Open file… |
+| `Ctrl+O` | Open one or more files. Opening a file again focuses its tab. |
 | `Ctrl+S` | Save |
-| `Ctrl+Shift+S` | Save As… |
+| `Ctrl+Shift+S` | Save As and follow the new path, retaining encoding and bookmarks |
 | `Ctrl+Shift+F` | Filter / highlight lines… |
 | `Ctrl+G` | Jump to an original line number, `+20` / `-5`, `50%` or `end`. Editable files also accept `line:column`. |
 | `Ctrl+Shift+P` | Command palette |

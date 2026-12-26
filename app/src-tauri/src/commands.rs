@@ -15,7 +15,8 @@ use lumelog_can::BlfSource;
 use lumelog_can::dbc::{parse_lenient, ParseOutcome};
 use lumelog_can::error::CanError;
 use lumelog_can::source::{AscSource, CandumpSource, FrameSource, Line, RegexSource};
-use lumelog_core::doc::{save_text, AppendOutcome, DocFile, EolStyle, OverwritePolicy, SaveOptions};
+use lumelog_core::doc::save::save_text_at_revision;
+use lumelog_core::doc::{AppendOutcome, DocFile, EolStyle, OverwritePolicy, SaveOptions};
 use lumelog_core::encoding::EncodingLabel;
 use lumelog_core::search::{search_stream, Mode, SearchQuery};
 use lumelog_core::filter::LineFilter;
@@ -154,33 +155,70 @@ pub async fn ocr_image(
 /// streams `IndexProgress` ticks (one per 8 MiB chunk) and the front end grows
 /// the virtual list as offsets appear. Edit docs index inline (fast at ≤200 MB).
 #[tauri::command]
-pub fn doc_open(
-    state: tauri::State<'_, AppDocs>,
+pub async fn doc_open(
     app: AppHandle,
     path: String,
     on_progress: Channel<IndexProgress>,
+    open_docs: Option<Vec<u64>>,
 ) -> Result<DocInfo, IpcError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        open_document(&app, path, on_progress, open_docs.as_deref().unwrap_or_default())
+    }).await.map_err(|e| IpcError::new("io", format!("打开文件失败：{e}")))?
+}
+
+// Restrict reuse to mounted tabs. A WebView reload can leave shell-side
+// documents with no matching editor or receiver for index progress.
+fn mounted_document(state: &AppDocs, path: &Path, ids: &[u64]) -> Option<DocInfo> {
+    for &id in ids {
+        let Some(arc) = state.get(id) else { continue };
+        let doc = arc.lock().unwrap_or_else(|p| p.into_inner());
+        if same_path(doc.path(), path) {
+            return Some(document_info(id, &doc));
+        }
+    }
+    None
+}
+
+fn document_info(doc_id: u64, doc: &DocFile) -> DocInfo {
+    let size = doc.size();
+    let lines = doc.line_count() as u64;
+    DocInfo {
+        doc_id,
+        revision: doc.revision(),
+        size,
+        mtime_millis: doc.mtime().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64,
+        encoding: doc.encoding().as_str().to_string(),
+        eol: eol_str(doc.eol_style()),
+        mode: mode_str(size),
+        line_count_estimate: if doc.index_done() { lines } else { lines.max(size / 32) },
+        total_lines: doc.index_done().then_some(lines),
+    }
+}
+
+fn open_document(
+    app: &AppHandle,
+    path: String,
+    on_progress: Channel<IndexProgress>,
+    open_docs: &[u64],
+) -> Result<DocInfo, IpcError> {
+    let state = app.state::<AppDocs>();
     let p = Path::new(&path);
+    if let Some(info) = mounted_document(&state, p, open_docs) {
+        return Ok(info);
+    }
     lumelog_core::doc::validate_open_path(p, SIZE_LIMIT).map_err(IpcError::from_open_reject)?;
     let mut doc = DocFile::open_deferred(p, SIZE_LIMIT).map_err(IpcError::from_core)?;
 
     let size = doc.size();
-    let encoding = doc.encoding().as_str().to_string();
-    let eol = eol_str(doc.eol_style());
-    let mtime_millis = doc
-        .mtime()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64;
     let readonly = size > EDIT_THRESHOLD;
 
     if readonly {
-        // Rough placeholder count (≈32 B/line) until the done tick corrects it.
-        let estimate = size / 32;
+        let mut info = document_info(0, &doc);
         let doc_id = state.insert(doc);
+        info.doc_id = doc_id;
         // Watch the document's directory so external modifications reach the UI.
         app.state::<AppWatch>().watch_path(Path::new(&path));
-        if let Ok(store) = crate::recent::recent_path(&app) {
+        if let Ok(store) = crate::recent::recent_path(app) {
             let _ = crate::recent::record_recent(&store, &path);
         }
         // Background indexing: lock the doc per chunk so GUI `doc_chunk`
@@ -224,16 +262,7 @@ pub fn doc_open(
                 }
             })
             .map_err(|e| IpcError::new("io", e.to_string()))?;
-        return Ok(DocInfo {
-            doc_id,
-            size,
-            mtime_millis,
-            encoding,
-            eol,
-            mode: "readonly".to_string(),
-            line_count_estimate: estimate,
-            total_lines: None,
-        });
+        return Ok(info);
     }
 
     // Edit mode: index synchronously (≤200 MB ≈ 0.12 s, P3-measured).
@@ -243,21 +272,13 @@ pub fn doc_open(
             break step.indexed_lines;
         }
     };
+    let mut info = document_info(0, &doc);
     let doc_id = state.insert(doc);
+    info.doc_id = doc_id;
     app.state::<AppWatch>().watch_path(Path::new(&path));
-    if let Ok(store) = crate::recent::recent_path(&app) {
+    if let Ok(store) = crate::recent::recent_path(app) {
         let _ = crate::recent::record_recent(&store, &path);
     }
-    let info = DocInfo {
-        doc_id,
-        size,
-        mtime_millis,
-        encoding,
-        eol,
-        mode: "edit".to_string(),
-        line_count_estimate: lines,
-        total_lines: Some(lines),
-    };
     let _ = on_progress.send(IndexProgress {
         doc_id,
         indexed_bytes: size,
@@ -270,39 +291,25 @@ pub fn doc_open(
 
 /// Reopen `doc_id`'s file from disk (external change): refresh the `DocFile` in
 /// place so the id/tab stay stable. Testable without `State`.
-fn reload_doc(state: &AppDocs, doc_id: u64) -> Result<DocInfo, IpcError> {
+fn reload_doc(state: &AppDocs, doc_id: u64, encoding: Option<EncodingLabel>) -> Result<DocInfo, IpcError> {
     let arc = state
         .get(doc_id)
         .ok_or_else(|| IpcError::new("unknown_doc", format!("no document {doc_id}")))?;
-    let path = {
+    let (path, revision) = {
         let d = arc.lock().unwrap_or_else(|p| p.into_inner());
-        d.path().to_path_buf()
+        (d.path().to_path_buf(), d.revision())
     };
     lumelog_core::doc::validate_open_path(&path, SIZE_LIMIT)
         .map_err(IpcError::from_open_reject)?;
-    let doc = DocFile::open(&path, SIZE_LIMIT).map_err(IpcError::from_core)?;
-    let size = doc.size();
-    let encoding = doc.encoding().as_str().to_string();
-    let eol = eol_str(doc.eol_style());
-    let lines = doc.line_count() as u64;
-    let mtime_millis = doc
-        .mtime()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64;
-    if !state.replace(doc_id, doc) {
-        return Err(IpcError::new("unknown_doc", format!("no document {doc_id}")));
+    let doc = match encoding {
+        Some(label) => DocFile::open_with_encoding(&path, SIZE_LIMIT, label),
+        None => DocFile::open(&path, SIZE_LIMIT),
+    }.map_err(IpcError::from_core)?;
+    let info = document_info(doc_id, &doc);
+    if !state.replace(doc_id, revision, doc) {
+        return Err(IpcError::new("io", "重新加载期间文档已保存或关闭，已保留新版本"));
     }
-    Ok(DocInfo {
-        doc_id,
-        size,
-        mtime_millis,
-        encoding,
-        eol,
-        mode: mode_str(size),
-        line_count_estimate: lines,
-        total_lines: Some(lines),
-    })
+    Ok(info)
 }
 
 /// Reload a document after an external change (spec §4.4). Rebuilds the line
@@ -311,9 +318,12 @@ fn reload_doc(state: &AppDocs, doc_id: u64) -> Result<DocInfo, IpcError> {
 pub async fn doc_reload(
     app: AppHandle,
     doc_id: u64,
+    encoding: Option<String>,
     on_progress: Channel<IndexProgress>,
 ) -> Result<DocInfo, IpcError> {
-    let info = tauri::async_runtime::spawn_blocking(move || reload_doc(&app.state::<AppDocs>(), doc_id))
+    let encoding = encoding.as_deref().map(|s| EncodingLabel::from_label(s)
+        .ok_or_else(|| IpcError::new("encoding_unsupported", "无效编码"))).transpose()?;
+    let info = tauri::async_runtime::spawn_blocking(move || reload_doc(&app.state::<AppDocs>(), doc_id, encoding))
         .await.map_err(|e| IpcError::new("io", format!("重新加载失败：{e}")))??;
     let _ = on_progress.send(IndexProgress {
         doc_id,
@@ -389,12 +399,11 @@ pub fn doc_chunk(
     Ok(())
 }
 
-/// Persist `text` for `doc_id`. `encoding`/`eol` are the front-end labels; a
-/// `path` switches to Save-As. `force` overrides conflict / unmappable gates.
+/// Persist a snapshot of the editor. IO and re-indexing run outside the UI
+/// thread, so a slow disk never makes the desktop window stop responding.
 #[tauri::command]
-#[allow(clippy::too_many_arguments)] // IPC: doc + app + text + path/encoding/eol/force
-pub fn doc_save(
-    state: tauri::State<'_, AppDocs>,
+#[allow(clippy::too_many_arguments)] // keep the flat IPC contract
+pub async fn doc_save(
     app: AppHandle,
     doc_id: u64,
     text: String,
@@ -402,52 +411,69 @@ pub fn doc_save(
     encoding: String,
     eol: String,
     force: bool,
+    expected_revision: Option<u64>,
+    open_docs: Option<Vec<u64>>,
 ) -> Result<SaveReportJson, IpcError> {
     let label = EncodingLabel::from_label(&encoding)
         .ok_or_else(|| IpcError::new("encoding_unsupported", format!("unknown encoding '{encoding}'")))?;
     let eol_style =
         parse_eol(&eol).ok_or_else(|| IpcError::new("invalid_argument", format!("unknown eol '{eol}'")))?;
-    let doc_arc = state
-        .get(doc_id)
-        .ok_or_else(|| IpcError::new("unknown_doc", format!("no document {doc_id}")))?;
-    // Do all doc work under the lock, then drop it before touching the watcher:
-    // `notify`'s watch/unwatch waits for its event thread, which may be inside
-    // `snapshot_for_path` waiting for this very doc lock.
-    let (report, retarget) = {
-        let mut doc = doc_arc
-            .lock()
-            .map_err(|_| IpcError::new("io", "document mutex poisoned"))?;
-        let meta = doc.disk_meta();
-        let old_path = doc.path().to_path_buf();
-        let opts = SaveOptions {
-            path: path.map(PathBuf::from),
-            encoding: label,
-            eol: eol_style,
-            overwrite_policy: if force {
-                OverwritePolicy::Force
-            } else {
-                OverwritePolicy::SafetyConfirm
-            },
-        };
-        let report = save_text(&mut doc, &text, &opts, meta).map_err(IpcError::from_core)?;
-        // Save-As: rebind the doc to the file the tab now edits so path, index,
-        // cache, disk snapshot and the conflict baseline all follow it.
-        let mut retarget = None;
-        if let Some(p) = &opts.path {
-            if p != &old_path {
-                let fresh = DocFile::open(p, SIZE_LIMIT).map_err(IpcError::from_core)?;
-                *doc = fresh;
-                retarget = Some((old_path, p.clone()));
+    let opts = SaveOptions {
+        path: path.map(PathBuf::from),
+        encoding: label,
+        eol: eol_style,
+        overwrite_policy: if force { OverwritePolicy::Force } else { OverwritePolicy::SafetyConfirm },
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppDocs>();
+        let arc = state.get(doc_id)
+            .ok_or_else(|| IpcError::new("unknown_doc", format!("no document {doc_id}")))?;
+        if let (Some(target), Some(mut ids)) = (&opts.path, open_docs) {
+            ids.retain(|id| *id != doc_id);
+            if mounted_document(&state, target, &ids).is_some() {
+                return Err(IpcError::new("invalid_argument", "目标文件已在其他标签中打开，请选择其他路径"));
             }
         }
-        (report, retarget)
-    };
-    if let Some((old, new)) = retarget {
-        app.state::<AppWatch>().retarget(&old, &new);
+        // Drop the lock before changing directory watches. The notify event
+        // thread can be waiting on this very document's snapshot.
+        let (report, old_path) = {
+            let mut doc = arc.lock().map_err(|_| IpcError::new("io", "document mutex poisoned"))?;
+            let old = doc.path().to_owned();
+            let report = save_document(doc_id, &mut doc, &text, &opts, expected_revision)?;
+            (report, old)
+        };
+        if let Some(new) = opts.path.filter(|p| p != &old_path) {
+            app.state::<AppWatch>().retarget(&old_path, &new);
+            if let Ok(store) = crate::recent::recent_path(&app) {
+                let _ = crate::recent::record_recent(&store, &new.to_string_lossy());
+            }
+        }
+        Ok(report)
+    }).await.map_err(|e| IpcError::new("io", format!("保存失败：{e}")))?
+}
+
+fn save_document(
+    id: u64,
+    doc: &mut DocFile,
+    text: &str,
+    opts: &SaveOptions,
+    expected_revision: Option<u64>,
+) -> Result<SaveReportJson, IpcError> {
+    let meta = doc.disk_meta();
+    let report = save_text_at_revision(doc, text, opts, meta, expected_revision)
+        .map_err(IpcError::from_core)?;
+    if let Some(path) = &opts.path {
+        if path != doc.path() {
+            // ASCII-only output has no reliable auto-detected encoding. Keep
+            // the chosen codec for future chunks and saves, including Save As.
+            *doc = DocFile::open_with_encoding(path, SIZE_LIMIT, opts.encoding)
+                .map_err(IpcError::from_core)?;
+        }
     }
     Ok(SaveReportJson {
         replace_count: report.replace_count as u64,
         conflict: report.conflict,
+        info: document_info(id, doc),
     })
 }
 
@@ -618,20 +644,7 @@ fn recode_document(
         })
         .map_err(|e| IpcError::new("io", e.to_string()))?;
 
-    Ok(DocInfo {
-        doc_id,
-        size: doc.size(),
-        mtime_millis: doc
-            .mtime()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as u64,
-        encoding: doc.encoding().as_str().to_string(),
-        eol: eol_str(doc.eol_style()),
-        mode: mode_str(doc.size()),
-        line_count_estimate: doc.line_count() as u64,
-        total_lines: Some(doc.line_count() as u64),
-    })
+    Ok(document_info(doc_id, &doc))
 }
 
 /// Release a document the front end no longer shows (tab close / rejected
@@ -1697,7 +1710,7 @@ mod reload_tests {
             w.flush().unwrap();
         }
 
-        let info = reload_doc(&state, id).unwrap();
+        let info = reload_doc(&state, id, None).unwrap();
         assert_eq!(info.total_lines, Some(5));
         let text = {
             let arc = state.get(id).unwrap();
@@ -1711,9 +1724,51 @@ mod reload_tests {
     }
 
     #[test]
+    fn save_as_retains_codec_and_returns_the_new_disk_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("original.txt");
+        let copy = dir.path().join("saved.log");
+        std::fs::write(&original, "old").unwrap();
+        let mut doc = DocFile::open(&original, 1024).unwrap();
+        let previous = doc.revision();
+        let opts = SaveOptions {
+            path: Some(copy.clone()),
+            encoding: EncodingLabel::Gbk,
+            eol: EolStyle::Mixed,
+            overwrite_policy: OverwritePolicy::SafetyConfirm,
+        };
+        let report = save_document(7, &mut doc, "ASCII\nonly", &opts, Some(previous)).unwrap();
+        assert_ne!(previous, report.info.revision);
+        assert_eq!(report.info.revision, doc.revision());
+        assert_eq!(report.info.encoding, "GBK");
+        assert_eq!(report.info.eol, "crlf");
+        assert_eq!(report.info.size, 11);
+        assert_eq!(report.info.total_lines, Some(2));
+        assert_eq!(doc.path(), copy);
+        assert_eq!(doc.encoding(), EncodingLabel::Gbk);
+        assert_eq!(std::fs::read(&original).unwrap(), b"old");
+        assert_eq!(std::fs::read(&copy).unwrap(), b"ASCII\r\nonly");
+    }
+
+    #[test]
+    fn mounted_tabs_are_reused_across_aliases_but_not_stale_webview_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("original.txt");
+        let alias = dir.path().join("alias.txt");
+        std::fs::write(&original, "text").unwrap();
+        std::fs::hard_link(&original, &alias).unwrap();
+        let state = AppDocs::default();
+        let id = state.insert(DocFile::open(&original, 1024).unwrap());
+        assert_eq!(mounted_document(&state, &alias, &[id]).unwrap().doc_id, id);
+        assert!(mounted_document(&state, &original, &[]).is_none());
+        let info = reload_doc(&state, id, Some(EncodingLabel::Gbk)).unwrap();
+        assert_eq!(info.encoding, "GBK");
+    }
+
+    #[test]
     fn reload_unknown_doc_is_unknown_doc() {
         let state = AppDocs::default();
-        let err = reload_doc(&state, 42).unwrap_err();
+        let err = reload_doc(&state, 42, None).unwrap_err();
         assert_eq!(err.code, "unknown_doc");
     }
 }

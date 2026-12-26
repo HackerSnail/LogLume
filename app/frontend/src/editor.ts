@@ -204,6 +204,12 @@ export function bookmarkPositions(view: EditorView): readonly number[] {
   return view.state.field(bookmarksPos, false) ?? [];
 }
 
+/** CodeMirror Text is immutable. Capture it without flattening large buffers. */
+export interface EditorSnapshot {
+  doc: EditorState["doc"];
+  eol: string;
+}
+
 export interface EditorHandle {
   readonly docId: number;
   readonly view: EditorView;
@@ -211,7 +217,10 @@ export interface EditorHandle {
   readonly root: HTMLElement;
   getText(): string;
   isDirty(): boolean;
-  markSaved(): void;
+  snapshot(): EditorSnapshot;
+  unchanged(snapshot: EditorSnapshot): boolean;
+  /** Mark exactly the version written to disk, preserving edits made during IO. */
+  markSaved(snapshot?: EditorSnapshot, appliedEol?: string): void;
   /** Replace the whole buffer (encoding re-decode re-render); marks dirty. */
   replaceText(text: string): void;
   /** Reconfigure only the language extension — keeps undo history + scroll. */
@@ -278,7 +287,7 @@ export interface OpenEditableOpts {
   path?: string;
   /** Initial word-wrap state (persisted UI flag; default off = CodeMirror default). */
   wrap?: boolean;
-  /** Fires once on the first user edit (drives the tab dirty dot). */
+  /** Fires on transitions into and out of the dirty state. */
   onDirty?: () => void;
   /** Fires on EVERY edit (drives the 2s crash-recovery idle timer). */
   onEdit?: () => void;
@@ -301,7 +310,8 @@ export async function openEditable(opts: OpenEditableOpts): Promise<EditorHandle
   opts.onInvalid?.(invalidCount);
 
   let dirty = false;
-  let eol = opts.info.eol || "lf";
+  let eol = (opts.info.eol || "lf").toUpperCase();
+  let saved: EditorSnapshot;
   // Language lives in a Compartment so a mode switch reconfigures it in place —
   // `setState` would drop undo history, scroll, and wrongly mark the doc dirty.
   const langConf = new Compartment();
@@ -322,11 +332,16 @@ export async function openEditable(opts: OpenEditableOpts): Promise<EditorHandle
   let modeToken = 0;
   let destroyed = false;
 
-  const onDocChanged = () => {
-    const first = !dirty;
-    dirty = true;
+  const snapshot = (): EditorSnapshot => ({ doc: view.state.doc, eol });
+  const refreshDirty = (): void => {
+    const changed = saved.eol !== eol || !saved.doc.eq(view.state.doc);
+    if (changed === dirty) return;
+    dirty = changed;
+    opts.onDirty?.();
+  };
+  const onDocChanged = (): void => {
+    refreshDirty();
     opts.onEdit?.();
-    if (first) opts.onDirty?.();
   };
 
   const lang = await resolveLanguage(
@@ -455,6 +470,7 @@ export async function openEditable(opts: OpenEditableOpts): Promise<EditorHandle
     ),
     parent: opts.parent,
   });
+  saved = snapshot();
 
   // ---- overview strip (Plan 29) ----------------------------------------------
 
@@ -534,16 +550,17 @@ export async function openEditable(opts: OpenEditableOpts): Promise<EditorHandle
     root: view.dom,
     getText: () => view.state.doc.toString(),
     isDirty: () => dirty,
-    markSaved: () => {
-      dirty = false;
+    snapshot,
+    unchanged: (before) => before.doc === view.state.doc && before.eol === eol,
+    markSaved: (before = snapshot(), appliedEol = before.eol) => {
+      saved = { doc: before.doc, eol: appliedEol.toUpperCase() };
+      if (eol === before.eol) eol = saved.eol;
+      refreshDirty();
     },
     replaceText: (next: string) => {
       view.dispatch({
         changes: { from: 0, to: view.state.doc.length, insert: next },
       });
-      dirty = true;
-      opts.onEdit?.();
-      opts.onDirty?.();
     },
     setMode: (mode: ModeId | null) => {
       currentMode = mode;
@@ -554,10 +571,10 @@ export async function openEditable(opts: OpenEditableOpts): Promise<EditorHandle
       });
     },
     setEol: (next: string) => {
-      eol = next;
-      dirty = true;
-      opts.onEdit?.();
-      opts.onDirty?.();
+      const value = next.toUpperCase();
+      if (value === eol) return;
+      eol = value;
+      onDocChanged();
     },
     eol: () => eol,
     focus: () => view.focus(),

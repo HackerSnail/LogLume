@@ -60,6 +60,20 @@ export class TabStrip {
 
   /** Register a document; makes it active and shows its view. */
   add(info: TabInfo, view: TabView): void {
+    const existing = this.entries.get(info.docId);
+    if (existing) {
+      // A watched file crossed the editor / read-only threshold. Keep the
+      // tab order, path and focus while replacing just its document surface.
+      const active = this.activeId === info.docId;
+      const previous = existing.view;
+      existing.view = view;
+      view.root.hidden = !active;
+      this.host.append(view.root);
+      previous.destroy();
+      this.refreshDirty(info.docId);
+      if (active) this.activate(info.docId);
+      return;
+    }
     const el = document.createElement("div");
     el.className = "tab";
     el.dataset.docId = String(info.docId);
@@ -126,6 +140,17 @@ export class TabStrip {
       if (info) out.push(info);
     }
     return out;
+  }
+
+  /** Rebind the same tab, including session order, tooltip and label. */
+  rename(docId: number, path: string): void {
+    const entry = this.entries.get(docId);
+    if (!entry) return;
+    entry.info.path = path;
+    entry.el.title = path;
+    const label = entry.el.querySelector(".tab-label");
+    if (label) label.textContent = basename(path);
+    if (this.activeId === docId) entry.el.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }
 
   /** Reflect the view's dirty flag onto the tab dot. */
