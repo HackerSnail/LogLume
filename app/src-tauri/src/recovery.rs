@@ -4,7 +4,7 @@
 //! needs no JSON escaping). `doc_key = FNV-1a64(path)` keeps one shadow per file.
 
 use std::fs;
-use std::io;
+use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -65,36 +65,37 @@ pub fn shadow_path(dir: &Path, path: &str) -> PathBuf {
 pub fn write_shadow(dir: &Path, meta: &RecoveryMeta, text: &str) -> io::Result<()> {
     fs::create_dir_all(dir)?;
     let target = shadow_path(dir, &meta.path);
-    let tmp = target.with_extension("lumelogtmp");
-    let header = serde_json::to_string(meta)
+    let mut tmp = tempfile::Builder::new().suffix(".lumelogtmp").tempfile_in(dir)?;
+    serde_json::to_writer(&mut tmp, meta)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-    let mut buf = Vec::with_capacity(header.len() + 1 + text.len());
-    buf.extend_from_slice(header.as_bytes());
-    buf.push(b'\n');
-    buf.extend_from_slice(text.as_bytes());
-    fs::write(&tmp, &buf)?;
-    fs::rename(&tmp, &target)?;
+    tmp.write_all(b"\n")?;
+    tmp.write_all(text.as_bytes())?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(&target).map_err(|e| e.error)?;
     Ok(())
 }
 
 /// Read the shadow for `path` (meta + exact text). A missing/corrupt shadow is `io`.
 pub fn read_shadow(dir: &Path, path: &str) -> io::Result<(RecoveryMeta, String)> {
-    let raw = fs::read(shadow_path(dir, path))?;
-    split_shadow(&raw)
+    let mut reader = io::BufReader::new(fs::File::open(shadow_path(dir, path))?);
+    let meta = read_header(&mut reader)?;
+    if meta.path != path {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "recovery path does not match"));
+    }
+    let mut text = String::new();
+    reader.read_to_string(&mut text)?;
+    Ok((meta, text))
 }
 
-/// Split a shadow blob at its FIRST `\n` (the JSON header never contains a raw
-/// newline, serde escapes it) into meta + text.
-fn split_shadow(raw: &[u8]) -> io::Result<(RecoveryMeta, String)> {
-    let idx = raw
-        .iter()
-        .position(|b| *b == b'\n')
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "shadow has no metadata line"))?;
-    let meta: RecoveryMeta = serde_json::from_slice(&raw[..idx])
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-    let text = String::from_utf8(raw[idx + 1..].to_vec())
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-    Ok((meta, text))
+/// Reading the recovery banner should not materialize every open editor.
+/// Bound a malformed header before looking for the newline.
+fn read_header(reader: &mut impl BufRead) -> io::Result<RecoveryMeta> {
+    let mut header = Vec::new();
+    reader.take(256 * 1024).read_until(b'\n', &mut header)?;
+    if header.last() != Some(&b'\n') {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "shadow has no metadata line"));
+    }
+    serde_json::from_slice(&header).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
 }
 
 /// All shadows under `dir` (newest first). A missing dir -> empty; a corrupt
@@ -110,20 +111,21 @@ pub fn list_shadows(dir: &Path) -> Vec<RecoveryEntry> {
         if p.extension().and_then(|e| e.to_str()) != Some("lumelog") {
             continue;
         }
-        let raw = match fs::read(&p) {
-            Ok(r) => r,
-            Err(_) => continue,
-        };
-        let (meta, _text) = match split_shadow(&raw) {
-            Ok(v) => v,
-            Err(_) => continue, // corrupt shadow -> skip
-        };
+        if !ent.file_type().is_ok_and(|ty| ty.is_file()) {
+            continue;
+        }
+        let Ok(file) = fs::File::open(&p) else { continue };
+        let Ok(stat) = file.metadata() else { continue };
+        let Ok(meta) = read_header(&mut io::BufReader::new(file)) else { continue };
+        if shadow_path(dir, &meta.path) != p {
+            continue;
+        }
         out.push(RecoveryEntry {
             path: meta.path,
             encoding: meta.encoding,
             eol: meta.eol,
             saved_at_ms: meta.saved_at_ms,
-            size_bytes: raw.len() as u64,
+            size_bytes: stat.len(),
         });
     }
     out.sort_by_key(|e| std::cmp::Reverse(e.saved_at_ms));
@@ -215,6 +217,22 @@ mod tests {
         let (_m, t) = read_shadow(d.path(), "C:/a.log").unwrap();
         assert_eq!(t, "two");
         assert_eq!(list_shadows(d.path()).len(), 1);
+    }
+
+    #[test]
+    fn different_drafts_with_the_same_name_have_independent_shadows() {
+        let dir = tempdir().unwrap();
+        let a = "untitled://one/草稿.txt";
+        let b = "untitled://two/草稿.txt";
+        write_shadow(dir.path(), &meta(a, 1), "旧版").unwrap();
+        write_shadow(dir.path(), &meta(b, 2), "另一个").unwrap();
+        write_shadow(dir.path(), &meta(a, 3), "新版\n🚙").unwrap();
+        assert_eq!(read_shadow(dir.path(), a).unwrap().1, "新版\n🚙");
+        assert_eq!(read_shadow(dir.path(), b).unwrap().1, "另一个");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+        fs::copy(shadow_path(dir.path(), b), shadow_path(dir.path(), a)).unwrap();
+        assert!(read_shadow(dir.path(), a).is_err());
+        assert_eq!(list_shadows(dir.path()).len(), 1);
     }
 
     #[test]

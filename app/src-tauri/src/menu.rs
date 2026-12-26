@@ -43,13 +43,14 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         .hide_others_with_text("隐藏其他")
         .show_all_with_text("全部显示")
         .separator()
-        .quit_with_text("退出 LogLume")
+        .item(&mi(app, "menu:quit", "退出 LogLume", Some("CmdOrCtrl+Q"))?)
         .build()?;
 
     // 文件: open / save / close / recents. Accelerators mirror the default
     // keymap (keymap.ts DEFAULT_BINDINGS; macOS consumes menu keys before the
     // webview sees them, so there is no double dispatch).
     let file = SubmenuBuilder::new(app, "文件")
+        .item(&mi(app, "menu:new", "新建文档", Some("CmdOrCtrl+N"))?)
         .item(&mi(app, "menu:open", "打开文件…", Some("CmdOrCtrl+O"))?)
         .item(&mi(app, "menu:open-mf4", "打开 MF4 测量数据…", None)?)
         .item(&mi(app, "menu:open-blf", "打开 BLF 报文记录…", None)?)
@@ -64,7 +65,9 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
             Some("CmdOrCtrl+Shift+S"),
         )?)
         .separator()
-        .item(&mi(app, "menu:close", "关闭当前文档", None)?)
+        .item(&mi(app, "menu:save-all", "全部保存", Some("CmdOrCtrl+Alt+S"))?)
+        .separator()
+        .item(&mi(app, "menu:close", "关闭当前文档", Some("CmdOrCtrl+W"))?)
         .separator()
         .item(&mi(app, "menu:recent-clear", "清除最近文件记录", None)?)
         .build()?;

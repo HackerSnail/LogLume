@@ -83,7 +83,29 @@ impl DocFile {
     /// complete, the index starts empty and fills via `index_step` — either in
     /// a background thread (GUI readonly path) or a tight loop (this `open`).
     pub fn open_deferred(path: &Path, size_limit: u64) -> Result<DocFile, CoreError> {
-        let mut file = File::open(path)?;
+        Self::from_file(path, File::open(path)?, size_limit)
+    }
+
+    /// An unnamed editor surface backed by an anonymous handle. It can feed
+    /// the same chunk and parser APIs, but has no path to overwrite or watch.
+    pub fn draft(text: &str, size_limit: u64) -> Result<DocFile, CoreError> {
+        use std::io::Write;
+        if text.len() as u64 > size_limit {
+            return Err(CoreError::TooLarge);
+        }
+        let mut file = tempfile::tempfile()?;
+        file.write_all(text.as_bytes())?;
+        let mut doc = Self::from_file(Path::new(""), file, size_limit)?;
+        doc.set_encoding(EncodingLabel::Utf8)?;
+        while !doc.index_step(READ_CHUNK)?.done {}
+        Ok(doc)
+    }
+
+    pub fn is_draft(&self) -> bool {
+        self.path.as_os_str().is_empty()
+    }
+
+    fn from_file(path: &Path, mut file: File, size_limit: u64) -> Result<DocFile, CoreError> {
         let meta = file.metadata()?;
         let size = meta.len();
         if size > size_limit || size > u32::MAX as u64 {

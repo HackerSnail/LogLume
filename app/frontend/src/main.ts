@@ -10,6 +10,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
 import {
   docOpen,
+  docNew,
   docClose,
   docSave,
   docSetEncoding,
@@ -94,13 +95,13 @@ import {
   fifCancel,
   csvRun,
   type FifHit,
-  call,
   ocrImage,
 } from "./ipc";
 import { ParserPanel, RowStore } from "./parserpanel";
 import { PdfView, clampPage, stepZoom } from "./pdfview";
 import { pickTimelineInput, type TimelineSelection } from "./query";
-import { Debouncer, formatSavedAt, humanSize } from "./recovery";
+import { Debouncer, formatSavedAt, humanSize, RecoveryQueue } from "./recovery";
+import { confirmUnsaved, documentTitle, draftKey, isDraft, nextDraftName } from "./drafts";
 import { eventToAccel, DEFAULT_BINDINGS, mergeBindings, type ActionId } from "./keymap";
 import { openKeymapModal } from "./keymap-ui";
 import { openAiSettingsModal } from "./aisettings";
@@ -203,7 +204,12 @@ const modifiedDocs = new Map<number, string>();
 let recoveryOn = true; // refreshed from config.toml at startup (Task 6)
 const recoveryDebounce = new Debouncer(2000, (docId) => fireRecovery(docId));
 /** In-flight shadow writes per path: discard must wait, or a late write revives it. */
-const recoveryWrites = new Map<string, Promise<void>>();
+const recoveryWrites = new RecoveryQueue();
+// A session-restored tab does not own an older shadow until the user restores it.
+const ownedShadows = new Map<number, string>();
+const restoring = new Set<string>();
+let closePending = false;
+let savingAll = false;
 let recoveryChk: HTMLInputElement | null = null;
 let recoveryBannerEl: HTMLElement | null = null;
 let recoveryEntries: RecoveryEntry[] = [];
@@ -299,6 +305,7 @@ const tabs = new TabStrip(tabsEl, {
     refreshPanels();
   },
   onClose: (id) => void handleClose(id),
+  onNew: () => void newDraft(),
   onDirtyChanged: (id, dirty) => {
     if (id === tabs.active()?.info.docId) status.setDirty(dirty);
   },
@@ -344,7 +351,7 @@ statusEl.addEventListener("contextmenu", (e) => {
   const rows: CtxRow[] = [
     {
       label: "复制文件路径",
-      disabled: !ds,
+      disabled: !ds || isDraft(ds.path),
       run: () => copyText(ds?.path ?? "", "已复制路径"),
     },
     {
@@ -399,6 +406,7 @@ function layout(): void {
   aiBtn = mkBtn("", "AI 助手（默认关闭）", () => toggleAiPanel(), "i-spark");
   primary.append(
     mkBtn("", "打开文件（Ctrl+O）", () => void openFile(), "i-open"),
+    mkBtn("", "保存（Ctrl+S）", () => void saveActive(), "i-save"),
     mkBtn("", "行过滤 / 高亮命中", () => openQueryPanel(), "i-search"),
     mkBtn("", "查看 xlsx / docx / pdf 文档", () => void openViewerFile(), "i-doc"),
     // Scripts are a general per-line transform, not an industrial tool, so they
@@ -794,7 +802,7 @@ function refreshSidebar(): void {
     const row = document.createElement("div");
     row.className = "side-item";
     row.dataset.docId = String(info.docId);
-    row.title = info.path;
+    row.title = documentTitle(info.path);
     if (info.docId === activeId) row.classList.add("active");
     const enc = docStates.get(info.docId)?.encoding;
     if (enc) {
@@ -830,7 +838,8 @@ function copyText(text: string, okMsg?: string): void {
 
 function docPathOf(docId: number): string | null {
   const info = tabs.list().find((t) => t.docId === docId);
-  return info?.path ?? docStates.get(docId)?.path ?? null;
+  const path = info?.path ?? docStates.get(docId)?.path;
+  return path && !isDraft(path) ? path : null;
 }
 
 function revealDocPath(path: string | null): void {
@@ -841,22 +850,12 @@ function revealDocPath(path: string | null): void {
   void revealInFolder(path).catch(reportError);
 }
 
-/** Close every tab except `keep`; stops when the user cancels a save prompt. */
 function closeOtherDocs(keep: number): void {
-  void (async () => {
-    for (const id of tabs.list().map((t) => t.docId)) {
-      if (id === keep) continue;
-      if (!(await handleClose(id))) break;
-    }
-  })();
+  void requestCloseDocuments(tabs.list().map((t) => t.docId).filter((id) => id !== keep));
 }
 
 function closeAllDocs(): void {
-  void (async () => {
-    for (const id of tabs.list().map((t) => t.docId)) {
-      if (!(await handleClose(id))) break;
-    }
-  })();
+  void requestCloseDocuments(tabs.list().map((t) => t.docId));
 }
 
 function openInputContextMenu(e: MouseEvent, target: HTMLElement): void {
@@ -1222,7 +1221,7 @@ function openTabContextMenu(e: MouseEvent): void {
   const rows: CtxRow[] = [
     { label: "保存", disabled: !editors.has(docId), run: () => void saveDocument(docId) },
     { label: "另存为…", disabled: !editors.has(docId), run: () => void saveDocument(docId, true) },
-    { label: "从磁盘重新加载", run: () => {
+    { label: "从磁盘重新加载", disabled: !path, run: () => {
       tabs.activate(docId);
       reloadActive();
     } },
@@ -1266,7 +1265,7 @@ function openSideItemContextMenu(e: MouseEvent): void {
     "sep",
     { label: "保存", disabled: !editors.has(docId), run: () => void saveDocument(docId) },
     { label: "另存为…", disabled: !editors.has(docId), run: () => void saveDocument(docId, true) },
-    { label: "从磁盘重新加载", run: () => {
+    { label: "从磁盘重新加载", disabled: !path, run: () => {
       tabs.activate(docId);
       reloadActive();
     } },
@@ -1372,14 +1371,14 @@ function updateInspector(docId: number | null): void {
   body.append(inspSection("文档属性"));
   const rows: [string, string, boolean?][] = [
     ["模式", ds.mode === "edit" ? "编辑（可修改）" : "只读（大文件）"],
-    ["大小", humanSize(ds.size)],
-    ["修改时间", formatSavedAt(ds.mtime)],
+    ["大小", isDraft(ds.path) ? "未保存" : humanSize(ds.size)],
+    ["修改时间", isDraft(ds.path) ? "—" : formatSavedAt(ds.mtime)],
     ["编码", ds.encoding],
     ["行尾", ds.eol],
     ["总行数", String(ds.totalLines)],
     ["已索引", String(indexed.get(docId ?? 0) ?? ds.totalLines)],
     ["无法映射字符", String(ds.invalid), ds.invalid > 0],
-    ["路径", ds.path],
+    ["路径", isDraft(ds.path) ? "尚未保存到磁盘" : ds.path],
   ];
   for (const [key, value, warn] of rows) {
     const row = document.createElement("div");
@@ -1395,6 +1394,7 @@ function updateInspector(docId: number | null): void {
     body.append(row);
   }
 
+  if (isDraft(ds.path)) return;
   body.append(inspSection("标签"));
   body.append(buildTagBlock(ds.path));
 
@@ -2824,7 +2824,7 @@ async function openFile(): Promise<void> {
 
 /**
  * 图片转文字（本地 OCR，spec §8）：选一张图片 → 识别 → 还原行列 → 落一个新标签页。
- * 识别在后台线程跑，进度用 toast 报；结果写成临时文本再按普通文档打开。
+ * 识别在后台线程跑，结果先放在未保存的可编辑标签中。
  */
 async function openImageOcr(): Promise<void> {
   const picked = await open({
@@ -2842,14 +2842,52 @@ async function openImageOcr(): Promise<void> {
       toast.textContent = `图片转文字：${p.stage} ${p.pct}%`;
       toast.classList.add("visible");
     });
-    const path = await call<string>("write_temp_text", { name: "ocr", content: outcome.table.text });
     setBusy(false);
-    if (!(await openPath(path))) return;
+    const name = basenameOf(picked).replace(/\.[^.]+$/, "") + "-OCR.tsv";
+    if (!(await newDraft(outcome.table.text, name))) return;
     const cols = outcome.table.column_count;
     const rows = outcome.table.rows.length;
     toastMsg(`识别完成（${outcome.engine} · ${outcome.language}）：${cols} 列 × ${rows} 行`);
   } catch (err) {
     reportError(err);
+  } finally {
+    setBusy(false);
+  }
+}
+
+async function newDraft(text = "", name?: string, restore?: RecoveryEntry): Promise<boolean> {
+  while (busy) await new Promise<void>((resolve) => idleWaiters.add(resolve));
+  const key = restore && isDraft(restore.path)
+    ? restore.path
+    : draftKey(name ?? nextDraftName(tabs.list().map((t) => t.path)));
+  const existing = tabs.list().find((t) => t.path === key);
+  if (existing) {
+    tabs.activate(existing.docId);
+    return true;
+  }
+  setBusy(true);
+  let opened: number | undefined;
+  try {
+    const info = await docNew(text);
+    opened = info.docId;
+    await mountDoc(info, key);
+    if (restore) {
+      // If the source disappeared, keep its recovery key until the first
+      // successful Save As. A second crash must not lose the only copy.
+      ownedShadows.set(info.docId, restore.path);
+      const ds = docStates.get(info.docId)!;
+      const h = editors.get(info.docId)!;
+      ds.encoding = restore.encoding || ds.encoding;
+      ds.eol = restore.eol || ds.eol;
+      h.setEol(ds.eol);
+      syncStatus(info.docId);
+      updateInspector(info.docId);
+    }
+    return true;
+  } catch (err) {
+    if (opened !== undefined && !tabs.get(opened)) void docClose(opened).catch(() => {});
+    reportError(err);
+    return false;
   } finally {
     setBusy(false);
   }
@@ -2972,52 +3010,37 @@ function onIndexProgress(p: IndexProgress): void {
   }
 }
 
-/** Write the dirty doc's shadow after the 2s idle debounce (best-effort). */
+/** Write an immutable payload after 2s idle. Preserve any previous run's
+ * pending recovery if the file is edited before the user reviews it. */
 function fireRecovery(docId: number): void {
   const ds = docStates.get(docId);
   const h = editors.get(docId);
-  if (!ds || !h || !h.isDirty()) return;
-  const path = ds.path;
-  let write: Promise<void>;
-  write = recoverySave({
-    path,
-    encoding: ds.encoding,
-    eol: ds.eol,
-    text: h.getText(),
-  })
-    .catch(() => {
-      // A shadow write failure must never interrupt editing; the next idle retries.
-    })
-    .finally(() => {
-      if (recoveryWrites.get(path) === write) recoveryWrites.delete(path);
-    });
-  recoveryWrites.set(path, write);
+  if (!recoveryOn || !ds || !h?.isDirty()) return;
+  let path = ownedShadows.get(docId);
+  if (!path) {
+    const inUse = recoveryEntries.some((e) => e.path === ds.path) ||
+      [...ownedShadows.values()].includes(ds.path);
+    path = inUse ? draftKey(basenameOf(ds.path)) : ds.path;
+    ownedShadows.set(docId, path);
+  }
+  const payload = { path, encoding: ds.encoding, eol: h.eol(), text: h.getText() };
+  void recoveryWrites.run(path, () => recoverySave(payload)).catch(() => {
+    if (ownedShadows.get(docId) === path) toastMsg(`无法写入 ${basenameOf(ds.path)} 的恢复副本，请及时保存`);
+  });
 }
 
-/** Arm the shadow timer for a dirty edit-mode doc (no-op when disabled). */
 function scheduleRecovery(docId: number): void {
-  if (!recoveryOn) return;
-  const h = editors.get(docId);
-  if (!h || !h.isDirty()) return;
-  recoveryDebounce.schedule(docId);
+  if (recoveryOn && editors.get(docId)?.isDirty()) recoveryDebounce.schedule(docId);
 }
 
-/** Drop a pending shadow write and delete the on-disk shadow for `path`. */
-function cancelRecovery(docId: number, path: string): void {
+/** Only a restored shadow or one created in this editing session belongs to
+ * this tab. A clean close/reload must leave unrelated crash data intact. */
+function cancelRecovery(docId: number): void {
   recoveryDebounce.cancel(docId);
-  const inflight = recoveryWrites.get(path);
-  if (inflight) {
-    // A write may still be landing: delete only after it settles, else a stale
-    // shadow could survive a successful save/close.
-    void inflight.finally(() => recoveryDiscard(path).catch(() => {}));
-  } else {
-    recoveryDiscard(path).catch(() => {});
-  }
-  // Keep the banner in sync when the shadow is cleared from outside it.
-  if (recoveryEntries.some((e) => e.path === path)) {
-    recoveryEntries = recoveryEntries.filter((e) => e.path !== path);
-    renderRecoveryBanner();
-  }
+  const path = ownedShadows.get(docId);
+  if (!path) return;
+  ownedShadows.delete(docId);
+  void recoveryWrites.run(path, () => recoveryDiscard(path)).catch(reportError);
 }
 
 // ---- crash recovery UI (spec §4.4/§10, M3 B1) -------------------------------
@@ -3044,7 +3067,7 @@ function renderRecoveryBanner(): void {
     const label = document.createElement("span");
     label.className = "recovery-label";
     label.textContent = `${basenameOf(e.path)} · ${formatSavedAt(e.savedAtMs)} · ${humanSize(e.sizeBytes)}`;
-    label.title = e.path;
+    label.title = documentTitle(e.path);
     const ok = mkBtn("恢复", "把影子内容恢复到编辑器（恢复后仍未保存）", () => void restoreRecovery(e));
     const no = mkBtn("丢弃", "删除该影子，不再提示", () => void discardRecovery(e.path));
     row.append(label, ok, no);
@@ -3067,79 +3090,76 @@ async function checkRecovery(): Promise<void> {
     return;
   }
   try {
-    recoveryEntries = await recoveryList();
+    const entries = await recoveryList();
+    if (!recoveryOn) return;
+    const owned = new Set(ownedShadows.values());
+    recoveryEntries = entries.filter((e) => !owned.has(e.path));
   } catch {
     return; // a config/dir problem must never block startup
   }
   renderRecoveryBanner();
 }
 
-async function discardRecovery(path: string): Promise<void> {
-  try {
-    await recoveryDiscard(path);
-  } catch {
-    // idempotent backend: failure only means the file is already gone
-  }
+function forgetRecoveryEntry(path: string): void {
   recoveryEntries = recoveryEntries.filter((e) => e.path !== path);
   renderRecoveryBanner();
 }
 
-async function discardAllRecovery(): Promise<void> {
-  for (const e of [...recoveryEntries]) {
-    await recoveryDiscard(e.path).catch(() => {});
+async function discardRecovery(path: string): Promise<void> {
+  if (restoring.has(path)) return;
+  restoring.add(path);
+  try {
+    await recoveryWrites.run(path, () => recoveryDiscard(path));
+    forgetRecoveryEntry(path);
+  } catch (err) {
+    reportError(err);
+  } finally {
+    restoring.delete(path);
   }
-  recoveryEntries = [];
-  renderRecoveryBanner();
 }
 
-/** Open the original file, then replace its text with the shadow (kept dirty). */
+async function discardAllRecovery(): Promise<void> {
+  for (const e of [...recoveryEntries]) await discardRecovery(e.path);
+}
+
+/** Never replace a dirty editor or a file which is no longer editable.
+ * In these cases use a separate draft so the two versions remain available. */
 async function restoreRecovery(e: RecoveryEntry): Promise<void> {
-  if (busy) {
-    toastMsg("请稍候…");
-    return;
-  }
-  const existing = tabs.list().find((t) => t.path === e.path);
-  if (existing) {
-    // Reuse the open tab: a second doc id for the same path would fork the
-    // shadow key and fight over the same file on save.
-    tabs.activate(existing.docId);
-  } else if (!(await openPath(e.path))) {
-    toastMsg(`原文件已缺失，无法恢复：${basenameOf(e.path)}`);
-    return; // keep the entry: only an explicit discard removes it
-  }
-  const a = tabs.active();
-  const docId = a?.info.docId;
-  const h = docId === undefined ? undefined : editors.get(docId);
-  const ds = docId === undefined ? undefined : docStates.get(docId);
-  if (docId === undefined || !h || !ds || ds.path !== e.path) {
-    toastMsg("恢复失败：未找到刚打开的文档");
-    return;
-  }
+  if (busy || restoring.has(e.path)) return;
+  restoring.add(e.path);
   try {
-    const before = h.snapshot();
-    if (h.isDirty() && !await ask("恢复将替换当前未保存的编辑，是否继续？", {
-      title: "恢复文档", kind: "warning", okLabel: "恢复", cancelLabel: "取消",
-    })) return;
     const c = await recoveryLoad(e.path);
-    if (docStates.get(docId) !== ds || ds.path !== e.path || !h.unchanged(before)) {
-      toastMsg("恢复期间文档有新改动，已保留编辑内容");
+    const name = basenameOf(e.path);
+    if (!isDraft(e.path)) await openPath(e.path, { quiet: true });
+    const tab = tabs.list().find((t) => t.path === e.path);
+    const h = tab && editors.get(tab.docId);
+    const ds = tab && docStates.get(tab.docId);
+    if (!tab || !h || !ds || isDraft(e.path) || h.isDirty() || watchReloading.has(tab.docId)) {
+      if (!await newDraft(c.text, name, e)) return;
+      forgetRecoveryEntry(e.path);
+      toastMsg(`已将 ${name} 恢复到未保存的文档`);
       return;
     }
-    h.replaceText(c.text); // triggers onEdit -> a fresh shadow after the next idle
+    const docId = tab.docId;
+    // Synchronous from here through the edit. The disk tab was just checked
+    // to be clean, so a delayed recovery_load cannot clobber newer changes.
+    h.replaceText(c.text);
     ds.encoding = c.encoding || ds.encoding;
     ds.eol = c.eol || ds.eol;
     h.setEol(ds.eol);
+    ownedShadows.set(docId, e.path);
+    forgetRecoveryEntry(e.path);
+    if (h.isDirty()) scheduleRecovery(docId);
+    else cancelRecovery(docId);
     syncStatus(docId);
     tabs.refreshDirty(docId);
     updateInspector(docId);
     refreshSidebar();
-    // Keep the only recoverable copy on disk until the tab is saved or discarded.
-    if (!h.isDirty()) cancelRecovery(docId, ds.path);
-    recoveryEntries = recoveryEntries.filter((x) => x.path !== e.path);
-    renderRecoveryBanner();
-    toastMsg(`已恢复 ${basenameOf(e.path)}（仍未保存）`);
+    toastMsg(h.isDirty() ? `已恢复 ${name}（仍未保存）` : `${name} 与磁盘内容一致`);
   } catch (err) {
     reportError(err);
+  } finally {
+    restoring.delete(e.path);
   }
 }
 
@@ -3148,7 +3168,8 @@ async function onRecoveryToggle(want: boolean): Promise<void> {
     await recoverySetEnabled(want);
     recoveryOn = want;
     if (want) {
-      void checkRecovery();
+      await checkRecovery();
+      for (const id of editors.keys()) scheduleRecovery(id);
     } else {
       recoveryDebounce.cancelAll();
       recoveryEntries = [];
@@ -3167,7 +3188,7 @@ async function initRecovery(): Promise<void> {
     recoveryOn = true; // default on when the config cannot be read
   }
   if (recoveryChk) recoveryChk.checked = recoveryOn;
-  if (recoveryOn) void checkRecovery();
+  if (recoveryOn) await checkRecovery();
 }
 
 // ---- editor parity commands (Plan 27: line ops / wrap / font zoom) ----------
@@ -3253,7 +3274,7 @@ function openFindInFiles(): void {
   dir.placeholder = "目录";
   const a = tabs.active();
   const ds = a ? docStates.get(a.info.docId) : undefined;
-  if (ds) dir.value = dirOf(ds.path);
+  if (ds && !isDraft(ds.path)) dir.value = dirOf(ds.path);
   const browse = document.createElement("button");
   browse.className = "insp-git-init";
   browse.textContent = "浏览…";
@@ -3837,7 +3858,7 @@ function confirmExternalConflict(detail: string): Promise<"reload" | "overwrite"
     overlay.append(box);
     document.body.append(overlay);
     document.addEventListener("keydown", onKey);
-    (row.querySelector("button") as HTMLButtonElement | null)?.focus();
+    (row.lastElementChild as HTMLButtonElement).focus();
   });
 }
 
@@ -3917,7 +3938,7 @@ async function reloadDocFromDisk(docId: number, path: string, discard?: EditorSn
     queryCursor.delete(docId);
     lastQuery.delete(docId);
     canStores.delete(docId);
-    cancelRecovery(docId, path);
+    cancelRecovery(docId);
     clearExternalWarning(docId);
     syncStatus(docId);
     if (tabs.active()?.info.docId === docId) {
@@ -3941,6 +3962,10 @@ function reloadActive(): void {
   if (id === undefined || busy) return;
   const ds = docStates.get(id);
   if (!ds) return;
+  if (isDraft(ds.path)) {
+    toastMsg("新建文档尚未保存到磁盘");
+    return;
+  }
   if (editors.get(id)?.isDirty()) void reloadDirtyFromDisk(id, ds.path);
   else void reloadDocFromDisk(id, ds.path);
 }
@@ -3968,12 +3993,13 @@ async function mountDoc(info: DocInfo, path: string): Promise<void> {
     ext: extOf(path),
     path,
     wrap: editorWrapOn,
+    unsaved: isDraft(path),
     onDirty: () => tabs.refreshDirty(info.docId),
     onEdit: () => {
       if (!editorRef) return;
       state.totalLines = editorRef.view.state.doc.lines;
       if (editorRef.isDirty()) scheduleRecovery(info.docId);
-      else cancelRecovery(info.docId, state.path);
+      else cancelRecovery(info.docId);
     },
     // Multi-cursor count → status bar ("N 个光标").
     onCursors: () => {
@@ -3986,6 +4012,7 @@ async function mountDoc(info: DocInfo, path: string): Promise<void> {
     },
     // Plan 38: bookmarks survive document close, keyed by file path.
     onBookmarksChanged: (lines) => {
+      if (isDraft(state.path)) return;
       if (lines.length === 0) delete bookmarkStore[state.path];
       else bookmarkStore[state.path] = lines;
       persistBookmarks();
@@ -4003,6 +4030,8 @@ async function mountDoc(info: DocInfo, path: string): Promise<void> {
   editors.set(info.docId, handle);
   tabs.add({ docId: info.docId, path }, handle);
   trackCursor(handle);
+  tabs.refreshDirty(info.docId);
+  if (handle.isDirty()) scheduleRecovery(info.docId);
   syncStatus(info.docId);
 }
 
@@ -4094,9 +4123,9 @@ async function saveDocument(docId: number, saveAs = false): Promise<boolean> {
   setBusy(true);
   try {
     let target = prevPath;
-    if (saveAs) {
+    if (saveAs || isDraft(prevPath)) {
       const dest = await save({
-        defaultPath: prevPath,
+        defaultPath: isDraft(prevPath) ? basenameOf(prevPath) : prevPath,
         filters: [{ name: "日志/文本", extensions: ["*"] }],
       });
       if (typeof dest !== "string") return false;
@@ -4181,7 +4210,7 @@ function afterSave(
     if ((ds.syntax ?? "auto") === "auto") applyMode(docId, "auto");
     saveSession();
     void refreshRecent();
-    cancelRecovery(docId, prevPath);
+    cancelRecovery(docId);
   }
   tabs.refreshDirty(docId);
   clearExternalWarning(docId);
@@ -4189,7 +4218,7 @@ function afterSave(
     scheduleRecovery(docId);
     toastMsg("已保存提交时的版本，后续编辑仍待保存");
   } else {
-    cancelRecovery(docId, target);
+    cancelRecovery(docId);
     if (report.replaceCount > 0) toastMsg(`已保存，但 ${report.replaceCount} 个字符在当前编码中写为占位符 ?`);
     else if (report.conflict) toastMsg("检测到外部修改，已按你的选择强制覆盖");
     else if (prevPath !== target) toastMsg(`已另存为 ${basenameOf(target)}`);
@@ -4217,6 +4246,13 @@ async function changeEncoding(label: string): Promise<void> {
   if (busy || watchReloading.has(docId)) {
     status.setEncoding(ds.encoding);
     toastMsg("文件操作尚未结束，请稍后再切换编码");
+    return;
+  }
+  if (isDraft(ds.path)) {
+    ds.encoding = label;
+    if (editors.get(docId)?.isDirty()) scheduleRecovery(docId);
+    syncStatus(docId);
+    updateInspector(docId);
     return;
   }
   const handle = editors.get(docId); // undefined for a read-only doc
@@ -4275,7 +4311,7 @@ async function changeEncoding(label: string): Promise<void> {
       } });
       handle.view.scrollDOM.scrollTop = scroll;
       tabs.refreshDirty(docId);
-      cancelRecovery(docId, ds.path);
+      cancelRecovery(docId);
     } else if (list) {
       list.invalidate(false);
       list.setView(null, false, false);
@@ -4312,24 +4348,101 @@ function applyMode(docId: number, mode: string): void {
   handle.setMode(resolved === "plain" ? null : resolved); // reconfigure language only
 }
 
-async function handleClose(docId: number): Promise<boolean> {
-  const view = tabs.get(docId);
-  if (!view) return false;
-  if (writingDocs.has(docId)) {
-    toastMsg("正在保存，请稍后再关闭");
+async function saveAll(ids = tabs.list().map((t) => t.docId), announce = true): Promise<boolean> {
+  if (savingAll || busy) return false;
+  const dirty = ids.filter((id) => editors.get(id)?.isDirty());
+  if (!dirty.length) {
+    if (announce) toastMsg("没有待保存的改动");
+    return true;
+  }
+  const active = tabs.active()?.info.docId;
+  savingAll = true;
+  try {
+    for (const id of dirty) {
+      if (isDraft(docStates.get(id)?.path ?? "")) tabs.activate(id);
+      if (!await saveDocument(id)) return false;
+    }
+    if (active !== undefined) tabs.activate(active);
+    if (ids.some((id) => editors.get(id)?.isDirty())) {
+      toastMsg("保存期间还有新改动，请再次保存");
+      return false;
+    }
+    if (announce) toastMsg(`已保存 ${dirty.length} 个文档`);
+    return true;
+  } finally {
+    savingAll = false;
+  }
+}
+
+function handleClose(docId: number): Promise<boolean> {
+  return requestCloseDocuments([docId]);
+}
+
+/** One prompt for close, close others, close all or quit. Keep all tabs
+ * mounted through the last save prompt, including Save As cancellations. */
+async function requestCloseDocuments(ids: number[], exiting = false): Promise<boolean> {
+  if (closePending || document.querySelector(".modal-3way")) return false;
+  if (savingAll || busy || restoring.size || ids.some((id) => writingDocs.has(id))) {
+    toastMsg("文件操作正在进行，请稍后再关闭");
     return false;
   }
-  if (view.isDirty()) {
-    const go = await ask("文档有未保存改动，确定关闭？", {
-      title: "关闭文档",
-      kind: "warning",
-      okLabel: "丢弃并关闭",
-      cancelLabel: "取消",
-    });
-    if (!go) return false;
+  closePending = true;
+  try {
+    const pending = new Map<number, { h: EditorHandle; before: EditorSnapshot; path: string }>();
+    for (const id of ids) {
+      const h = editors.get(id);
+      const ds = docStates.get(id);
+      if (h?.isDirty() && ds) pending.set(id, { h, before: h.snapshot(), path: ds.path });
+    }
+    const choice = await confirmUnsaved([...pending.values()].map((d) => d.path));
+    if (choice === "cancel") return false;
+    if (choice === "save" && !await saveAll(ids, false)) return false;
+    const approved = () => {
+      if (busy || savingAll || restoring.size) return false;
+      if (exiting && tabs.list().some((tab) => !ids.includes(tab.docId))) return false;
+      return ids.every((id) => {
+        const h = editors.get(id);
+        if (!h?.isDirty()) return true;
+        const old = pending.get(id);
+        return choice === "discard" && old?.h === h && docStates.get(id)?.path === old.path &&
+          h.unchanged(old.before);
+      });
+    };
+    if (approved()) {
+      if (!exiting) {
+        for (const id of ids) removeDocument(id);
+        return true;
+      }
+      // Leave saved tabs in the session. Wait for older writes and discards
+      // before letting Tauri destroy the webview, then check for new edits.
+      for (const id of ids) cancelRecovery(id);
+      await recoveryWrites.drain();
+      if (approved()) {
+        saveSession();
+        return true;
+      }
+      for (const id of ids) scheduleRecovery(id);
+    }
+    toastMsg("关闭期间文档有新改动，已取消关闭");
+    return false;
+  } catch (err) {
+    reportError(err);
+    return false;
+  } finally {
+    closePending = false;
   }
-  const closing = docStates.get(docId);
-  if (closing) cancelRecovery(docId, closing.path);
+}
+
+function registerCloseGuard(): void {
+  if (!("__TAURI_INTERNALS__" in window)) return;
+  void getCurrentWindow().onCloseRequested(async (event) => {
+    const ids = tabs.list().map((t) => t.docId);
+    if (!await requestCloseDocuments(ids, true)) event.preventDefault();
+  }).catch(reportError);
+}
+
+function removeDocument(docId: number): void {
+  cancelRecovery(docId);
   if (parserReqId !== null) stopParserRun(); // results are per-run, not per-doc
   clearExternalWarning(docId);
   watchPending.delete(docId);
@@ -4352,7 +4465,6 @@ async function handleClose(docId: number): Promise<boolean> {
   refreshPanels(); // after the maps drop, so a closed doc leaves the sidebar
   void docClose(docId).catch(() => {}); // release the shell-side doc (I5)
   saveSession();
-  return true;
 }
 
 function syncStatus(docId: number): void {
@@ -5180,9 +5292,11 @@ function openJumpPrompt(): void {
 /** Single action source: palette rows, the keymap modal and dispatch all use it. */
 type ActionDef = { id: ActionId; title: string; run: () => void };
 const ACTION_DEFS: ActionDef[] = [
+  { id: "new", title: "新建文档", run: () => void newDraft() },
   { id: "open", title: "打开文件…", run: () => void openFile() },
   { id: "save", title: "保存", run: () => void saveActive(false) },
   { id: "save-as", title: "另存为…", run: () => void saveActive(true) },
+  { id: "save-all", title: "全部保存", run: () => void saveAll() },
   { id: "query", title: "行过滤 / 高亮命中…", run: () => openQueryPanel() },
   { id: "jump", title: "跳转到行…", run: () => openJumpPrompt() },
   { id: "palette", title: "命令面板", run: () => openPalette() },
@@ -5786,7 +5900,7 @@ function registerShortcuts(): void {
   // CodeMirror maps Mod-g to "next match". Handle the configured go-to
   // gesture first, otherwise it changes the selection before the dialog opens.
   window.addEventListener("keydown", (e) => {
-    if (keymapModalOpen || scriptModalOpen || aiModalOpen || isIMEEvent(e)) return;
+    if (keymapModalOpen || scriptModalOpen || aiModalOpen || document.querySelector(".modal-3way") || isIMEEvent(e)) return;
     const accel = eventToAccel(e);
     if (!accel || keymapState.accelToAction[accel] !== "jump") return;
     e.preventDefault();
@@ -5794,7 +5908,7 @@ function registerShortcuts(): void {
     openJumpPrompt();
   }, true);
   window.addEventListener("keydown", (e) => {
-    if (keymapModalOpen || scriptModalOpen || aiModalOpen) return; // a modal owns the keyboard
+    if (keymapModalOpen || scriptModalOpen || aiModalOpen || document.querySelector(".modal-3way") || isIMEEvent(e)) return;
     if (e.key === "F3") {
       // Only the read-only list view cycles query hits; in an editor let
       // CodeMirror's own searchKeymap handle F3 (avoids a double response).
@@ -5829,17 +5943,18 @@ layout();
 detectChrome();
 installContextMenus();
 registerShortcuts();
+registerCloseGuard();
 // First-interaction probe (spec P1/P2): the app_ping round-trip is the wired
 // timing endpoint for the manual GUI cold-start measurement. A headless CI
 // cannot observe real first-paint, so §2 records P1/P2 as human smoke items.
 void appPing().catch(() => {});
-void initRecovery();
+const recoveryReady = initRecovery();
 void initWatch();
 void initSyntaxPlugins();
 void initKeymap();
 void initAiConfig();
 void initRecent();
-void restoreSession().finally(openLaunchArgs);
+void recoveryReady.then(restoreSession).finally(openLaunchArgs);
 initDragDrop();
 
 // Plan 43: a second instance hands its file args to this one.
@@ -5852,6 +5967,7 @@ void listen<string[]>("second-instance-open", (e) => {
 void listen<string>("menu://action", (e) => runMenuAction(e.payload));
 
 function runMenuAction(raw: string): void {
+  if (document.querySelector(".modal-3way")) return;
   const id = raw.replace(/^menu:/, "");
   const def = ACTION_DEFS.find((d) => d.id === id);
   if (def) {
@@ -5859,6 +5975,9 @@ function runMenuAction(raw: string): void {
     return;
   }
   switch (id) {
+    case "quit":
+      winAction("close");
+      break;
     case "open-mf4":
       void openMf4File();
       break;

@@ -75,7 +75,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::app_ping,
             commands::ocr_image,
-            commands::write_temp_text,
+            commands::doc_new,
             commands::reveal_in_folder,
             commands::doc_open,
             commands::doc_chunk,

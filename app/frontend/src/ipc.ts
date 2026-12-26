@@ -388,6 +388,11 @@ export function ocrImage(
   return call<OcrOutcome>("ocr_image", { path, engine, language, onProgress: ch });
 }
 
+/** Create an anonymous document. The first save always supplies a path. */
+export function docNew(text = ""): Promise<DocInfo> {
+  return call<DocInfo>("doc_new", { text });
+}
+
 export function docOpen(
   path: string,
   onProgress: (p: IndexProgress) => void,

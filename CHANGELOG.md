@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-27 — 新建未命名文档、全部保存、退出确认与缺失文件恢复
+
+**Files:** `crates/lumelog-core/src/doc/file.rs`、`app/src-tauri/src/{commands,lib,menu,recovery}.rs`、`app/src-tauri/{capabilities/default,gen/schemas/capabilities}.json`、`app/frontend/index.html`、`app/frontend/src/{drafts,editor,ipc,keymap,main,recovery,session,tabs}.ts`、`app/frontend/src/{drafts,editor,recovery,session,tabs}.test.ts`、`app/frontend/src/styles.css`、`README.md`、`docs/features.md`、`CHANGELOG.md`。
+**Why:** 补齐新建、首次选路径、批量保存和窗口关闭保护。草稿使用匿名文件和独立恢复键，OCR 不再留下可见临时文本。关闭多个标签一次列出未保存项，中途取消保留标签，丢弃前再核对编辑快照。恢复写入与删除按键排队，退出等待队列。旧恢复项不会被干净标签误删，原文件缺失、只读或已有新编辑时恢复到另一份草稿。列表只读头部，写入使用独占暂存、同步和替换。
+**验证:** Windows 独立 WebView2 运行真实 IPC，文件选择框用测试路径。两份草稿在第二次选择路径时取消保留全部标签，Ctrl+Alt+S、Ctrl+W、窗口取消与丢弃、另存后再保存通过。核对中文、表情、UTF-16 LE BOM 和 CRLF 字节。强制结束测试进程再移走一个原文件，启动找回草稿、缺失文件和普通文件三项，关闭自动打开的干净标签未删副本，退出时全部保存，重启恢复会话且无多余副本。`draft_needs_a_name_and_becomes_a_regular_file_after_saving`、`different_drafts_with_the_same_name_have_independent_shadows`、`drafts.test.ts`、`recovery.test.ts` 等通过。`cargo test --locked --workspace` 491 通过、1 个手动基准忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings`、前端 `npm run build`、`npm test`（372 例）通过。未实测 macOS 菜单、Linux 桌面和系统级强制关机。
+
 ## 2026-12-27 — 保住读写期间的编辑，修复重新加载和另存为，批量打开文件
 
 **Files:** `crates/lumelog-core/src/doc/{file,save}.rs`、`app/src-tauri/src/{commands,dto,state}.rs`、`app/frontend/src/{editor,editor.test,ipc,ipc-doc.test,main,statusbar,tabs,tabs.test}.ts`、`README.md`、`docs/features.md`、`CHANGELOG.md`。

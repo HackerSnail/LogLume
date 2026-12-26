@@ -50,6 +50,20 @@ function flush(): Promise<void> {
 }
 
 describe("EditorHandle parity commands (Plan 27)", () => {
+  it("treats imported draft text as unsaved until the first successful save", async () => {
+    const parent = document.createElement("div");
+    document.body.append(parent);
+    const h = await openEditable({ parent, info: info(), ext: "txt", unsaved: true });
+    expect(h.isDirty()).toBe(true);
+    h.replaceText("");
+    expect(h.isDirty()).toBe(false);
+    h.replaceText("电流 12");
+    expect(h.isDirty()).toBe(true);
+    h.markSaved();
+    expect(h.isDirty()).toBe(false);
+    h.destroy();
+  });
+
   it("clears the dirty dot on undo to the saved text and restores it on redo", async () => {
     const handle = await mount("txt");
     handle.view.dispatch({ changes: { from: 0, insert: "x" } });

@@ -285,6 +285,8 @@ export interface OpenEditableOpts {
   ext: string;
   /** Full path, for whole-file modes like Dockerfile / CMakeLists.txt. */
   path?: string;
+  /** Generated or recovered text has no saved disk version yet. */
+  unsaved?: boolean;
   /** Initial word-wrap state (persisted UI flag; default off = CodeMirror default). */
   wrap?: boolean;
   /** Fires on transitions into and out of the dirty state. */
@@ -471,6 +473,10 @@ export async function openEditable(opts: OpenEditableOpts): Promise<EditorHandle
     parent: opts.parent,
   });
   saved = snapshot();
+  if (opts.unsaved && view.state.doc.length) {
+    saved = { doc: EditorState.create().doc, eol };
+    dirty = true;
+  }
 
   // ---- overview strip (Plan 29) ----------------------------------------------
 

@@ -1,6 +1,8 @@
 //! Workspace session persistence (Plan 40): the list of open file paths plus
 //! the active one, restored on startup. Pure rules; storage I/O in `main.ts`.
 
+import { isDraft } from "./drafts";
+
 export const SESSION_DOCS_MAX = 50;
 
 export interface SavedSession {
@@ -18,7 +20,7 @@ export function serializeSession(s: SavedSession): string {
 export function normalizeSession(raw: SavedSession): SavedSession {
   const paths: string[] = [];
   for (const p of raw.paths ?? []) {
-    if (typeof p !== "string" || p === "" || paths.includes(p)) continue;
+    if (typeof p !== "string" || p === "" || isDraft(p) || paths.includes(p)) continue;
     if (paths.length >= SESSION_DOCS_MAX) break;
     paths.push(p);
   }

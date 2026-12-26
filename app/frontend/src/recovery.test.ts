@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Debouncer, formatSavedAt, humanSize } from "./recovery";
+import { Debouncer, formatSavedAt, humanSize, RecoveryQueue } from "./recovery";
 
 describe("Debouncer", () => {
   beforeEach(() => vi.useFakeTimers());
@@ -38,6 +38,33 @@ describe("Debouncer", () => {
     d.cancelAll();
     vi.advanceTimersByTime(1000);
     expect(seen.sort()).toEqual([1, 2]);
+  });
+});
+
+describe("RecoveryQueue", () => {
+  it("serializes same-path writes and removals while other paths stay responsive", async () => {
+    const queue = new RecoveryQueue();
+    const log: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    void queue.run("a", async () => { await gate; log.push("a:write"); });
+    void queue.run("a", async () => { log.push("a:discard"); });
+    void queue.run("a", async () => { log.push("a:next"); });
+    await queue.run("b", async () => { log.push("b:write"); });
+    expect(log).toEqual(["b:write"]);
+    release();
+    await queue.drain();
+    expect(log).toEqual(["b:write", "a:write", "a:discard", "a:next"]);
+  });
+
+  it("allows a later cleanup even if a write failed", async () => {
+    const queue = new RecoveryQueue();
+    const fail = queue.run("a", async () => { throw Error("disk"); });
+    const cleanup = vi.fn(async () => {});
+    void queue.run("a", cleanup);
+    await expect(fail).rejects.toThrow("disk");
+    await queue.drain();
+    expect(cleanup).toHaveBeenCalledOnce();
   });
 });
 

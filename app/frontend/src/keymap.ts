@@ -3,9 +3,11 @@
 // the built-in defaults. Pure/DOM-free so every rule is unit-testable.
 
 export type ActionId =
+  | "new"
   | "open"
   | "save"
   | "save-as"
+  | "save-all"
   | "query"
   | "jump"
   | "palette"
@@ -20,9 +22,11 @@ export type ActionId =
 
 /** Stable action order (also the modal's row order). */
 export const ACTION_IDS: ActionId[] = [
+  "new",
   "open",
   "save",
   "save-as",
+  "save-all",
   "query",
   "jump",
   "palette",
@@ -38,9 +42,12 @@ export const ACTION_IDS: ActionId[] = [
 
 /** Built-in bindings; actions absent here start unbound. */
 export const DEFAULT_BINDINGS: Partial<Record<ActionId, string>> = {
+  new: "Ctrl+N",
   open: "Ctrl+O",
   save: "Ctrl+S",
   "save-as": "Ctrl+Shift+S",
+  "save-all": "Ctrl+Alt+S",
+  close: "Ctrl+W",
   query: "Ctrl+Shift+F",
   jump: "Ctrl+G",
   palette: "Ctrl+Shift+P",

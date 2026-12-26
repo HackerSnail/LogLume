@@ -17,6 +17,12 @@ describe("normalizeSession", () => {
     expect(normalizeSession({ paths: many, active: null }).paths).toHaveLength(SESSION_DOCS_MAX);
   });
 
+  it("keeps unsaved buffers out of disk sessions even in older storage", () => {
+    const draft = "untitled://id/a.txt";
+    const raw = { paths: [draft, "/logs/file.log"], active: draft };
+    expect(parseSession(serializeSession(raw))).toEqual({ paths: ["/logs/file.log"], active: null });
+  });
+
   it("nulls an active path that is not open", () => {
     const s = normalizeSession({ paths: ["a.log"], active: "ghost.log" });
     expect(s.active).toBeNull();

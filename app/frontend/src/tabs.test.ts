@@ -27,6 +27,20 @@ function stubView(docId: number, dirty = false): TabView {
 }
 
 describe("TabStrip external flag (real DOM)", () => {
+  it("offers new document by plus and by double-clicking empty tab space", () => {
+    let created = 0;
+    const host = document.createElement("div");
+    const strip = new TabStrip(host, { onNew: () => { created++; } });
+    strip.add({ docId: 1, path: "untitled://id/测试.txt" }, stubView(1));
+    const bar = host.querySelector(".tabbar")!;
+    expect(bar.lastElementChild?.className).toBe("tab-new");
+    expect(bar.querySelector<HTMLElement>(".tab")?.title).toBe("测试.txt（尚未保存）");
+    bar.querySelector<HTMLButtonElement>(".tab-new")!.click();
+    bar.dispatchEvent(new MouseEvent("dblclick"));
+    bar.querySelector(".tab")!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    expect(created).toBe(2);
+  });
+
   it("swaps document mode in place without stealing focus from another tab", () => {
     const host = document.createElement("div");
     const strip = new TabStrip(host);

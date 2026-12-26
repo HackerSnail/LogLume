@@ -71,29 +71,16 @@ pub struct OcrProgressJson {
     pub pct: u8,
 }
 
-/// Write generated text to a temporary file and return its path.
-///
-/// The OCR result is handed to the front end as a normal document (spec §2:
-/// the table lands in a new tab), so it needs a file on disk.
+/// Create an unnamed document for new buffers, recovered drafts and OCR.
+/// No public temp path, recent entry or directory watch until its first save.
 #[tauri::command]
-pub fn write_temp_text(name: &str, content: &str) -> Result<String, IpcError> {
-    let safe: String = name
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-        .collect();
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis();
-    let dir = std::env::temp_dir();
-    let path = dir.join(format!("lumelog-{}-{}.txt", if safe.is_empty() { "out" } else { &safe }, stamp));
-    std::fs::write(&path, content).map_err(|e| {
-        IpcError::new(
-            "write_failed",
-            format!("写入临时文件失败：{}", e),
-        )
-    })?;
-    Ok(path.to_string_lossy().to_string())
+pub async fn doc_new(app: AppHandle, text: String) -> Result<DocInfo, IpcError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let doc = DocFile::draft(&text, EDIT_THRESHOLD).map_err(IpcError::from_core)?;
+        let mut info = document_info(0, &doc);
+        info.doc_id = app.state::<AppDocs>().insert(doc);
+        Ok(info)
+    }).await.map_err(|e| IpcError::new("io", format!("新建文档失败：{e}")))?
 }
 
 /// Recognize an image and rebuild its table (spec §2, §8).
@@ -172,7 +159,7 @@ fn mounted_document(state: &AppDocs, path: &Path, ids: &[u64]) -> Option<DocInfo
     for &id in ids {
         let Some(arc) = state.get(id) else { continue };
         let doc = arc.lock().unwrap_or_else(|p| p.into_inner());
-        if same_path(doc.path(), path) {
+        if !doc.is_draft() && same_path(doc.path(), path) {
             return Some(document_info(id, &doc));
         }
     }
@@ -297,6 +284,9 @@ fn reload_doc(state: &AppDocs, doc_id: u64, encoding: Option<EncodingLabel>) -> 
         .ok_or_else(|| IpcError::new("unknown_doc", format!("no document {doc_id}")))?;
     let (path, revision) = {
         let d = arc.lock().unwrap_or_else(|p| p.into_inner());
+        if d.is_draft() {
+            return Err(IpcError::new("invalid_argument", "未命名文档还没有磁盘文件"));
+        }
         (d.path().to_path_buf(), d.revision())
     };
     lumelog_core::doc::validate_open_path(&path, SIZE_LIMIT)
@@ -443,7 +433,11 @@ pub async fn doc_save(
             (report, old)
         };
         if let Some(new) = opts.path.filter(|p| p != &old_path) {
-            app.state::<AppWatch>().retarget(&old_path, &new);
+            if old_path.as_os_str().is_empty() {
+                app.state::<AppWatch>().watch_path(&new);
+            } else {
+                app.state::<AppWatch>().retarget(&old_path, &new);
+            }
             if let Ok(store) = crate::recent::recent_path(&app) {
                 let _ = crate::recent::record_recent(&store, &new.to_string_lossy());
             }
@@ -459,6 +453,9 @@ fn save_document(
     opts: &SaveOptions,
     expected_revision: Option<u64>,
 ) -> Result<SaveReportJson, IpcError> {
+    if doc.is_draft() && opts.path.as_deref().is_none_or(|p| p.as_os_str().is_empty()) {
+        return Err(IpcError::new("invalid_argument", "首次保存请选择文件名"));
+    }
     let meta = doc.disk_meta();
     let report = save_text_at_revision(doc, text, opts, meta, expected_revision)
         .map_err(IpcError::from_core)?;
@@ -661,7 +658,9 @@ pub fn doc_close(
             let d = arc.lock().unwrap_or_else(|p| p.into_inner());
             d.path().to_path_buf()
         };
-        app.state::<AppWatch>().unwatch_path(&path);
+        if !path.as_os_str().is_empty() {
+            app.state::<AppWatch>().unwatch_path(&path);
+        }
     }
     if state.remove(doc_id) {
         Ok(())
@@ -1614,7 +1613,7 @@ fn recovery_enabled_now(app: &AppHandle) -> bool {
 
 /// Persist a dirty doc's shadow (no-op when recovery is disabled).
 #[tauri::command]
-pub fn recovery_save(
+pub async fn recovery_save(
     app: AppHandle,
     path: String,
     encoding: String,
@@ -1635,7 +1634,8 @@ pub fn recovery_save(
         eol,
         saved_at_ms,
     };
-    crate::recovery::write_shadow(&dir, &meta, &text)
+    tauri::async_runtime::spawn_blocking(move || crate::recovery::write_shadow(&dir, &meta, &text))
+        .await.map_err(|e| IpcError::new("io", format!("恢复写入任务异常：{e}")))?
         .map_err(|e| IpcError::new("io", format!("write shadow: {e}")))
 }
 
@@ -1650,12 +1650,13 @@ pub fn recovery_list(app: AppHandle) -> Result<Vec<crate::recovery::RecoveryEntr
 
 /// Load one shadow's text + metadata.
 #[tauri::command]
-pub fn recovery_load(
+pub async fn recovery_load(
     app: AppHandle,
     path: String,
 ) -> Result<crate::recovery::RecoveryContent, IpcError> {
     let dir = recovery_dir(&app)?;
-    let (meta, text) = crate::recovery::read_shadow(&dir, &path)
+    let (meta, text) = tauri::async_runtime::spawn_blocking(move || crate::recovery::read_shadow(&dir, &path))
+        .await.map_err(|e| IpcError::new("io", format!("恢复读取任务异常：{e}")))?
         .map_err(|e| IpcError::new("io", format!("read shadow: {e}")))?;
     Ok(crate::recovery::RecoveryContent {
         path: meta.path,
@@ -1721,6 +1722,33 @@ mod reload_tests {
         let disk_len = std::fs::metadata(&path).unwrap().len();
         let snap_len = state.get(id).unwrap().lock().unwrap().disk_meta().0;
         assert_eq!(snap_len, disk_len, "snapshot refreshed after reload");
+    }
+
+    #[test]
+    fn draft_needs_a_name_and_becomes_a_regular_file_after_saving() {
+        let mut doc = DocFile::draft("电流\t2\n电压\t12", 1024).unwrap();
+        assert!(doc.is_draft());
+        assert_eq!(doc.line_count(), 2);
+        assert_eq!(doc.chunk_at(1, 1).unwrap().text, "电压\t12");
+        let original = doc.revision();
+        let mut opts = SaveOptions {
+            path: None, encoding: EncodingLabel::Utf8Bom, eol: EolStyle::Crlf,
+            overwrite_policy: OverwritePolicy::SafetyConfirm,
+        };
+        let err = save_document(5, &mut doc, "", &opts, None).unwrap_err();
+        assert_eq!(err.code, "invalid_argument");
+        let dir = tempfile::tempdir().unwrap();
+        let saved = dir.path().join("测量.tsv");
+        opts.path = Some(saved.clone());
+        let report = save_document(5, &mut doc, "A\tB\n", &opts, Some(original)).unwrap();
+        assert_ne!(original, report.info.revision);
+        assert!(!doc.is_draft());
+        assert_eq!(doc.path(), saved);
+        assert_eq!(std::fs::read(&saved).unwrap(), b"\xef\xbb\xbfA\tB\r\n");
+        opts.path = None;
+        save_document(5, &mut doc, "C", &opts, Some(report.info.revision)).unwrap();
+        assert_eq!(std::fs::read(&saved).unwrap(), b"\xef\xbb\xbfC");
+        assert!(DocFile::draft("too long", 4).is_err());
     }
 
     #[test]

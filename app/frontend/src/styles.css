@@ -888,7 +888,41 @@ html[data-tauri-platform="mac"] .win-btns {
   font-size: 13px;
   line-height: 1.5;
 }
+.unsaved-prompt {
+  z-index: calc(var(--z-modal) + 8);
+}
+.unsaved-prompt .modal-3way-box {
+  max-height: 92vh;
+  overflow: auto;
+}
+#unsaved-files {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  min-height: 46px;
+  max-height: 38vh;
+  overflow-y: auto;
+}
+#unsaved-files li {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  padding: 6px 0;
+}
+#unsaved-files li + li {
+  border-top: 1px solid var(--border);
+}
+#unsaved-files strong, #unsaved-files span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+#unsaved-files span {
+  color: var(--muted);
+}
 .modal-3way-actions {
+  flex-wrap: wrap;
   display: flex;
   gap: 8px;
   justify-content: flex-end;
@@ -2419,6 +2453,23 @@ html[data-tauri-platform="mac"] .win-btns {
   display: flex;
   flex-direction: column;
   background: var(--bg);
+}
+#tabs .tab-new {
+  flex: 0 0 24px;
+  align-self: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  margin-inline: 2px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  color: var(--muted);
+  font: 18px/1 system-ui, sans-serif;
+}
+#tabs .tab-new:hover {
+  color: var(--fg);
+  background: var(--hover);
 }
 #tabs .tabbar {
   flex: 0 0 auto;

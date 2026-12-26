@@ -3,6 +3,8 @@
 //! (either the CodeMirror `EditorHandle` or the read-only `ListView`). The app
 //! layer drives open/close/switch and holds the rich, kind-specific handles.
 
+import { documentTitle } from "./drafts";
+
 /** The minimal surface the tab strip needs from any document view. */
 export interface TabView {
   readonly docId: number;
@@ -21,6 +23,7 @@ export interface TabInfo {
 export interface TabsCallbacks {
   onActivate?: (docId: number) => void;
   onClose?: (docId: number) => void;
+  onNew?: () => void;
   onDirtyChanged?: (docId: number, dirty: boolean) => void;
 }
 
@@ -55,6 +58,18 @@ export class TabStrip {
     this.cb = cb;
     this.strip = document.createElement("div");
     this.strip.className = "tabbar";
+    if (cb.onNew) {
+      const add = document.createElement("button");
+      add.className = "tab-new";
+      add.title = "新建文档";
+      add.setAttribute("aria-label", "新建文档");
+      add.textContent = "+";
+      add.addEventListener("click", cb.onNew);
+      this.strip.append(add);
+      this.strip.addEventListener("dblclick", (e) => {
+        if (e.target === this.strip) cb.onNew?.();
+      });
+    }
     host.prepend(this.strip);
   }
 
@@ -77,7 +92,7 @@ export class TabStrip {
     const el = document.createElement("div");
     el.className = "tab";
     el.dataset.docId = String(info.docId);
-    el.title = info.path;
+    el.title = documentTitle(info.path);
     const dot = document.createElement("span");
     dot.className = "dirty-dot";
     // Yellow marker for "changed on disk" (spec §4.4), independent of dirty.
@@ -107,7 +122,7 @@ export class TabStrip {
     const entry: TabEntry = { info, view, el, dot, ext };
     this.entries.set(info.docId, entry);
     this.order.push(info.docId);
-    this.strip.append(el);
+    this.strip.insertBefore(el, this.strip.querySelector(".tab-new"));
     // The view lives in the host, hidden until activated.
     view.root.hidden = true;
     this.host.append(view.root);
@@ -147,7 +162,7 @@ export class TabStrip {
     const entry = this.entries.get(docId);
     if (!entry) return;
     entry.info.path = path;
-    entry.el.title = path;
+    entry.el.title = documentTitle(path);
     const label = entry.el.querySelector(".tab-label");
     if (label) label.textContent = basename(path);
     if (this.activeId === docId) entry.el.scrollIntoView?.({ block: "nearest", inline: "nearest" });

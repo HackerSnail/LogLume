@@ -38,6 +38,25 @@ export class Debouncer {
   }
 }
 
+/** Serialize writes and discards for the same recovery key. A late write
+ * must not bring a discarded shadow back, or delete a newer recovery copy. */
+export class RecoveryQueue {
+  private readonly tasks = new Map<string, Promise<void>>();
+
+  run(key: string, task: () => Promise<void>): Promise<void> {
+    const prev = this.tasks.get(key) ?? Promise.resolve();
+    const current = prev.catch(() => {}).then(task).finally(() => {
+      if (this.tasks.get(key) === current) this.tasks.delete(key);
+    });
+    this.tasks.set(key, current);
+    return current;
+  }
+
+  async drain(): Promise<void> {
+    while (this.tasks.size) await Promise.allSettled([...this.tasks.values()]);
+  }
+}
+
 /** Human-readable byte size for the recovery banner (B/KB/MB/GB, ≤1 decimal). */
 export function humanSize(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return "0 B";
