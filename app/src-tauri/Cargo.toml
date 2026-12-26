@@ -52,6 +52,9 @@ ort = { version = "2.0.0-rc.15", default-features = false, features = ["load-dyn
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSMenu", "NSMenuItem"] }
+# Local Vision OCR, with no native library bundled into the installer.
+objc2-vision = { version = "0.3", default-features = false, features = ["std", "VNRecognizeTextRequest", "VNObservation", "VNRequest", "VNRequestHandler", "VNTypes", "objc2-core-foundation"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSDictionary", "NSEnumerator", "NSError", "NSString", "NSRange"] }
 
 # Windows-only: built-in OCR engine (Windows.Media.Ocr).
 [target.'cfg(target_os = "windows")'.dependencies]

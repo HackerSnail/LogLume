@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-27 — 补上 macOS Vision 识别模块，按词定位并保留置信度
+
+**Files:** `Cargo.lock`、`app/src-tauri/Cargo.toml`、`app/src-tauri/src/ocr/{mod,vision}.rs`、`README.md`、`docs/features.md`、`CHANGELOG.md`。
+**Why:** macOS 分支原先引用了不存在的 vision.rs。接入系统 Vision，读取当前请求支持的语言，自动模式优先简体中文和英语，关闭纠词以保护编号。与预览复用方向和颜色校正后的像素，按原文 UTF-16 范围取框并还原至原图。部分定位失败时保留整段文字。系统 OCR 报取消时立即结束，不再触发下一引擎。
+**验证:** `choose_only_supported_languages_chinese_first`、`ranges_count_utf16_units_and_all_whitespace`、`normalized_boxes_flip_y_and_clip_to_the_source`、`missing_word_location_retains_one_complete_line_without_duplicates`、`full_size_png_reuses_normalized_pixels_and_rejects_partial_input` 等通过。Windows `cargo test --locked --workspace` 506 通过、1 个手动基准忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings` 通过。独立临时 crate 直接引用实际 OCR 模块、lumelog-core 和 objc2 绑定，分别以 `aarch64-apple-darwin`、`x86_64-apple-darwin` 执行 `cargo clippy -Z build-std=std,panic_abort --offline --target <目标> --all-targets -- -D warnings` 通过。仅交叉类型检查，未在 Mac 链接完整应用或运行 Vision。
+
 ## 2026-12-27 — 图片转文字支持原图校对、选列取行、引擎切换和多格式提取
 
 **Files:** `Cargo.lock`、`app/src-tauri/Cargo.toml`、`app/src-tauri/examples/ocr_samples.rs`、`app/src-tauri/src/commands.rs`、`app/src-tauri/src/ocr/{mod,onnx,windows}.rs`、`app/frontend/src/{ipc,ipc-doc.test,main,ocrgrid,ocrgrid.test,ocrreview,ocrreview.test}.ts`、`app/frontend/src/ocrreview.css`、`README.md`、`docs/features.md`、`CHANGELOG.md`。

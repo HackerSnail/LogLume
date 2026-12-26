@@ -21,7 +21,7 @@ pub mod onnx;
 #[cfg(target_os = "windows")]
 pub mod windows;
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
 pub mod vision;
 
 /// Which engine to use.
@@ -240,6 +240,22 @@ fn preview_data(image: &DecodedImage) -> Result<String, OcrError> {
     } else {
         (image.bgra.as_slice(), w, h)
     };
+    let bytes = encode_png(pixels, width, height)?;
+    Ok(format!(
+        "data:image/png;base64,{}",
+        BASE64_STANDARD.encode(bytes)
+    ))
+}
+
+// Reuse the orientation-corrected, opaque pixels for the preview and Vision.
+fn encode_png(pixels: &[u8], width: u32, height: u32) -> Result<Vec<u8>, OcrError> {
+    if width == 0
+        || height == 0
+        || !pixels.len().is_multiple_of(4)
+        || (pixels.len() / 4) as u64 != u64::from(width) * u64::from(height)
+    {
+        return Err(OcrError::decode("图片像素不完整"));
+    }
     let mut rgb = Vec::with_capacity(width as usize * height as usize * 3);
     for &[b, g, r, _] in pixels.as_chunks::<4>().0 {
         rgb.extend_from_slice(&[r, g, b]);
@@ -247,11 +263,8 @@ fn preview_data(image: &DecodedImage) -> Result<String, OcrError> {
     let mut bytes = Vec::new();
     image::codecs::png::PngEncoder::new(&mut bytes)
         .write_image(&rgb, width, height, image::ExtendedColorType::Rgb8)
-        .map_err(|e| OcrError::decode(format!("无法生成预览图：{e}")))?;
-    Ok(format!(
-        "data:image/png;base64,{}",
-        BASE64_STANDARD.encode(bytes)
-    ))
+        .map_err(|e| OcrError::decode(format!("无法生成 PNG 图片：{e}")))?;
+    Ok(bytes)
 }
 
 /// Progress callback: stage name and a 0..100 percentage.
@@ -330,7 +343,10 @@ fn run_engine(
             Ok((w, bounds, "onnx".to_string(), lang))
         }
         EngineChoice::Auto => {
-            let system = system_engine(image, opts.language, progress);
+            let system = match system_engine(image, opts.language, progress) {
+                Err(e) if e.kind == "cancelled" => return Err(e),
+                other => other,
+            };
             if system.as_ref().is_ok_and(|(words, _)| !words.is_empty()) {
                 let (words, lang) = system?;
                 return Ok((words, None, system_engine_name(), lang));
@@ -346,8 +362,10 @@ fn run_engine(
                 Err(e) => e,
             };
             if opts.language != LanguageChoice::Auto {
-                if let Ok((w, lang)) = system_engine(image, LanguageChoice::Auto, progress) {
-                    return Ok((w, None, system_engine_name(), lang));
+                match system_engine(image, LanguageChoice::Auto, progress) {
+                    Ok((w, lang)) => return Ok((w, None, system_engine_name(), lang)),
+                    Err(e) if e.kind == "cancelled" => return Err(e),
+                    Err(_) => {}
                 }
             }
             Err(OcrError::new(
@@ -492,6 +510,17 @@ mod tests {
             decode_image(&path).unwrap().bgra,
             [255, 255, 255, 255, 3, 2, 1, 255]
         );
+    }
+
+    #[test]
+    fn full_size_png_reuses_normalized_pixels_and_rejects_partial_input() {
+        let pixels = [1, 2, 3, 255, 4, 5, 6, 255];
+        let png = encode_png(&pixels, 1, 2).unwrap();
+        let decoded = image::load_from_memory(&png).unwrap().to_rgb8();
+        assert_eq!(decoded.dimensions(), (1, 2));
+        assert_eq!(decoded.into_raw(), [3, 2, 1, 6, 5, 4]);
+        assert!(encode_png(&pixels[..7], 1, 2).is_err());
+        assert!(encode_png(&pixels, u32::MAX, u32::MAX).is_err());
     }
 
     #[test]
