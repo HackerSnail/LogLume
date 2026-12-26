@@ -2657,8 +2657,9 @@ html[data-tauri-platform="mac"] .win-btns {
 .list-row:hover {
   background: var(--hover);
 }
+.list-row.list-sel .list-gutter { color: var(--accent); }
 .list-row.list-sel {
-  background: var(--sel, var(--hover));
+  background: var(--accent-soft);
   box-shadow: inset 2px 0 0 var(--accent);
 }
 .list-gutter {
@@ -2680,6 +2681,8 @@ html[data-tauri-platform="mac"] .win-btns {
   color: var(--text-editor);
 }
 .list-clipped {
+  border: 0;
+  cursor: pointer;
   align-self: center;
   margin-right: 8px;
   padding: 0 5px;
@@ -2688,6 +2691,10 @@ html[data-tauri-platform="mac"] .win-btns {
   border-radius: 3px;
   font: 11px/16px var(--font-ui);
   user-select: none;
+}
+.list-clipped:hover, .list-clipped:focus-visible {
+  text-decoration: underline;
+  outline: 1px solid var(--accent);
 }
 .list-pending {
   color: var(--muted);

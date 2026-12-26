@@ -11,9 +11,8 @@
 //!     fetched per visible window via `loadLines` (never the whole match set).
 //!
 //! This is a *view*, not an editor: `isDirty()` is always false and there is no
-//! caret. Interaction is scroll + `scrollToLine`/`scrollToHit`, plus a minimal
-//! click / Shift+click row selection used by the AI "explain selected lines"
-//! scenario (`selectedLines()` returns original 0-based indices).
+//! caret. Selection and navigation use original 0-based indices, even
+//! when the list shows a subset of the file.
 
 import type { TabView } from "./tabs";
 import { VirtualScroll } from "./virtualscroll";
@@ -48,6 +47,8 @@ export interface ListViewOpts {
   onScrollTop?: (top: number, maxScroll: number) => void;
   /** Pin the live tail while layout changes, unless the user has paused. */
   followEnd?: () => boolean;
+  onInspectLine?: (line: number) => void;
+  onCopySelection?: (numbered: boolean) => void;
 }
 
 /** True when the viewport is within `threshold` px of the bottom (0 max => true). */
@@ -151,7 +152,7 @@ export class ListView implements TabView {
   private hideNon = false;
   private hitMap: Map<number, Cu16Range[]> | null = null;
 
-  // ---- minimal row selection (AI explain scenario) ----
+  // ---- whole-row selection ----
   private selAnchor: number | null = null;
   private selHead: number | null = null;
 
@@ -182,6 +183,12 @@ export class ListView implements TabView {
 
     this.scroll = new VirtualScroll(this.root, this.spacer, ROW_HEIGHT, (moved) => this.onScroll(moved), undefined, opts.followEnd);
     this.rows.addEventListener("mousedown", (e) => this.onRowMouseDown(e));
+    this.rows.addEventListener("dblclick", (e) => {
+      const gutter = (e.target as Element).closest(".list-gutter");
+      const row = gutter?.closest<HTMLElement>(".list-row");
+      if (row?.dataset.line !== undefined) this.opts.onInspectLine?.(Number(row.dataset.line));
+    });
+    this.root.addEventListener("keydown", (e) => this.onKeyDown(e));
     this.refresh();
   }
 
@@ -192,21 +199,102 @@ export class ListView implements TabView {
     return normalizeSelection(this.selAnchor, head);
   }
 
+  /** No array of every row for Ctrl+A or a multi-million-line Shift+click.
+   * A null ranges field means too many separate intervals for one request. */
+  selectionRanges(maxIntervals = 100_000): { count: number; ranges: [number, number][] | null } | null {
+    const sel = this.selectedLines();
+    if (!sel) return null;
+    if (!this.hits || !this.hideNon) return { count: sel.to - sel.from + 1, ranges: [[sel.from, sel.to]] };
+    const first = this.lowerBound(sel.from);
+    const end = this.lowerBound(sel.to + 1);
+    const count = end - first;
+    if (count === 0) return null;
+    const ranges: [number, number][] = [];
+    for (let i = first; i < end; i++) {
+      const line = this.hits[i].line;
+      const prev = ranges[ranges.length - 1];
+      if (prev && prev[1] + 1 === line) prev[1] = line;
+      else if (ranges.length >= maxIntervals) return { count, ranges: null };
+      else ranges.push([line, line]);
+    }
+    return { count, ranges };
+  }
+
+  /** Bounded selection plus context in *visible* rows only. */
+  sampleSelection(pad: number, limit: number): number[] {
+    const sel = this.selectedLines();
+    if (!sel) return [];
+    const subset = this.hits && this.hideNon;
+    const first = Math.max(0, (subset ? this.lowerBound(sel.from) : sel.from) - pad);
+    const end = Math.min(first + limit, this.viewTotal(),
+      (subset ? this.lowerBound(sel.to + 1) : sel.to + 1) + pad);
+    return Array.from({ length: end - first }, (_, i) => this.lineAtSlot(first + i));
+  }
+
+  private lineAtSlot(slot: number): number {
+    return this.hits && this.hideNon ? this.hits[slot].line : slot;
+  }
+
+  private updateSelection(): void {
+    for (const row of this.rows.querySelectorAll<HTMLElement>(".list-row")) {
+      row.classList.toggle("list-sel", this.inSelection(Number(row.dataset.line)));
+    }
+  }
+
+  private onKeyDown(e: KeyboardEvent): void {
+    if (e.defaultPrevented || e.target !== this.root || e.altKey || e.isComposing) return;
+    const total = this.viewTotal();
+    if (!total) return;
+    const accel = e.ctrlKey || e.metaKey;
+    const key = e.key.toLowerCase();
+    if (accel && !e.shiftKey && key === "a") {
+      e.preventDefault();
+      window.getSelection()?.removeAllRanges();
+      this.selAnchor = this.lineAtSlot(0);
+      this.selHead = this.lineAtSlot(total - 1);
+      this.updateSelection();
+    } else if (accel && key === "c" && this.opts.onCopySelection && this.selAnchor !== null) {
+      const text = window.getSelection();
+      if (!e.shiftKey && text && !text.isCollapsed && this.root.contains(text.anchorNode)) return;
+      e.preventDefault();
+      this.opts.onCopySelection(e.shiftKey);
+    } else if (!accel && key === "enter" && this.selHead !== null && this.opts.onInspectLine) {
+      e.preventDefault();
+      this.opts.onInspectLine(this.selHead);
+    } else if (!accel && e.shiftKey && (key === "arrowdown" || key === "arrowup")) {
+      e.preventDefault();
+      window.getSelection()?.removeAllRanges();
+      this.selAnchor ??= this.topLine();
+      const line = this.selHead ?? this.selAnchor;
+      const slot = this.hideNon ? this.slotForLine(line) : line;
+      const next = Math.max(0, Math.min(total - 1, slot + (key === "arrowdown" ? 1 : -1)));
+      this.selHead = this.lineAtSlot(next);
+      const y = next * ROW_HEIGHT;
+      if (y < this.scroll.top) this.setScrollTop(y);
+      else if (y + ROW_HEIGHT > this.scroll.top + this.scroll.height) {
+        this.setScrollTop(y + ROW_HEIGHT - this.scroll.height);
+      }
+      this.updateSelection();
+    } else if (!accel && key === "escape") {
+      this.clearSelection();
+    }
+  }
+
   clearSelection(): void {
     this.selAnchor = null;
     this.selHead = null;
-    this.render(true);
+    this.updateSelection();
   }
 
   /** Select exactly one original 0-based line (right-click targets it). */
   selectLine(line0: number): void {
     this.selAnchor = line0;
     this.selHead = line0;
-    this.render(true);
+    this.updateSelection();
   }
 
   private onRowMouseDown(e: MouseEvent): void {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || (e.target as Element).closest("button")) return;
     const target = e.target as HTMLElement | null;
     const row = target?.closest(".list-row") as HTMLElement | null;
     const raw = row?.dataset.line;
@@ -215,12 +303,14 @@ export class ListView implements TabView {
     if (!Number.isFinite(line)) return;
     if (e.shiftKey && this.selAnchor !== null) {
       e.preventDefault(); // keep the browser from painting a text selection
+      window.getSelection()?.removeAllRanges();
+      this.root.focus({ preventScroll: true });
       this.selHead = line;
     } else {
       this.selAnchor = line;
       this.selHead = line;
     }
-    this.render(true);
+    this.updateSelection();
   }
 
   private inSelection(line: number): boolean {
@@ -273,6 +363,9 @@ export class ListView implements TabView {
    */
   setView(hits: LineHit[] | null, hideNon: boolean, highlight: boolean): void {
     this.seq++;
+    if (hideNon !== this.hideNon || (hideNon && hits !== this.hits)) {
+      this.selAnchor = this.selHead = null;
+    }
     this.hits = hits;
     this.hideNon = hits !== null && hideNon;
     this.hitMap = hits && highlight ? new Map(hits.map((h) => [h.line, h.ranges])) : null;
@@ -339,6 +432,10 @@ export class ListView implements TabView {
   /** Subset mode: first slot whose original line is >= `line` (clamped); hits
    *  are ascending by original line, so a binary search is exact. */
   private slotForLine(line: number): number {
+    return Math.min(this.lowerBound(line), (this.hits as LineHit[]).length - 1);
+  }
+
+  private lowerBound(line: number): number {
     const hits = this.hits as LineHit[];
     let lo = 0;
     let hi = hits.length;
@@ -347,7 +444,7 @@ export class ListView implements TabView {
       if (hits[mid].line < line) lo = mid + 1;
       else hi = mid;
     }
-    return Math.min(lo, hits.length - 1);
+    return lo;
   }
 
   /**
@@ -537,13 +634,16 @@ export class ListView implements TabView {
   }
 
   private appendLine(row: HTMLElement, gutter: HTMLElement, text: HTMLElement, line: number): void {
+    gutter.title = "单击选中行，Shift+单击扩选，双击查看全文";
     row.append(gutter);
     const size = this.cache.get(line)?.sourceBytes;
     if (size != null) {
-      const badge = document.createElement("span");
+      const badge = document.createElement("button");
+      badge.type = "button";
+      badge.addEventListener("click", () => this.opts.onInspectLine?.(line));
       badge.className = "list-clipped";
-      badge.textContent = "仅预览行首";
-      badge.title = "本行共 " + size.toLocaleString() + " 字节，列表仅显示开头部分";
+      badge.textContent = "仅预览行首 · 查看全文";
+      badge.title = "本行共 " + size.toLocaleString() + " 字节，点击分页查看或导出完整行";
       row.append(badge);
     }
     row.append(text);

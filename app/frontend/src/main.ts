@@ -25,6 +25,8 @@ import {
   filterRun,
   filterCancel,
   docLinesAt,
+  docSelectionText,
+  type RecordSelection,
   searchRun,
   searchCancel,
   exportLines,
@@ -1078,61 +1080,82 @@ function openEditorContextMenu(e: MouseEvent, handle: EditorHandle): void {
   showContextMenu(e.clientX, e.clientY, rows);
 }
 
-function openListContextMenu(e: MouseEvent, list: ListView, docId: number): void {
-  const target = e.target as HTMLElement;
-  const row = target.closest(".list-row") as HTMLElement | null;
-  const raw = row?.dataset.line;
-  if (raw !== undefined) {
-    const line0 = Number(raw);
-    const cur = list.selectedLines();
-    if (Number.isFinite(line0) && (!cur || line0 < cur.from || line0 > cur.to)) {
-      list.selectLine(line0);
-    }
-  }
-  const sel = list.selectedLines();
-  const count = sel ? sel.to - sel.from + 1 : 0;
-  const logDoc = isLogDocument(tabs.active()?.info.path ?? null);
-  const copySelected = (): void => {
-    if (!sel) return;
-    void (async () => {
-      const indices: number[] = [];
-      for (let i = sel.from; i <= sel.to; i++) indices.push(i);
-      const lines = await loadLogLines(docId, indices);
-      if (lines.length === 0) {
-        toastMsg("选中行尚未索引完成");
-        return;
-      }
-      copyText(lines.map((l) => l.text).join("\n"), `已复制 ${lines.length} 行`);
-    })();
+interface SelectedRecords {
+  name: string;
+  selection: RecordSelection;
+  count: number;
+}
+
+function recordSnapshot(docId: number, ranges: [number, number][], count: number): SelectedRecords | null {
+  const ds = docStates.get(docId);
+  if (!ds) return null;
+  return {
+    name: basenameOf(ds.path), count,
+    selection: { docId, revision: ds.revision, encoding: ds.encoding, ranges },
   };
+}
+
+function listSnapshot(list: ListView): SelectedRecords | null {
+  const sel = list.selectionRanges();
+  if (sel && !sel.ranges) toastMsg("选区超过 10 万个分散区间，请缩小范围或使用查询面板导出");
+  return sel?.ranges ? recordSnapshot(list.docId, sel.ranges, sel.count) : null;
+}
+
+async function recordAction(
+  job: SelectedRecords | null, action: "copy" | "numbered" | "extract" | "export" | "inspect",
+): Promise<void> {
+  if (!job) return;
+  const { selection, name, count } = job;
+  try {
+    if (action === "copy" || action === "numbered") {
+      copyText(await docSelectionText(selection, action === "numbered"), `已复制 ${count.toLocaleString()} 行`);
+      return;
+    }
+    const { recordName, saveRecords, showRecord } = await import("./recordview");
+    if (action === "inspect") showRecord(selection, name);
+    else if (action === "export") {
+      const message = await saveRecords(selection, name);
+      if (message) toastMsg(message);
+    } else {
+      const text = await docSelectionText(selection, false);
+      await newDraft(text, recordName(name, selection));
+    }
+  } catch (err) { reportError(err); }
+}
+
+function openListContextMenu(e: MouseEvent, list: ListView, docId: number): void {
+  const row = (e.target as Element).closest<HTMLElement>(".list-row");
+  const line = row?.dataset.line !== undefined ? Number(row.dataset.line) : null;
+  const cur = list.selectedLines();
+  if (line !== null && (!cur || line < cur.from || line > cur.to)) list.selectLine(line);
+  const sel = listSnapshot(list);
+  const target = line ?? sel?.selection.ranges[0][0];
+  const one = target !== undefined ? recordSnapshot(docId, [[target, target]], 1) : null;
+  const logDoc = isLogDocument(docStates.get(docId)?.path ?? null);
   const followOn = followStates.get(docId)?.on === true;
+  const text = window.getSelection();
+  const selectedText = text && list.root.contains(text.anchorNode) ? text.toString() : "";
   const rows: CtxRow[] = [
+    ...(selectedText ? [{ label: "复制选中文字", icon: "i-copy", run: () => copyText(selectedText, "已复制") }] : []),
     {
-      label: count > 1 ? `复制选中行（${count} 行）` : "复制该行",
-      icon: "i-copy",
-      disabled: !sel,
-      run: copySelected,
+      label: sel && sel.count > 1 ? `复制选中行（${sel.count.toLocaleString()} 行）` : "复制该行",
+      icon: "i-copy", hint: "Ctrl+C", disabled: !sel, run: () => void recordAction(sel, "copy"),
     },
     {
-      label: "复制行号 + 内容",
-      icon: "i-copy",
-      disabled: !sel,
-      run: () => {
-        if (!sel) return;
-        void (async () => {
-          const indices: number[] = [];
-          for (let i = sel.from; i <= sel.to; i++) indices.push(i);
-          const lines = await loadLogLines(docId, indices);
-          if (lines.length === 0) {
-            toastMsg("选中行尚未索引完成");
-            return;
-          }
-          copyText(
-            lines.map((l) => `${l.line}\t${l.text}`).join("\n"),
-            `已复制 ${lines.length} 行`,
-          );
-        })();
-      },
+      label: "复制行号 + 内容", hint: "Ctrl+Shift+C", icon: "i-copy", disabled: !sel,
+      run: () => void recordAction(sel, "numbered"),
+    },
+    {
+      label: "查看完整行", hint: "Enter", disabled: !one,
+      run: () => void recordAction(one, "inspect"),
+    },
+    {
+      label: "提取选中行到新文档", disabled: !sel,
+      run: () => void recordAction(sel, "extract"),
+    },
+    {
+      label: "导出选中行…", icon: "i-save", disabled: !sel,
+      run: () => void recordAction(sel, "export"),
     },
     "sep",
     {
@@ -1298,7 +1321,7 @@ function installContextMenus(): void {
   contextMenusInstalled = true;
   document.addEventListener("contextmenu", (e) => {
     const target = e.target;
-    if (!(target instanceof Element) || target.closest(".ocr-review")) return;
+    if (!(target instanceof Element) || target.closest("dialog[open]")) return;
     closeAppMenu();
     if (target.closest(".cm-editor")) {
       e.preventDefault();
@@ -4058,7 +4081,7 @@ function mountList(info: DocInfo, path: string): void {
     size: info.size,
     mtime: info.mtimeMillis,
   });
-  const list = new ListView({
+  const list: ListView = new ListView({
     docId: info.docId,
     totalLines: () => docStates.get(info.docId)?.totalLines ?? 0,
     indexedLines: () => indexed.get(info.docId) ?? docStates.get(info.docId)?.totalLines ?? 0,
@@ -4074,6 +4097,8 @@ function mountList(info: DocInfo, path: string): void {
         updateInspector(info.docId);
       }
     },
+    onInspectLine: (line) => void recordAction(recordSnapshot(info.docId, [[line, line]], 1), "inspect"),
+    onCopySelection: (numbered) => void recordAction(listSnapshot(list), numbered ? "numbered" : "copy"),
     onScrollTop: (top, maxScroll) => onListScroll(info.docId, top, maxScroll),
     followEnd: () => {
       const state = followStates.get(info.docId);
@@ -4321,6 +4346,7 @@ async function changeEncoding(label: string): Promise<void> {
     } else if (list) {
       list.invalidate(false);
       list.setView(null, false, false);
+      list.clearSelection();
       if (queryHits.has(docId)) toastMsg("编码已变更，请重新应用查询");
       queryHits.delete(docId);
       queryCursor.delete(docId);
@@ -4582,6 +4608,7 @@ async function handleReadonlyAppend(docId: number, path: string): Promise<void> 
     if (r.size <= ds.size) return;
     const previous = ds.totalLines;
     ds.size = r.size;
+    ds.revision = r.revision;
     ds.mtime = r.mtimeMillis;
     ds.eol = r.eol;
     ds.totalLines = r.totalLines;
@@ -4816,7 +4843,7 @@ async function buildExplainContext(docId: number, st: DocState): Promise<AiConte
     const from = view.state.doc.lineAt(sel.from).number;
     const to = view.state.doc.lineAt(sel.to).number;
     const first = Math.max(1, from - AI_CONTEXT_PAD);
-    const last = Math.min(view.state.doc.lines, to + AI_CONTEXT_PAD);
+    const last = Math.min(view.state.doc.lines, to + AI_CONTEXT_PAD, first + MAX_LINES);
     const lines: LogLine[] = [];
     for (let n = first; n <= last; n++) lines.push({ line: n, text: view.state.doc.line(n).text });
     return buildExplainMessages({
@@ -4837,10 +4864,9 @@ async function buildExplainContext(docId: number, st: DocState): Promise<AiConte
   if (!sel) {
     throw new BlockedReason("请先点击列表中的日志行（Shift+点击可扩选）");
   }
-  const first = Math.max(0, sel.from - AI_CONTEXT_PAD);
-  const last = Math.min(st.totalLines - 1, sel.to + AI_CONTEXT_PAD);
-  const indices: number[] = [];
-  for (let i = first; i <= last; i++) indices.push(i);
+  // One extra line lets clampLines report truncation without expanding a
+  // million-line selection or bringing hidden records back into the sample.
+  const indices = list.sampleSelection(AI_CONTEXT_PAD, MAX_LINES + 1);
   const lines = await loadLogLines(docId, indices);
   if (lines.length === 0) {
     throw new BlockedReason("选中行尚未索引完成，请稍后再试");
@@ -5918,7 +5944,7 @@ function registerShortcuts(): void {
   // CodeMirror maps Mod-g to "next match". Handle the configured go-to
   // gesture first, otherwise it changes the selection before the dialog opens.
   window.addEventListener("keydown", (e) => {
-    if (keymapModalOpen || scriptModalOpen || aiModalOpen || ocrReview || document.querySelector(".modal-3way") || isIMEEvent(e)) return;
+    if (keymapModalOpen || scriptModalOpen || aiModalOpen || ocrReview || document.querySelector(".modal-3way, dialog[open]") || isIMEEvent(e)) return;
     const accel = eventToAccel(e);
     if (!accel || keymapState.accelToAction[accel] !== "jump") return;
     e.preventDefault();
@@ -5926,7 +5952,8 @@ function registerShortcuts(): void {
     openJumpPrompt();
   }, true);
   window.addEventListener("keydown", (e) => {
-    if (keymapModalOpen || scriptModalOpen || aiModalOpen || ocrReview || document.querySelector(".modal-3way") || isIMEEvent(e)) return;
+    if (keymapModalOpen || scriptModalOpen || aiModalOpen || ocrReview || document.querySelector(".modal-3way, dialog[open]") || isIMEEvent(e)) return;
+    if (e.defaultPrevented) return;
     if (e.key === "F3") {
       // Only the read-only list view cycles query hits; in an editor let
       // CodeMirror's own searchKeymap handle F3 (avoids a double response).
@@ -5985,7 +6012,7 @@ void listen<string[]>("second-instance-open", (e) => {
 void listen<string>("menu://action", (e) => runMenuAction(e.payload));
 
 function runMenuAction(raw: string): void {
-  if (document.querySelector(".modal-3way") || (ocrReview && raw !== "menu:quit")) return;
+  if (document.querySelector(".modal-3way") || ((ocrReview || document.querySelector("dialog[open]")) && raw !== "menu:quit")) return;
   const id = raw.replace(/^menu:/, "");
   const def = ACTION_DEFS.find((d) => d.id === id);
   if (def) {

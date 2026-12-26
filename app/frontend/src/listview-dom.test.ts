@@ -147,3 +147,76 @@ describe("read-only document updates", () => {
     view.destroy();
   });
 });
+
+describe("whole-row selection", () => {
+  function key(view: ListView, key: string, extras: KeyboardEventInit = {}) {
+    const event = new KeyboardEvent("keydown", { key, cancelable: true, ...extras });
+    view.root.dispatchEvent(event);
+    return event.defaultPrevented;
+  }
+
+  it("represents Ctrl+A as one interval and bounds the context without expanding it", async () => {
+    const view = new ListView({
+      docId: 5, totalLines: () => 3_500_000_000, indexedLines: () => 0,
+      loadWindow: vi.fn(),
+    });
+    expect(key(view, "a", { ctrlKey: true })).toBe(true);
+    expect(view.selectionRanges()).toEqual({ ranges: [[0, 3_499_999_999]], count: 3_500_000_000 });
+    expect(view.sampleSelection(2, 4)).toEqual([0, 1, 2, 3]);
+    key(view, "Escape");
+    expect(view.selectionRanges()).toBeNull();
+    view.destroy();
+  });
+
+  it("uses visible lines for reverse Shift+click, arrow extension, copy and context", async () => {
+    const { view } = list(["0", "1", "hidden", "3", "4", "hidden", "6", "7"]);
+    const hits = [0, 1, 3, 4, 6, 7].map((line) => ({ line, ranges: [] }));
+    view.setView(hits, true, true);
+    await Promise.resolve();
+    view.selectLine(6);
+    view.root.querySelector("[data-line='3'] .list-text")!
+      .dispatchEvent(new MouseEvent("mousedown", { shiftKey: true, bubbles: true }));
+    expect(view.selectionRanges()).toEqual({ ranges: [[3, 4], [6, 6]], count: 3 });
+    expect(view.selectionRanges(1)).toEqual({ ranges: null, count: 3 });
+    expect(view.sampleSelection(1, 200)).toEqual([1, 3, 4, 6, 7]);
+    key(view, "ArrowUp", { shiftKey: true });
+    expect(view.selectionRanges()).toEqual({ ranges: [[1, 1], [3, 4], [6, 6]], count: 4 });
+    key(view, "a", { metaKey: true });
+    expect(view.selectionRanges()).toEqual({ ranges: [[0, 1], [3, 4], [6, 7]], count: 6 });
+    view.setView(hits, true, false);
+    expect(view.selectionRanges()?.count).toBe(6);
+    view.setView(null, false, false);
+    expect(view.selectionRanges()).toBeNull();
+    view.destroy();
+  });
+
+  it("keeps native text selection alive and opens the clicked badge or the active line", async () => {
+    const copy = vi.fn();
+    const inspect = vi.fn();
+    const view = new ListView({
+      docId: 7, totalLines: () => 2, indexedLines: () => 2, onInspectLine: inspect, onCopySelection: copy,
+      loadWindow: async () => ({ first: 0, lines: ["plain", "prefix"], clipped: [[1, 500000]], invalidCount: 0 }),
+    });
+    document.body.append(view.root);
+    await Promise.resolve();
+    const original = view.root.querySelector(".list-text")!;
+    original.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+    expect(original.isConnected).toBe(true);
+    const range = document.createRange();
+    range.selectNodeContents(original);
+    window.getSelection()!.addRange(range);
+    expect(key(view, "c", { ctrlKey: true })).toBe(false);
+    expect(copy).not.toHaveBeenCalled();
+    window.getSelection()!.removeAllRanges();
+    expect(key(view, "c", { ctrlKey: true })).toBe(true);
+    expect(key(view, "C", { metaKey: true, shiftKey: true })).toBe(true);
+    expect(copy.mock.calls).toEqual([[false], [true]]);
+    const badge = view.root.querySelector<HTMLButtonElement>("button.list-clipped")!;
+    badge.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+    badge.click();
+    key(view, "Enter");
+    view.root.querySelector(".list-gutter")!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    expect(inspect.mock.calls).toEqual([[1], [0], [0]]);
+    view.destroy();
+  });
+});

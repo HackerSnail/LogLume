@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-27 — 分页查看完整长行，只复制、提取或原样导出选中的可见行
+
+**Files:** `crates/lumelog-core/src/doc/{selection,file,mod}.rs`、`app/src-tauri/src/{selection,lib,commands,dto}.rs`、`app/frontend/src/{recordview,recordview.test,listview,listview-dom.test,ipc,ipc-doc.test,main}.ts`、`app/frontend/src/{recordview,styles}.css`、`README.md`、`docs/features.md`、`CHANGELOG.md`。
+**Why:** 此前超长行只能看到开头，右键复制展开所有原行号且混入筛选隐藏行。现在可点击标记、双击行号或按 Enter，按约 64 KiB 分页、页内查找及导出。整行操作按原始可见区间传输，支持全选、扩选、附行号复制与提取到新草稿。文本限制 16 MiB，原字节导出支持取消、保留 BOM 和行尾，防止覆盖源文件、硬链接及其他已打开文件。追尾后同步版本号，读取校验版本、编码及磁盘样本。解释选区所用的本地样本取数也限制在可见行和既有行数预算内。
+**验证:** `page_cuts_never_split_characters_or_emit_a_false_replacement`、`sparse_selection_excludes_hidden_lines_and_preserves_original_bom_once`、`verifies_samples_again_after_a_same_size_write_with_restored_mtime`、`selection_export_protects_hard_links_other_tabs_and_stale_revisions`、`recordview.test.ts`、`listview-dom.test.ts` 等通过。Windows 独立 WebView2 调试窗口用测试文件选择器和剪贴板替身实测 212,992,025 字节单行跳到第 3,251 页、页内查找及完整导出逐字节一致，3,000,001 行全选超限提示、取消保留旧目标、4 行带号复制与提取保存、UTF-16LE 追尾后复制和 BOM 导出通过。`cargo test --locked --workspace` 533 通过、1 个手动基准忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings`、前端 `npm run build`、`npm test`（395 例）通过。未实测 macOS/Linux。旧编码超长连续文本可能需要从行首解码，保留修改时间及首尾样本的中段改写仍可能无法识别。
+
 ## 2026-12-27 — 支持越过 4 GiB 的日志，压缩行索引并限制只读预览内存
 
 **Files:** `crates/lumelog-core/src/{bin/lumelog,doc/file,doc/line_index,doc/mod,doc/text,encoding/mod,error}.rs`、`crates/lumelog-core/tests/cli_smoke.rs`、`app/src-tauri/src/{commands,dto}.rs`、`app/frontend/src/{ipc,ipc-doc.test,listview,listview-dom.test,main}.ts`、`app/frontend/src/styles.css`、`README.md`、`docs/features.md`、`CHANGELOG.md`。

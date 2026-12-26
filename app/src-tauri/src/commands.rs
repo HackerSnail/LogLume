@@ -348,6 +348,7 @@ fn tail_append(state: &AppDocs, doc_id: u64) -> Result<TailAppendJson, IpcError>
         .map_err(|_| IpcError::new("io", "document mutex poisoned"))?;
     let result = doc.try_append().map_err(IpcError::from_core)?;
     Ok(TailAppendJson {
+        revision: doc.revision(),
         rotated: result == AppendOutcome::Rotated,
         lines_added: match result {
             AppendOutcome::Appended { lines_added, .. } => lines_added,
@@ -1839,6 +1840,7 @@ mod tail_tests {
             w.flush().unwrap();
         }
         let r = tail_append(&state, id).unwrap();
+        assert_eq!(r.revision, state.get(id).unwrap().lock().unwrap().revision());
         assert!(!r.rotated);
         assert_eq!(r.lines_added, 1);
         assert_eq!(r.total_lines, 3);
@@ -1846,6 +1848,7 @@ mod tail_tests {
 
         let again = tail_append(&state, id).unwrap();
         assert!(!again.rotated);
+        assert_eq!(r.revision, again.revision);
         assert_eq!(again.lines_added, 0);
         assert_eq!(again.total_lines, 3);
     }

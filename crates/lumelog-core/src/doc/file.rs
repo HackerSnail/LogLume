@@ -490,7 +490,7 @@ fn read_exact_at(file: &mut File, off: u64, buf: &mut [u8]) -> Result<(), CoreEr
     Ok(())
 }
 
-fn sample_tail(file: &mut File, size: u64) -> Result<Option<u64>, CoreError> {
+pub(super) fn sample_tail(file: &mut File, size: u64) -> Result<Option<u64>, CoreError> {
     if size <= 512 {
         return Ok(None);
     }

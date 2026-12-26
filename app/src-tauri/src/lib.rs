@@ -19,6 +19,7 @@ mod plugins;
 mod recent;
 mod recovery;
 mod script;
+mod selection;
 mod state;
 mod viewers;
 mod wasmi_host;
@@ -131,6 +132,9 @@ pub fn run() {
             commands::filter_run,
             commands::filter_cancel,
             commands::doc_lines_at,
+            selection::doc_line_page,
+            selection::doc_selection_text,
+            selection::doc_selection_export,
             commands::export_lines,
             commands::export_cancel,
             commands::export_csv,

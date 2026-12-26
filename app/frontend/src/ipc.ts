@@ -390,9 +390,23 @@ export function ocrImage(
   onProgress: (p: OcrProgress) => void,
   signal?: AbortSignal,
 ): Promise<OcrOutcome> {
-  const ch = new Channel<OcrProgress>();
+  return runWithProgress<OcrOutcome, OcrProgress>(
+    "ocr_image", { path, engine, language }, onProgress, signal,
+  );
+}
+
+/** Some jobs start on a worker before their first progress message reaches
+ * the webview. Remember early cancellation until the request id is known. */
+function runWithProgress<R, P extends { requestId: number }>(
+  command: string,
+  args: Record<string, unknown>,
+  onProgress: (progress: P) => void,
+  signal?: AbortSignal,
+): Promise<R> {
+  const ch = new Channel<P>();
   let requestId: number | undefined;
   let sent = false;
+  let settled = false;
   const cancel = () => {
     if (!sent && requestId !== undefined) {
       sent = true;
@@ -400,13 +414,58 @@ export function ocrImage(
     }
   };
   ch.onmessage = (progress) => {
+    if (settled) return;
     requestId = progress.requestId;
     if (signal?.aborted) cancel();
     else onProgress(progress);
   };
   signal?.addEventListener("abort", cancel);
-  return call<OcrOutcome>("ocr_image", { path, engine, language, onProgress: ch })
-    .finally(() => signal?.removeEventListener("abort", cancel));
+  return call<R>(command, { ...args, onProgress: ch }).finally(() => {
+    settled = true;
+    signal?.removeEventListener("abort", cancel);
+  });
+}
+
+export interface RecordSelection {
+  docId: number;
+  revision: number;
+  encoding: string;
+  /** Inclusive, zero-based intervals in original file order. */
+  ranges: [number, number][];
+}
+
+export interface RecordPage {
+  text: string;
+  page: number;
+  pages: number;
+  start: number;
+  end: number;
+  length: number;
+  fileOffset: number;
+  invalidCount: number;
+}
+
+export interface RecordProgress {
+  requestId: number;
+  bytes: number;
+  total: number;
+}
+
+export function docLinePage(selection: RecordSelection, page: number): Promise<RecordPage> {
+  return call("doc_line_page", { selection, page });
+}
+
+export function docSelectionText(selection: RecordSelection, numbered: boolean): Promise<string> {
+  return call("doc_selection_text", { selection, numbered });
+}
+
+export function docSelectionExport(
+  selection: RecordSelection,
+  targetPath: string,
+  onProgress: (progress: RecordProgress) => void,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  return runWithProgress("doc_selection_export", { selection, targetPath }, onProgress, signal);
 }
 
 /** Create an anonymous document. The first save always supplies a path. */
@@ -1427,6 +1486,7 @@ export function keymapReset(): Promise<void> {
 
 /** Result of a tail poll; `rotated` means reopen with `docReload`. */
 export interface TailAppend {
+  revision: number;
   rotated: boolean;
   linesAdded: number;
   totalLines: number;

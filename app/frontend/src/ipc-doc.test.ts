@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { loadAllText, loadWindow, ocrImage, type ChunkPayload, type OcrProgress } from "./ipc";
+import { docSelectionExport, docSelectionText, docLinePage, loadAllText, loadWindow, ocrImage, type ChunkPayload, type OcrProgress } from "./ipc";
 
 const ipc = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({
@@ -48,6 +48,29 @@ describe("OCR job cancellation", () => {
 });
 
 describe("document IPC payloads", () => {
+  it("forwards the same bounded selection, encoding and revision to all range actions", async () => {
+    const selection = { docId: 5, revision: 13, encoding: "UTF-16LE", ranges: [[4, 4]] as [number, number][] };
+    const controller = new AbortController();
+    const progress = vi.fn();
+    ipc.invoke.mockImplementation(async (cmd, args) => {
+      if (cmd !== "doc_selection_export") return;
+      controller.abort();
+      args.onProgress.onmessage({ requestId: 17, bytes: 0, total: 5000 });
+      args.onProgress.onmessage({ requestId: 17, bytes: 100, total: 5000 });
+      return false;
+    });
+    await docLinePage(selection, 44);
+    await docSelectionText(selection, true);
+    expect(await docSelectionExport(selection, "out.log", progress, controller.signal)).toBe(false);
+    expect(ipc.invoke.mock.calls).toEqual([
+      ["doc_line_page", { selection, page: 44 }],
+      ["doc_selection_text", { selection, numbered: true }],
+      ["doc_selection_export", { selection, targetPath: "out.log", onProgress: expect.anything() }],
+      ["search_cancel", { requestId: 17 }],
+    ]);
+    expect(progress).not.toHaveBeenCalled();
+  });
+
   it("returns the final empty editor row only if it is part of the visible window", async () => {
     ipc.invoke.mockImplementation(async (_cmd, { lineStart, onData }) => {
       onData.onmessage({ startLine: lineStart, text: "last\r\n", invalidCount: 0 });

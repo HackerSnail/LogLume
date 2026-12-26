@@ -416,6 +416,7 @@ impl From<CanExportStats> for CanExportStatsJson {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TailAppendJson {
+    pub revision: u64,
     /// The file was truncated/replaced: the caller must `doc_reload`.
     pub rotated: bool,
     pub lines_added: u64,
