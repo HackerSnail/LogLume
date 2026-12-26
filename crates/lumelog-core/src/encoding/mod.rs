@@ -156,7 +156,7 @@ fn detect_utf16_without_bom(head: &[u8]) -> Option<EncodingLabel> {
     // A sample ending mid-code-unit is not clean UTF-16 evidence. Leave those
     // truncated tails to the existing detector path (and to D-02) instead of
     // changing how such files have always been decoded.
-    if head.len() % 2 != 0 {
+    if !head.len().is_multiple_of(2) {
         return None;
     }
     let decoded = decode_all(label, head);

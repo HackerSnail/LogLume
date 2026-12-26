@@ -77,6 +77,71 @@ fn no_args_exits_2() {
 }
 
 #[test]
+fn explicit_limit_caps_frames_in_both_formats_but_counts_the_whole_file() {
+    let path = data("candump_basic.log");
+    for (format, n) in [("jsonl", 0), ("jsonl", 2), ("csv", 0), ("csv", 2)] {
+        let out = cli(&["decode", "--log", &path.to_string_lossy(), "--format", "candump",
+            "--out", format, "--limit", &n.to_string()]);
+        assert!(out.status.success());
+        let text = stdout(&out);
+        assert_eq!(text.lines().count(), n + 1, "{text}");
+        if format == "jsonl" {
+            assert!(text.ends_with("{\"decoded\":7,\"skipped\":2}\n"));
+        } else {
+            assert!(text.starts_with("line,ts,channel,id,dlc,data\n"));
+            assert_eq!(String::from_utf8_lossy(&out.stderr).trim(), "# decoded=7 skipped=2");
+        }
+    }
+}
+
+#[test]
+fn stdin_stream_preserves_line_numbers_and_default_limits() {
+    use std::io::Write;
+    use std::process::Stdio;
+    for (extra, printed) in [(&[][..], 20), (&["--out", "jsonl"], 25)] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_lumelog-can"))
+            .args(["decode", "--log", "-", "--format", "candump"])
+            .args(extra).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let input = format!("\ninvalid\r\n{}", "can0 123#42\r\n".repeat(25));
+        child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success());
+        let text = stdout(&out);
+        assert_eq!(text.lines().count(), printed + 1);
+        assert!(text.starts_with("{\"line\":3,"));
+        assert!(text.ends_with("{\"decoded\":25,\"skipped\":1}\n"));
+    }
+}
+
+#[test]
+fn failed_stream_does_not_report_a_successful_summary() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_lumelog-can"))
+        .args(["decode", "--log", "-", "--format", "candump"])
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(b"can0 123#42\n\xff\ncan0 456#43\n").unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(!stdout(&out).contains("\"decoded\""));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("line 2"));
+}
+
+#[test]
+fn help_and_invalid_arguments_do_not_require_a_file() {
+    for args in [&["decode", "--help"][..], &["dbc", "-h"]] {
+        let out = cli(args);
+        assert!(out.status.success());
+        assert!(stdout(&out).contains("--limit"));
+    }
+    for option in ["--limit", "--bogus", "--out", "--dbc"] {
+        let out = cli(&["decode", "--log", "missing", "--format", "candump", option]);
+        assert_eq!(out.status.code(), Some(2), "{option}");
+        assert!(out.stdout.is_empty());
+    }
+}
+
+#[test]
 fn bad_format_exits_2() {
     let out = cli(&[
         "decode",

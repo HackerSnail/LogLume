@@ -82,6 +82,19 @@ cargo test --workspace
 
 桌面安装包用 Tauri CLI 的 `tauri build` 从仓库根目录执行。
 
+### 在命令行排查日志
+
+在仓库根目录运行 `cargo build -p lumelog-core -p lumelog-can --bins`，然后在 `target/debug` 下使用两个命令。加 `--help` 查看参数。
+
+```bash
+lumelog open --file bench.log --tail 20
+lumelog search --file bench.log --pattern "传感器异常" --max 10
+lumelog-can decode --log bus.log --format candump --out csv --limit 100 > sample.csv
+lumelog-can decode --log - --format candump --limit 0 < bus.log
+```
+
+`--tail` 按文件编码读取最后几行，保留实际空行。CAN 命令逐行读取 UTF-8 文件或标准输入，默认预览 20 帧。指定 `--out jsonl` 或 `--out csv` 后默认输出全部帧，也可以用 `--limit` 限制输出。设为 0 时只做统计，CSV 仍保留表头。统计始终覆盖整份输入，写在 JSONL 最后一行或 CSV 的标准错误流中。
+
 ### 快捷键
 
 macOS 上 `Ctrl` 对应 `⌘`（`app/frontend/src/keymap.ts` 里 Ctrl 同时匹配 Cmd）。默认只绑下面 6 个动作，关闭文档、侧栏、文档信息栏、报文面板、导入 DBC、解析报文、识别选区等动作默认未绑定，在「快捷键设置」里重绑；命令面板能搜到全部动作。
@@ -199,6 +212,19 @@ cargo test --workspace
 ```
 
 Desktop packages are built with `tauri build` from the repo root.
+
+### Inspect logs from the command line
+
+Run `cargo build -p lumelog-core -p lumelog-can --bins` at the repository root. Both tools in `target/debug` accept `--help`.
+
+```bash
+lumelog open --file bench.log --tail 20
+lumelog search --file bench.log --pattern "sensor error" --max 10
+lumelog-can decode --log bus.log --format candump --out csv --limit 100 > sample.csv
+lumelog-can decode --log - --format candump --limit 0 < bus.log
+```
+
+`--tail` preserves blank records and uses the file's encoding. The CAN decoder streams UTF-8 files or stdin and previews 20 frames by default. With `--out jsonl` or `--out csv`, it prints all frames unless you set `--limit`. A zero limit skips frame output and keeps the CSV header. Totals cover the entire input and appear on the final JSONL line or on stderr for CSV.
 
 ### Keyboard Shortcuts
 

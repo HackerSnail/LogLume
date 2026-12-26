@@ -92,7 +92,7 @@ fn signal_required_bytes(sig: &Signal) -> usize {
             let start_byte = sig.start_bit as u64 / 8;
             let first_byte_bits = sig.start_bit as u64 % 8 + 1;
             let remaining = length.saturating_sub(first_byte_bits);
-            (start_byte + 1 + (remaining + 7) / 8) as usize
+            (start_byte + 1 + remaining.div_ceil(8)) as usize
         }
     }
 }

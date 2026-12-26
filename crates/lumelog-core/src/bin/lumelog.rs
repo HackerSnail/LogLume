@@ -4,7 +4,7 @@
 //! it and be smoke-tested):
 //!
 //! ```text
-//! lumelog open   --file PATH [--encoding LABEL] [--line-count | --head N]
+//! lumelog open   --file PATH [--encoding LABEL] [--line-count | --head N | --tail N]
 //! lumelog search --file PATH --pattern STR [--encoding LABEL] [--regex] [--ignore-case] [--max N]
 //! lumelog save   --file PATH [--encoding LABEL] [--eol LF|CRLF] [--out PATH]   (new text on stdin)
 //! ```
@@ -29,9 +29,11 @@ use lumelog_core::search::{search_stream_capped, Match, Mode, SearchQuery};
 const SIZE_LIMIT: u64 = u32::MAX as u64;
 
 const USAGE: &str = "usage: lumelog <open|search|save> --file PATH [options]\n\
-       open   [--encoding LABEL] [--line-count | --head N]\n\
+       open   [--encoding LABEL] [--line-count | --head N | --tail N]\n\
        search --pattern STR [--encoding LABEL] [--regex] [--ignore-case] [--max N]\n\
-       save   [--encoding LABEL] [--eol LF|CRLF] [--out PATH]   (reads new text from stdin)\n";
+       save   [--encoding LABEL] [--eol LF|CRLF] [--out PATH]   (reads new text from stdin)\n\
+       --max 0 counts matches without printing them. --tail ignores a trailing line terminator.\n\
+       Use -h or --help for help. Exit status: 0 success, 1 file/engine error, 2 usage error.\n";
 
 /// A CLI failure. `Usage` is a bad or missing argument (exit code 2, the M0
 /// acceptance contract for usage errors); `Engine` is a runtime error surfaced
@@ -75,7 +77,7 @@ impl Args {
     /// encoding aliases are unaffected — only flag names are checked.
     fn validate(&self) -> Result<(), String> {
         let allowed: &[&str] = match self.sub.as_str() {
-            "open" => &["file", "encoding", "line-count", "head"],
+            "open" => &["file", "encoding", "line-count", "head", "tail"],
             "search" => &[
                 "file",
                 "pattern",
@@ -90,13 +92,23 @@ impl Args {
             // An unknown subcommand is reported by the dispatcher.
             _ => return Ok(()),
         };
-        for (key, _) in &self.flags {
+        for (key, value) in &self.flags {
             if !allowed.contains(&key.as_str()) {
                 return Err(format!(
                     "unknown option '--{key}' for subcommand '{}'",
                     self.sub
                 ));
             }
+            let switch = matches!(key.as_str(), "line-count" | "regex" | "ignore-case" | "stdin");
+            if switch && value.is_some() {
+                return Err(format!("--{key} does not take a value"));
+            }
+            if !switch && value.is_none() {
+                return Err(format!("--{key} requires a value"));
+            }
+        }
+        if ["line-count", "head", "tail"].iter().filter(|k| self.has(k)).count() > 1 {
+            return Err("choose only one of --line-count, --head and --tail".into());
         }
         Ok(())
     }
@@ -107,6 +119,13 @@ fn main() -> ExitCode {
     if argv.is_empty() {
         eprint!("{USAGE}");
         return ExitCode::from(2);
+    }
+    if matches!(argv[0].as_str(), "help" | "-h" | "--help")
+        || (matches!(argv[0].as_str(), "open" | "search" | "save")
+            && argv[1..].iter().any(|s| matches!(s.as_str(), "-h" | "--help")))
+    {
+        print!("{USAGE}");
+        return ExitCode::SUCCESS;
     }
     let args = match parse(&argv) {
         Some(a) => a,
@@ -194,15 +213,12 @@ fn open_doc(args: &Args) -> Result<DocFile, CliError> {
 }
 
 fn cmd_open(args: &Args, out: &mut impl Write) -> Result<(), CliError> {
-    // Validate --head before writing anything, so a bad value leaves no
+    // Validate the preview before writing anything, so a bad value leaves no
     // half-finished summary JSON on stdout.
-    let head: Option<usize> = match args.get("head") {
-        Some(v) => Some(
-            v.parse()
-                .map_err(|_| CliError::Usage("--head must be a number".to_string()))?,
-        ),
-        None => None,
-    };
+    let preview = if args.has("tail") { "tail" } else { "head" };
+    let count = args.get(preview).map(|s| {
+        s.parse::<usize>().map_err(|_| CliError::Usage(format!("--{preview} must be a number")))
+    }).transpose()?;
     let mut doc = open_doc(args)?;
     if args.has("line-count") {
         writeln!(out, "{}", doc.line_count())?;
@@ -216,13 +232,22 @@ fn cmd_open(args: &Args, out: &mut impl Write) -> Result<(), CliError> {
         doc.encoding().as_str(),
         eol_token(doc.eol_style()),
     )?;
-    if let Some(n) = head {
-        // Reuse the already-opened doc — a second open_doc would rebuild the
-        // whole line index just to obtain a mutable handle for chunk_at.
-        let chunk = doc.chunk_at(0, n)?;
-        for line in chunk.text.split('\n').take(n) {
-            // CRLF text keeps the CR; one writeln! per line must not emit it.
-            writeln!(out, "{}", line.strip_suffix('\r').unwrap_or(line))?;
+    if let Some(n) = count {
+        // The editor counts the empty caret line after a final LF. A tail
+        // preview should still end with the last actual record.
+        let (mut start, end) = if preview == "tail" {
+            let end = doc.record_count();
+            (end.saturating_sub(n), end)
+        } else {
+            (0, n.min(doc.line_count()))
+        };
+        while start < end {
+            let rows = (end - start).min(1024);
+            let chunk = doc.chunk_at(start, rows)?;
+            for line in chunk.text.split('\n').take(rows) {
+                writeln!(out, "{}", line.strip_suffix('\r').unwrap_or(line))?;
+            }
+            start += rows;
         }
     }
     Ok(())
@@ -285,8 +310,6 @@ fn cmd_search(args: &Args, out: &mut impl Write) -> Result<(), CliError> {
 }
 
 fn cmd_save(args: &Args, out: &mut impl Write) -> Result<(), CliError> {
-    let mut text = String::new();
-    std::io::stdin().read_to_string(&mut text)?;
     let mut doc = open_doc(args)?;
     let meta = doc.disk_meta(); // before the &mut borrow of doc in save_text
     let encoding = doc.encoding();
@@ -307,6 +330,8 @@ fn cmd_save(args: &Args, out: &mut impl Write) -> Result<(), CliError> {
         eol,
         overwrite_policy: OverwritePolicy::SafetyConfirm,
     };
+    let mut text = String::new();
+    std::io::stdin().read_to_string(&mut text)?;
     let report = save_text(&mut doc, &text, &opts, meta)?;
     writeln!(
         out,

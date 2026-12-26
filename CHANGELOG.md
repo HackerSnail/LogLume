@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-26 — 命令行日志预览、管道解码与输出上限
+
+**Files:** `crates/lumelog-core/src/bin/lumelog.rs`、`src/doc/file.rs`、`tests/cli_smoke.rs` 增加 `open --tail N`、帮助与参数检查。`crates/lumelog-can/src/bin/lumelog-can.rs`、`tests/cli_can.rs` 改为逐行读取文件或标准输入，统一预览和导出的上限。`crates/lumelog-core/src/encoding/mod.rs` 与 `crates/lumelog-can/src/decode.rs` 修正两处 Clippy 报警。`README.md` 补中英文示例，`CHANGELOG.md` 记录本次变更。
+**Why:** 修复报告 DOC-48 和 CAN-17。避免 `save --out` 缺值误写原文件，避免 CAN 大日志在打印首帧前整份装入内存。显式 `--limit` 同时适用于 CSV 与 JSONL，保留全量统计。读取失败报告行号并以状态 1 退出。
+**验证:** 两个 CLI 套件新增 7 例先失败后通过，含 `explicit_limit_caps_frames_in_both_formats_but_counts_the_whole_file`、`failed_stream_does_not_report_a_successful_summary` 和 `tail_ignores_only_the_phantom_line_and_preserves_real_blank_lines`。Windows 调试版 `decode --format candump --out jsonl --limit 0` 实测 40,000,000 字节、1,000,000 帧、跳过 0、峰值工作集约 4.3 MiB。`cargo test --locked --workspace` 446 通过，1 个手动基准忽略。`cargo clippy --locked --workspace --all-targets -- -D warnings`、前端 `npm run build` 和 `npm test`（314 例）通过。
+
 ## 2026-11-11 — 尝试按行滑动窗修数据列尾部，未通过并回退
 
 **Files:** Modify `docs/specs/2026-11-10-image-ocr-column-design.md`（§10.2.1 补记按行滑动窗的三次尝试、各自失败原因，以及本轮测得的判据数据）；Modify `CHANGELOG.md`（本条目）。

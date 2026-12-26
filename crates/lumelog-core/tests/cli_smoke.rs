@@ -147,6 +147,57 @@ fn unknown_subcommand_exits_2() {
 }
 
 #[test]
+fn help_does_not_open_files_or_read_stdin() {
+    for args in [
+        &["help"][..], &["-h"], &["--help"], &["open", "--file", "missing", "--help"],
+        &["search", "-h"], &["save", "--help"],
+    ] {
+        let out = lumelog().args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?}");
+        assert!(String::from_utf8_lossy(&out.stdout).contains("--tail"));
+        assert!(out.stderr.is_empty());
+    }
+}
+
+#[test]
+fn invalid_options_fail_before_open_or_save() {
+    for args in [
+        &["open", "--file", "missing", "--head"][..],
+        &["open", "--file", "missing", "--head", "1", "--tail", "1"],
+        &["open", "--file", "missing", "--tail", "-1"],
+        &["open", "--file", "missing", "--line-count", "yes"],
+        &["save", "--file", "missing", "--out"],
+        &["save", "--file", "missing", "--encoding", "--stdin"],
+        &["search", "--file", "missing", "--pattern", "x", "--max"],
+    ] {
+        let out = lumelog().args(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        assert!(out.stdout.is_empty());
+    }
+}
+
+#[test]
+fn tail_ignores_only_the_phantom_line_and_preserves_real_blank_lines() {
+    let path = std::env::temp_dir().join(format!("lumelog-tail-{}.log", std::process::id()));
+    for (text, n, expected) in [
+        ("one\r\n\r\nthree\r\n", "2", "\nthree\n"),
+        ("one\n二\n三", "2", "二\n三\n"),
+        ("one\n\n", "1", "\n"),
+        ("one\n", "0", ""),
+        ("", "1", ""),
+        ("one\ntwo\n", "10", "one\ntwo\n"),
+    ] {
+        fs::write(&path, text).unwrap();
+        let out = lumelog().args(["open", "--file", path.to_str().unwrap(), "--tail", n])
+            .output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        assert_eq!(stdout.split_once('\n').unwrap().1, expected, "{text:?}");
+    }
+    fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn missing_file_is_error_code_1() {
     let out = lumelog()
         .args(["open", "--file", "tests/data/does_not_exist.log"])

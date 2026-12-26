@@ -182,6 +182,11 @@ impl DocFile {
     pub fn line_count(&self) -> usize {
         self.index.line_count()
     }
+    /// Indexed records, excluding the editor's empty last line at EOF.
+    pub fn record_count(&self) -> usize {
+        let empty_last = self.index.offsets().last().is_some_and(|&p| p as u64 == self.index.file_size());
+        self.line_count() - usize::from(empty_last)
+    }
     pub fn size(&self) -> u64 {
         self.size
     }

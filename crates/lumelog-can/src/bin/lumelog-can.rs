@@ -9,17 +9,22 @@
 //!
 //! Exit codes: 2 = usage error, 1 = file/parse error.
 
+use std::fs::File;
+use std::io::{self, BufRead, BufReader, Write};
 use std::process::ExitCode;
 
 use lumelog_can::dbc::{parse, parse_lenient, Database, Message};
 use lumelog_can::decode::decode_signals;
 use lumelog_can::frame::Frame;
-use lumelog_can::source::{AscSource, CandumpSource, FrameSource, Line, RegexSource};
+use lumelog_can::source::{AscSource, CandumpSource, FrameSource, RegexSource};
 
 const USAGE: &str = "usage:
   lumelog-can dbc    --file PATH [--lenient]
-  lumelog-can decode --log PATH --format candump|asc|regex [--regex STR] [--dbc PATH] [--limit N] [--out jsonl|csv]
+  lumelog-can decode --log PATH|- --format candump|asc|regex [--regex STR] [--dbc PATH] [--limit N] [--out jsonl|csv]
 
+Use --log - to read UTF-8 lines from stdin. Without --out, preview 20 frames.
+--out prints all frames unless --limit is given. --limit 0 prints no frames.
+Totals always cover the whole input (stderr for CSV, last line for JSON).
 exit codes: 2 = usage error, 1 = file/parse error";
 
 fn main() -> ExitCode {
@@ -32,17 +37,38 @@ fn run(args: &[String]) -> u8 {
         eprintln!("{USAGE}");
         return 2;
     };
-    match sub.as_str() {
-        "dbc" => cmd_dbc(&args[1..]),
-        "decode" => cmd_decode(&args[1..]),
+    let options = &args[1..];
+    let allowed: &[&str] = match sub.as_str() {
+        "dbc" => &["--file", "--lenient"],
+        "decode" => &["--log", "--format", "--regex", "--dbc", "--limit", "--out"],
         "help" | "-h" | "--help" => {
             println!("{USAGE}");
-            0
+            return 0;
         }
         other => {
             eprintln!("unknown subcommand: {other}\n{USAGE}");
-            2
+            return 2;
         }
+    };
+    let mut iter = options.iter();
+    while let Some(key) = iter.next() {
+        if matches!(key.as_str(), "--help" | "-h") {
+            println!("{USAGE}");
+            return 0;
+        }
+        if !allowed.contains(&key.as_str()) {
+            eprintln!("{sub}: unknown option '{key}'\n{USAGE}");
+            return 2;
+        }
+        if key != "--lenient" && iter.next().is_none_or(|v| v.starts_with("--")) {
+            eprintln!("{sub}: {key} requires a value\n{USAGE}");
+            return 2;
+        }
+    }
+    if sub == "dbc" {
+        cmd_dbc(options)
+    } else {
+        cmd_decode(options)
     }
 }
 
@@ -53,21 +79,6 @@ fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
 
 fn has(args: &[String], name: &str) -> bool {
     args.iter().any(|a| a == name)
-}
-
-fn read_lines(path: &str) -> Option<Vec<Line>> {
-    match std::fs::read_to_string(path) {
-        Ok(txt) => Some(
-            txt.lines()
-                .enumerate()
-                .map(|(i, l)| ((i + 1) as u64, l.to_string()))
-                .collect(),
-        ),
-        Err(e) => {
-            eprintln!("cannot read {path}: {e}");
-            None
-        }
-    }
 }
 
 fn load_db(path: &str) -> Option<Database> {
@@ -126,29 +137,46 @@ fn cmd_decode(args: &[String]) -> u8 {
                 return 2;
             }
         },
+        None if out.is_some() => usize::MAX,
         None => 20,
     };
-    let dbc: Option<Database> = flag(args, "--dbc").map(|p| {
-        load_db(p).unwrap_or_else(|| {
-            eprintln!("decode: cannot read dbc {p}");
-            std::process::exit(1);
-        })
-    });
-
-    let mut lines = match read_lines(log) {
-        Some(l) => l,
-        None => return 1,
+    let dbc = match flag(args, "--dbc") {
+        Some(path) => match load_db(path) {
+            Some(db) => Some(db),
+            None => return 1,
+        },
+        None => None,
     };
-    // Sort not needed; sources consume in order. Build the selected source.
-    let mut src: Box<dyn FrameSource> = match format {
-        "candump" => Box::new(CandumpSource::new(lines.drain(..))),
-        "asc" => Box::new(AscSource::new(lines.drain(..))),
+    let input: Box<dyn BufRead> = if log == "-" {
+        Box::new(io::stdin().lock())
+    } else {
+        match File::open(log) {
+            Ok(file) => Box::new(BufReader::new(file)),
+            Err(e) => {
+                eprintln!("cannot read {log}: {e}");
+                return 1;
+            }
+        }
+    };
+    // Sources take infallible lines. Stop at the first I/O or UTF-8 error and
+    // retain it separately so an incomplete scan never emits success totals.
+    let mut read_error = None;
+    let lines = input.lines().enumerate().map_while(|(i, result)| match result {
+        Ok(line) => Some((i as u64 + 1, line)),
+        Err(e) => {
+            read_error = Some((i + 1, e));
+            None
+        }
+    });
+    let mut src: Box<dyn FrameSource + '_> = match format {
+        "candump" => Box::new(CandumpSource::new(lines)),
+        "asc" => Box::new(AscSource::new(lines)),
         "regex" => {
             let Some(pat) = flag(args, "--regex") else {
                 eprintln!("decode: --format regex requires --regex STR");
                 return 2;
             };
-            match RegexSource::new(lines.drain(..), pat) {
+            match RegexSource::new(lines, pat) {
                 Ok(s) => Box::new(s),
                 Err(e) => {
                     eprintln!("decode: {e}");
@@ -162,30 +190,55 @@ fn cmd_decode(args: &[String]) -> u8 {
         }
     };
 
-    if out == Some("csv") {
-        println!("line,ts,channel,id,dlc,data");
+    let mut writer = io::stdout().lock();
+    let csv = out == Some("csv");
+    let result = write_frames(&mut writer, &mut *src, dbc.as_ref(), csv, limit);
+    let st = src.stats();
+    drop(src);
+    if let Some((line, error)) = read_error {
+        eprintln!("cannot read {log} at line {line}: {error}");
+        return 1;
     }
+    let result = result.and_then(|()| {
+        if csv {
+            writeln!(io::stderr(), "# decoded={} skipped={}", st.decoded, st.skipped)
+        } else {
+            writeln!(writer, "{{\"decoded\":{},\"skipped\":{}}}", st.decoded, st.skipped)
+        }
+    });
+    match result {
+        Ok(()) => 0,
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => 0,
+        Err(e) => {
+            eprintln!("cannot write output: {e}");
+            1
+        }
+    }
+}
 
-    let print_all = matches!(out, Some("jsonl") | Some("csv"));
+fn write_frames(
+    writer: &mut impl Write,
+    src: &mut dyn FrameSource,
+    dbc: Option<&Database>,
+    csv: bool,
+    limit: usize,
+) -> io::Result<()> {
+    if csv {
+        writeln!(writer, "line,ts,channel,id,dlc,data")?;
+    }
     let mut printed = 0usize;
     while let Some(f) = src.next_frame() {
-        let want = print_all || printed < limit;
-        if !want {
+        if printed >= limit {
             continue; // still drain to reach the end-of-stream stats
         }
         printed += 1;
-        match out {
-            Some("csv") => println!("{}", frame_csv(&f)),
-            _ => println!("{}", frame_json(&f, dbc_msg(dbc.as_ref(), &f))),
+        if csv {
+            writeln!(writer, "{}", frame_csv(&f))?;
+        } else {
+            writeln!(writer, "{}", frame_json(&f, dbc_msg(dbc, &f)))?;
         }
     }
-
-    let st = src.stats();
-    match out {
-        Some("csv") => eprintln!("# decoded={} skipped={}", st.decoded, st.skipped),
-        _ => println!("{{\"decoded\":{},\"skipped\":{}}}", st.decoded, st.skipped),
-    }
-    0
+    Ok(())
 }
 
 fn dbc_msg<'a>(db: Option<&'a Database>, f: &Frame) -> Option<&'a Message> {
