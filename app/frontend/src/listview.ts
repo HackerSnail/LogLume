@@ -37,7 +37,7 @@ export interface ListViewOpts {
   loadWindow: (
     start: number,
     count: number,
-  ) => Promise<{ first: number; lines: string[]; invalidCount: number }>;
+  ) => Promise<{ first: number; lines: string[]; invalidCount: number; clipped?: [number, number][] }>;
   /** Fetch decoded text for a sparse set of original line indices (subset mode,
    *  `doc_lines_at`). Absent → subset mode is unavailable. Reports the batch's
    *  unmappable count so the ⚠ (spec §5.4) stays live in the filtered view. */
@@ -132,7 +132,7 @@ export class ListView implements TabView {
   private readonly opts: ListViewOpts;
 
   /** Cache of original line index → text; shared by both view modes. */
-  private cache = new Map<number, string>();
+  private cache = new Map<number, IndexedText>();
   /** Contiguous-mode cached span `[cacheStart, cacheEnd)`. */
   private cacheStart = -1;
   private cacheEnd = -1;
@@ -456,13 +456,13 @@ export class ListView implements TabView {
     }
     if (this.destroyed || mySeq !== this.seq) return;
     this.opts.onInvalidCount?.(res.invalidCount); // spec §5.4 persistent ⚠ in filtered view
-    for (const it of res.lines) this.cache.set(it.index, it.text);
+    for (const it of res.lines) this.cache.set(it.index, it);
     const total = this.viewTotal();
     const w = visibleWindow(this.scroll.top, this.scroll.height, total);
     // A sparse scan can cover millions of hits. Only retain this page and
     // invalidate the old contiguous cache bounds when evicting those entries.
     if (this.cache.size > Math.max(1024, 3 * (w.last - w.first))) {
-      const page = new Map<number, string>();
+      const page = new Map<number, IndexedText>();
       if (this.hits) {
         for (let i = w.first; i < w.last; i++) {
           const line = this.hits[i].line;
@@ -483,7 +483,7 @@ export class ListView implements TabView {
 
   private async fetchAndRender(first: number, needEnd: number): Promise<void> {
     const mySeq = this.seq;
-    let res: { first: number; lines: string[]; invalidCount: number };
+    let res: { first: number; lines: string[]; invalidCount: number; clipped?: [number, number][] };
     try {
       res = await this.opts.loadWindow(first, needEnd - first);
     } catch {
@@ -499,7 +499,11 @@ export class ListView implements TabView {
     if (this.destroyed || mySeq !== this.seq) return; // superseded by a newer scroll
     this.opts.onInvalidCount?.(res.invalidCount); // spec §5.4 persistent ⚠
     this.cache = new Map();
-    for (let i = 0; i < res.lines.length; i++) this.cache.set(res.first + i, res.lines[i]);
+    const clipped = new Map(res.clipped);
+    for (let i = 0; i < res.lines.length; i++) {
+      const index = res.first + i;
+      this.cache.set(index, { index, text: res.lines[i], sourceBytes: clipped.get(index) });
+    }
     const gotEnd = res.first + res.lines.length;
     this.cacheStart = res.first;
     this.cacheEnd = gotEnd;
@@ -532,6 +536,19 @@ export class ListView implements TabView {
     }
   }
 
+  private appendLine(row: HTMLElement, gutter: HTMLElement, text: HTMLElement, line: number): void {
+    row.append(gutter);
+    const size = this.cache.get(line)?.sourceBytes;
+    if (size != null) {
+      const badge = document.createElement("span");
+      badge.className = "list-clipped";
+      badge.textContent = "仅预览行首";
+      badge.title = "本行共 " + size.toLocaleString() + " 字节，列表仅显示开头部分";
+      row.append(badge);
+    }
+    row.append(text);
+  }
+
   private positionRows(first: number): void {
     this.rows.style.transform = `translateY(${this.scroll.position(first * ROW_HEIGHT)}px)`;
   }
@@ -557,8 +574,8 @@ export class ListView implements TabView {
       gutter.textContent = String(hit.line + 1); // original 1-based line number
       const text = document.createElement("span");
       text.className = "list-text";
-      this.renderText(text, this.cache.get(hit.line) ?? "", this.hitMap?.get(hit.line) ?? null);
-      row.append(gutter, text);
+      this.renderText(text, this.cache.get(hit.line)?.text ?? "", this.hitMap?.get(hit.line) ?? null);
+      this.appendLine(row, gutter, text, hit.line);
       frag.append(row);
     }
     this.rows.append(frag);
@@ -588,9 +605,9 @@ export class ListView implements TabView {
         text.className += " list-pending";
         text.textContent = "（待索引…）";
       } else {
-        this.renderText(text, this.cache.get(line) ?? "", this.hitMap?.get(line) ?? null);
+        this.renderText(text, this.cache.get(line)?.text ?? "", this.hitMap?.get(line) ?? null);
       }
-      row.append(gutter, text);
+      this.appendLine(row, gutter, text, line);
       frag.append(row);
     }
     this.rows.append(frag);

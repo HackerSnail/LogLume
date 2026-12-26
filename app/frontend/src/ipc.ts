@@ -27,6 +27,8 @@ export interface ChunkPayload {
   startLine: number;
   text: string;
   invalidCount: number;
+  /** Absolute line and original byte count for clipped previews. */
+  clipped?: [number, number][];
 }
 
 /** Background index progress tick (Rust `IndexProgress`). */
@@ -156,6 +158,7 @@ export interface FilterStats {
 export interface IndexedText {
   index: number;
   text: string;
+  sourceBytes?: number;
 }
 
 /** Structured IPC error shape as it crosses the boundary (Rust `IpcError`). */
@@ -224,7 +227,7 @@ export type IpcErrorCode =
  */
 const IPC_ERROR_ZH: Record<IpcErrorCode, string> = {
   io: "读写文件时发生错误",
-  too_large: "文件超过 4GB 上限，无法打开%s",
+  too_large: "文件大小、行数或读取范围超出支持的上限%s",
   conflict: "文件已被外部修改，保存会与磁盘改动冲突%s",
   unmappable: "当前编码无法表示文本中的某些字符（%s 处）",
   locked: "文件正被其他程序占用，无法写入",
@@ -426,8 +429,9 @@ export function docChunk(
   lineStart: number,
   lineCount: number,
   onData: Channel<ChunkPayload>,
+  preview = false,
 ): Promise<void> {
-  return call<void>("doc_chunk", { docId, lineStart, lineCount, onData });
+  return call<void>("doc_chunk", { docId, lineStart, lineCount, preview, onData });
 }
 
 export function docSave(args: {
@@ -509,9 +513,12 @@ function oneShotChannel<T>(): {
   };
 }
 
-async function readChunk(docId: number, start: number, count: number): Promise<ChunkPayload> {
+async function readChunk(docId: number, start: number, count: number, preview = false): Promise<ChunkPayload> {
   const { ch, receive } = oneShotChannel<ChunkPayload>();
-  const result = await receive(docChunk(docId, start, count, ch));
+  const result = await receive(docChunk(docId, start, count, ch, preview));
+  if (!preview && result.clipped?.length) {
+    throw new IpcError({ code: "io", message: "文档分块不完整，无法载入编辑器" });
+  }
   if (result.startLine !== start) {
     throw new IpcError({ code: "io", message: "文档分块位置已变化，请重新加载" });
   }
@@ -575,8 +582,8 @@ export async function loadWindow(
   docId: number,
   start: number,
   count: number,
-): Promise<{ first: number; lines: string[]; invalidCount: number }> {
-  const p = await readChunk(docId, start, count);
+): Promise<{ first: number; lines: string[]; invalidCount: number; clipped?: [number, number][] }> {
+  const p = await readChunk(docId, start, count, true);
   // The core keeps each line's raw terminator in the chunk text, so a CRLF
   // file arrives with a `\r` before every `\n`. Split on `\r\n`/`\n` only — a
   // bare trailing `\r` (no LF) is line *content* in a mixed-EOL log and must
@@ -588,7 +595,10 @@ export async function loadWindow(
       ? p.text.slice(0, -1)
       : p.text;
   const lines = count === 0 ? [] : body.split(/\r\n|\n/);
-  return { first: p.startLine, lines, invalidCount: p.invalidCount };
+  // A final LF may be followed by the indexed empty editor row. Retain
+  // that slot when requested so the cached range reaches the actual EOF.
+  if (lines.length + 1 === count && p.text.endsWith("\n")) lines.push("");
+  return { first: p.startLine, lines, invalidCount: p.invalidCount, clipped: p.clipped };
 }
 
 // ---- CAN commands (spec §7.4 / §9) -----------------------------------------

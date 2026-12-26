@@ -48,6 +48,26 @@ describe("OCR job cancellation", () => {
 });
 
 describe("document IPC payloads", () => {
+  it("returns the final empty editor row only if it is part of the visible window", async () => {
+    ipc.invoke.mockImplementation(async (_cmd, { lineStart, onData }) => {
+      onData.onmessage({ startLine: lineStart, text: "last\r\n", invalidCount: 0 });
+    });
+    expect((await loadWindow(2, 8, 1)).lines).toEqual(["last"]);
+    expect((await loadWindow(2, 8, 2)).lines).toEqual(["last", ""]);
+  });
+
+  it("requests preview clipping only for the viewer and refuses clipped editor data", async () => {
+    ipc.invoke.mockImplementation(async (_cmd, { lineStart, onData }) => {
+      onData.onmessage({ startLine: lineStart, text: "prefix\n", invalidCount: 0, clipped: [[lineStart, 5_000_000_000]] });
+    });
+    const view = await loadWindow(7, 19, 1);
+    expect(view.lines).toEqual(["prefix"]);
+    expect(view.clipped).toEqual([[19, 5_000_000_000]]);
+    expect(ipc.invoke.mock.calls[0][1].preview).toBe(true);
+    await expect(loadAllText(7, 1)).rejects.toThrow("分块不完整");
+    expect(ipc.invoke.mock.calls[1][1].preview).toBe(false);
+  });
+
   it("accepts data after the invocation and ignores duplicate callbacks", async () => {
     vi.useFakeTimers();
     ipc.invoke.mockImplementation(async (_cmd, { lineStart, onData }) => {

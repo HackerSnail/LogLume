@@ -1,85 +1,203 @@
-//! Line index: maps line numbers to byte offsets in the raw file.
-//! LF is one byte in ASCII-compatible encodings and an aligned code unit
-//! in UTF-16. Offsets are always absolute byte positions in the source.
+//! Absolute source positions with compact, independently encoded groups.
+//! A fixed-length log needs two numbers per group. Variable-length records
+//! normally use 16-bit relative offsets, even many GiB into a file.
 
 use crate::error::CoreError;
 
-fn checked_size(base: u64, count: usize) -> Result<u64, CoreError> {
-    base.checked_add(count as u64)
-        .filter(|&size| size <= u32::MAX as u64)
-        .ok_or(CoreError::TooLarge)
+const GROUP: usize = 256;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Group {
+    base: u64,
+    positions: Positions,
 }
 
-/// Byte offset index of line starts. `offsets[i]` = first byte of line `i`.
-/// Line `i` occupies `[offsets[i], offsets[i+1])` (or `file_size` for the last).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Positions {
+    Stride(u64),
+    Small(Vec<u16>),
+    Medium(Vec<u32>),
+    Large(Vec<u64>),
+}
+
+impl Group {
+    fn new(base: u64) -> Self {
+        Self {
+            base,
+            positions: Positions::Stride(0),
+        }
+    }
+
+    #[inline]
+    fn relative(&self, i: usize) -> u64 {
+        match &self.positions {
+            Positions::Stride(step) => step * i as u64,
+            Positions::Small(v) => u64::from(v[i]),
+            Positions::Medium(v) => u64::from(v[i]),
+            Positions::Large(v) => v[i],
+        }
+    }
+
+    #[inline]
+    fn append(&mut self, i: usize, position: u64) -> Result<(), CoreError> {
+        let delta = position - self.base;
+        match &mut self.positions {
+            Positions::Stride(step) if i == 1 => *step = delta,
+            Positions::Stride(step) if step.checked_mul(i as u64) == Some(delta) => {}
+            Positions::Small(v) if delta <= u16::MAX as u64 => v.push(delta as u16),
+            Positions::Medium(v) if delta <= u32::MAX as u64 => v.push(delta as u32),
+            Positions::Large(v) => v.push(delta),
+            _ => self.widen(i, delta)?,
+        }
+        Ok(())
+    }
+
+    fn widen(&mut self, i: usize, delta: u64) -> Result<(), CoreError> {
+        // Positions are increasing, so the newest delta bounds all earlier ones.
+        fn copy<T>(
+            g: &Group,
+            i: usize,
+            delta: u64,
+            cast: impl Fn(u64) -> T,
+        ) -> Result<Vec<T>, CoreError> {
+            let mut v = Vec::new();
+            v.try_reserve_exact(GROUP)
+                .map_err(|_| CoreError::TooLarge)?;
+            v.extend((0..i).map(|j| cast(g.relative(j))));
+            v.push(cast(delta));
+            Ok(v)
+        }
+        self.positions = if delta <= u16::MAX as u64 {
+            Positions::Small(copy(self, i, delta, |n| n as u16)?)
+        } else if delta <= u32::MAX as u64 {
+            Positions::Medium(copy(self, i, delta, |n| n as u32)?)
+        } else {
+            Positions::Large(copy(self, i, delta, |n| n)?)
+        };
+        Ok(())
+    }
+
+    fn truncate(&mut self, len: usize) {
+        match &mut self.positions {
+            Positions::Stride(_) => {}
+            Positions::Small(v) => v.truncate(len),
+            Positions::Medium(v) => v.truncate(len),
+            Positions::Large(v) => v.truncate(len),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LineIndex {
-    offsets: Vec<u32>,
+    groups: Vec<Group>,
+    lines: usize,
     file_size: u64,
 }
 
 impl LineIndex {
     pub fn line_count(&self) -> usize {
-        self.offsets.len()
+        self.lines
     }
 
-    /// Empty index for deferred opens (Plan 37): line 0 exists, nothing indexed.
     pub fn empty() -> LineIndex {
         LineIndex {
-            offsets: vec![0],
+            groups: vec![Group::new(0)],
+            lines: 1,
             file_size: 0,
         }
     }
 
-    /// Byte range `[start, end)` of line `n`, inclusive of its trailing `\n`.
+    #[inline]
+    fn start(&self, n: usize) -> u64 {
+        let group = &self.groups[n / GROUP];
+        group.base + group.relative(n % GROUP)
+    }
+
+    /// Byte range `[start, end)` of line `n` including its terminator, if any.
     pub fn line_range(&self, n: usize) -> Option<(u64, u64)> {
-        let start = *self.offsets.get(n)? as u64;
-        let end = if n + 1 < self.offsets.len() {
-            self.offsets[n + 1] as u64
+        if n >= self.lines {
+            return None;
+        }
+        let end = if n + 1 < self.lines {
+            self.start(n + 1)
         } else {
             self.file_size
         };
-        Some((start, end))
+        Some((self.start(n), end))
     }
 
-    pub fn offsets(&self) -> &[u32] {
-        &self.offsets
+    /// Iterate over absolute line starts without expanding the index.
+    pub fn offsets(&self) -> impl DoubleEndedIterator<Item = u64> + ExactSizeIterator + '_ {
+        (0..self.lines).map(|i| self.start(i))
     }
 
     pub fn file_size(&self) -> u64 {
         self.file_size
     }
 
-    /// 0-based line number containing the absolute byte offset `byte`.
-    /// Uses binary search over line start offsets.
+    /// Zero-based line containing this byte, clamped at EOF.
     pub fn line_at_byte(&self, byte: u64) -> usize {
-        // partition_point: number of offsets <= byte, minus 1, clamped.
-        let mut idx = self.offsets.partition_point(|&o| (o as u64) <= byte);
-        if idx == 0 {
-            0
-        } else {
-            idx -= 1;
-            idx
+        let group = self.groups.partition_point(|g| g.base <= byte) - 1;
+        let mut lo = group * GROUP;
+        let mut hi = (lo + GROUP).min(self.lines);
+        while lo + 1 < hi {
+            let mid = lo + (hi - lo) / 2;
+            if self.start(mid) <= byte {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
         }
+        lo
     }
 
-    /// Extend the index with bytes appended at `base_offset` (the previous
-    /// `file_size`). Only `0x0A` starts a new line, matching the builder; this is
-    /// correct whether the old file ended with a newline (the trailing empty
-    /// line's offset already exists) or not (the appended bytes continue it).
-    /// The index is mutated only when the whole chunk fits (no partial pushes).
-    pub fn extend(&mut self, appended: &[u8], base_offset: u64) -> Result<(), CoreError> {
-        let new_size = checked_size(base_offset, appended.len())?;
-        self.offsets.extend(
-            memchr::memchr_iter(b'\n', appended).map(|i| (base_offset + i as u64 + 1) as u32)
-        );
-        self.file_size = new_size;
+    #[inline]
+    fn push(&mut self, position: u64) -> Result<(), CoreError> {
+        // IPC, the hit list and the chunk-cache key all use 32-bit line numbers.
+        if self.lines == u32::MAX as usize {
+            return Err(CoreError::TooLarge);
+        }
+        let i = self.lines % GROUP;
+        if i == 0 {
+            self.groups
+                .try_reserve(1)
+                .map_err(|_| CoreError::TooLarge)?;
+            self.groups.push(Group::new(position));
+        } else {
+            self.groups[self.lines / GROUP].append(i, position)?;
+        }
+        self.lines += 1;
         Ok(())
     }
 
-    /// Scan UTF-16 without concatenating whole buffers to restore a split pair.
-    /// `base_offset` is the even position of the first code unit, including a
-    /// carried byte. Until the last step `file_size` ends at a complete unit.
+    fn checked_end(&self, base: u64, count: usize) -> Result<u64, CoreError> {
+        if base < self.start(self.lines - 1) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "line offsets moved backwards",
+            )
+            .into());
+        }
+        base.checked_add(count as u64).ok_or(CoreError::TooLarge)
+    }
+
+    /// Append an ASCII-compatible span. A failed extension leaves the
+    /// previous line ranges intact, including the old last line.
+    pub fn extend(&mut self, appended: &[u8], base_offset: u64) -> Result<(), CoreError> {
+        let end = self.checked_end(base_offset, appended.len())?;
+        let previous = self.lines;
+        for i in memchr::memchr_iter(b'\n', appended) {
+            if let Err(e) = self.push(base_offset + i as u64 + 1) {
+                self.rollback_append(previous, self.file_size);
+                return Err(e);
+            }
+        }
+        self.file_size = end;
+        Ok(())
+    }
+
+    /// Scan aligned UTF-16 code units, preserving a split unit across reads.
+    /// The even base position includes a pending byte, when present.
     pub fn extend_u16(
         &mut self,
         appended: &[u8],
@@ -89,20 +207,22 @@ impl LineIndex {
         carry: &mut Option<u8>,
     ) -> Result<(), CoreError> {
         let buffered = usize::from(carry.is_some());
-        let end = checked_size(base_offset, appended.len().saturating_add(buffered))?;
+        let end = self.checked_end(base_offset, appended.len().saturating_add(buffered))?;
         if appended.is_empty() {
             return Ok(());
         }
-        let pair = if little_endian { pattern.to_le_bytes() } else { pattern.to_be_bytes() };
-        if let Some(first) = carry.take() {
-            if [first, appended[0]] == pair {
-                self.offsets.push((base_offset + 2) as u32);
-            }
+        let pair = if little_endian {
+            pattern.to_le_bytes()
+        } else {
+            pattern.to_be_bytes()
+        };
+        let previous = self.lines;
+        if carry.is_some_and(|first| [first, appended[0]] == pair) {
+            self.push(base_offset + 2)?;
         }
         let bytes = &appended[buffered..];
         let start = base_offset + (2 * buffered) as u64;
-        // LF is rare in log text, NUL is common in UTF-16. Scan for the
-        // nonzero byte first and only inspect aligned candidate pairs.
+        // Scan for the nonzero byte first. A NUL is very common in UTF-16.
         let at = usize::from(pair[0] == 0);
         for p in memchr::memchr_iter(pair[at], bytes) {
             if p % 2 != at {
@@ -110,108 +230,85 @@ impl LineIndex {
             }
             let i = p - at;
             if bytes.get(i..i + 2) == Some(&pair[..]) {
-                self.offsets.push((start + i as u64 + 2) as u32);
+                if let Err(e) = self.push(start + i as u64 + 2) {
+                    self.rollback_append(previous, self.file_size);
+                    return Err(e);
+                }
             }
         }
-        if !bytes.len().is_multiple_of(2) {
-            *carry = bytes.last().copied();
-        }
+        *carry = if bytes.len().is_multiple_of(2) {
+            None
+        } else {
+            bytes.last().copied()
+        };
         self.file_size = end - u64::from(carry.is_some());
         Ok(())
     }
 
-    /// Restore the previous tail if a later chunk failed during one poll.
     pub(super) fn rollback_append(&mut self, lines: usize, size: u64) {
-        self.offsets.truncate(lines);
+        self.groups.truncate(lines.div_ceil(GROUP));
+        self.groups[(lines - 1) / GROUP].truncate((lines - 1) % GROUP + 1);
+        self.lines = lines;
         self.file_size = size;
     }
 
-    /// Pin the indexed span to the real file size (end of background indexing;
-    /// during streaming `file_size` trails at the last consumed byte).
     pub fn set_file_size(&mut self, size: u64) {
         self.file_size = size;
     }
 }
 
-/// Build a line index from a full in-memory buffer (tests + CLI convenience).
 pub fn build(data: &[u8]) -> Result<LineIndex, CoreError> {
-    let mut b = LineIndexBuilder::new(data.len() as u64);
-    b.push_chunk(data);
-    b.finish()
+    let mut index = LineIndex::empty();
+    index.extend(data, 0)?;
+    Ok(index)
 }
 
-/// Build a UTF-16 line index: only 16-bit code units equal to `pattern`
-/// (0x000A = LF) that sit at an EVEN byte offset count as line breaks.
-/// Guards against `0x0A` appearing as the high byte of an unrelated code unit.
 pub fn build_aligned(
     data: &[u8],
     pattern: u16,
     little_endian: bool,
 ) -> Result<LineIndex, CoreError> {
-    let mut offsets: Vec<u32> = vec![0];
-    let mut i = 0usize;
-    while i + 1 < data.len() {
-        // i is always even here; only aligned code units are considered.
-        let unit = if little_endian {
-            u16::from_le_bytes([data[i], data[i + 1]])
-        } else {
-            u16::from_be_bytes([data[i], data[i + 1]])
-        };
-        if unit == pattern {
-            let next = (i + 2) as u64;
-            if next > u32::MAX as u64 {
-                return Err(CoreError::TooLarge);
-            }
-            offsets.push(next as u32);
-        }
-        i += 2;
-    }
-    Ok(LineIndex {
-        offsets,
-        file_size: data.len() as u64,
-    })
+    let mut index = LineIndex::empty();
+    index.extend_u16(data, 0, pattern, little_endian, &mut None)?;
+    index.set_file_size(data.len() as u64);
+    Ok(index)
 }
 
-/// Streaming builder fed fixed-size chunks (8MB in the app). Produces the same
-/// offsets as `build` for the concatenated bytes (pinned by test).
+/// Streaming builder over a known file size. Reject a truncated or growing
+/// input instead of inventing the byte range of its last line.
 pub struct LineIndexBuilder {
-    offsets: Vec<u32>,
-    abs_pos: u64, // absolute offset of the next unread byte (cumulative)
+    index: LineIndex,
     file_size: u64,
-    overflow: bool, // a line start exceeded u32 range (=> file too large to index)
+    error: Option<CoreError>,
 }
 
 impl LineIndexBuilder {
     pub fn new(file_size: u64) -> Self {
         Self {
-            offsets: vec![0],
-            abs_pos: 0,
+            index: LineIndex::empty(),
             file_size,
-            overflow: false,
+            error: None,
         }
     }
 
     pub fn push_chunk(&mut self, bytes: &[u8]) {
-        for local in memchr::memchr_iter(b'\n', bytes) {
-            let nl_abs = self.abs_pos + local as u64; // position of the 0x0A byte
-            let start = nl_abs + 1; // first byte of the next line
-            if start > u32::MAX as u64 {
-                self.overflow = true;
-            } else {
-                self.offsets.push(start as u32);
-            }
+        if self.error.is_none() {
+            self.error = self.index.extend(bytes, self.index.file_size).err();
         }
-        self.abs_pos += bytes.len() as u64;
     }
 
     pub fn finish(self) -> Result<LineIndex, CoreError> {
-        if self.overflow || self.file_size > u32::MAX as u64 {
-            return Err(CoreError::TooLarge);
+        if let Some(e) = self.error {
+            return Err(e);
         }
-        Ok(LineIndex {
-            offsets: self.offsets,
-            file_size: self.file_size,
-        })
+        if self.index.file_size != self.file_size {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "index size differs from source",
+            )
+            .into());
+        }
+        Ok(self.index)
     }
 }
 
@@ -219,8 +316,8 @@ impl LineIndexBuilder {
 mod tests {
     use super::*;
 
-    fn offs(idx: &LineIndex) -> Vec<u32> {
-        idx.offsets().to_vec()
+    fn offs(idx: &LineIndex) -> Vec<u64> {
+        idx.offsets().collect()
     }
 
     #[test]
@@ -268,12 +365,83 @@ mod tests {
     }
 
     #[test]
-    fn builder_rejects_file_beyond_u32_range() {
-        // A >4GB file cannot be indexed with u32 offsets; finish must refuse
-        // rather than silently truncate. Constructed without allocating 4GB.
-        let mut b = LineIndexBuilder::new(u32::MAX as u64 + 1);
-        b.push_chunk(b"just some bytes\n");
-        assert!(matches!(b.finish(), Err(CoreError::TooLarge)));
+    fn builder_rejects_incomplete_source() {
+        let mut b = LineIndexBuilder::new(5);
+        b.push_chunk(b"a\n");
+        assert!(matches!(b.finish(), Err(CoreError::Io(_))));
+    }
+
+    #[test]
+    fn mixed_width_positions_cross_4gib_and_rollback() {
+        let boundary = 1_u64 << 32;
+        let mut idx = build(b"a\nb\nc").unwrap();
+        idx.extend(b"\n", 70_000).unwrap();
+        idx.extend(b"A\nB\nC", boundary - 2).unwrap();
+        assert_eq!(offs(&idx), [0, 2, 4, 70_001, boundary, boundary + 2]);
+        assert_eq!(idx.line_at_byte(boundary - 1), 3);
+        assert_eq!(idx.line_at_byte(boundary), 4);
+        assert_eq!(idx.line_range(4), Some((boundary, boundary + 2)));
+        assert_eq!(idx.line_range(5), Some((boundary + 2, boundary + 3)));
+        idx.rollback_append(3, 5);
+        idx.extend(b"d\neee\n", 5).unwrap();
+        assert_eq!(offs(&idx), [0, 2, 4, 7, 11]);
+    }
+
+    #[test]
+    fn uniform_records_need_no_per_line_offset_table() {
+        let mut idx = build(&b"123456789\n".repeat(10_000)).unwrap();
+        assert!(idx
+            .groups
+            .iter()
+            .all(|b| matches!(b.positions, Positions::Stride(_))));
+        assert_eq!(idx.groups.len(), 10_001usize.div_ceil(GROUP));
+        idx.extend(b"now a longer record\n", 100_000).unwrap();
+        assert!(matches!(
+            idx.groups.last().unwrap().positions,
+            Positions::Small(_)
+        ));
+        assert_eq!(idx.line_range(10_000), Some((100_000, 100_020)));
+    }
+
+    #[test]
+    fn every_group_preserves_absolute_ranges_and_binary_search() {
+        let mut idx = LineIndex::empty();
+        let mut expected = vec![0_u64];
+        let mut base = 5_u64 << 30;
+        for i in 0..(GROUP * 5 + 19) {
+            base += (i * 83 % (if i >= 2 * GROUP { 9000 } else { 140 })) as u64;
+            idx.extend(b"\n", base).unwrap();
+            base += 1;
+            expected.push(base);
+        }
+        assert_eq!(offs(&idx), expected);
+        for (i, w) in expected.windows(2).enumerate() {
+            assert_eq!(idx.line_at_byte(w[0]), i);
+            assert_eq!(idx.line_at_byte(w[1] - 1), i);
+            assert_eq!(idx.line_range(i), Some((w[0], w[1])));
+        }
+        idx.rollback_append(GROUP - 1, expected[GROUP - 1] - 1);
+        idx.extend(b"\n\n", expected[GROUP - 1] - 1).unwrap();
+        assert_eq!(
+            idx.line_range(GROUP - 1),
+            Some((expected[GROUP - 1], expected[GROUP - 1] + 1))
+        );
+    }
+
+    #[test]
+    fn split_utf16_newline_straddles_four_gib() {
+        for le in [true, false] {
+            let mut idx = LineIndex::empty();
+            let mut carry = None;
+            let lf = if le { [10, 0] } else { [0, 10] };
+            let base = (1_u64 << 32) - 2;
+            idx.extend_u16(&lf[..1], base, 10, le, &mut carry).unwrap();
+            assert_eq!(carry, Some(lf[0]));
+            idx.extend_u16(&lf[1..], base, 10, le, &mut carry).unwrap();
+            idx.extend_u16(&lf, base + 2, 10, le, &mut carry).unwrap();
+            assert_eq!(offs(&idx), [0, base + 2, base + 4]);
+            assert_eq!(idx.file_size(), base + 4);
+        }
     }
 
     #[test]
@@ -348,7 +516,7 @@ mod tests {
     fn extend_overflow_rejected() {
         let mut idx = build(b"").unwrap();
         assert!(matches!(
-            idx.extend(b"\n", u32::MAX as u64),
+            idx.extend(b"\n", u64::MAX),
             Err(CoreError::TooLarge)
         ));
     }
@@ -368,12 +536,13 @@ mod extend_u16_tests {
         let mut i = 0usize;
         while i < data.len() {
             let end = (i + chunk).min(data.len());
-            idx.extend_u16(&data[i..end], base, 0x000A, le, &mut carry).unwrap();
+            idx.extend_u16(&data[i..end], base, 0x000A, le, &mut carry)
+                .unwrap();
             base = idx.file_size();
             i = end;
         }
         idx.set_file_size(data.len() as u64);
-        assert_eq!(idx.offsets(), whole.offsets(), "le={le} chunk={chunk}");
+        assert!(idx.offsets().eq(whole.offsets()), "le={le} chunk={chunk}");
         assert_eq!(idx.file_size(), whole.file_size());
     }
 
@@ -401,7 +570,9 @@ mod extend_u16_tests {
     fn overflow_does_not_consume_the_carried_byte_or_modify_offsets() {
         let mut idx = LineIndex::empty();
         let mut carry = Some(10);
-        assert!(idx.extend_u16(&[0, 0], u32::MAX as u64 - 1, 10, true, &mut carry).is_err());
+        assert!(idx
+            .extend_u16(&[0, 0], u64::MAX - 1, 10, true, &mut carry)
+            .is_err());
         assert_eq!(carry, Some(10));
         assert_eq!(idx, LineIndex::empty());
         assert!(idx.extend(b"\n", u64::MAX).is_err());
@@ -414,12 +585,14 @@ mod extend_u16_tests {
         // the carry is consumed by the second chunk.
         let mut idx = LineIndex::empty();
         let mut carry: Option<u8> = None;
-        idx.extend_u16(&[0x41, 0x42, 0x0A], 0, 0x000A, true, &mut carry).unwrap();
+        idx.extend_u16(&[0x41, 0x42, 0x0A], 0, 0x000A, true, &mut carry)
+            .unwrap();
         assert_eq!(carry, Some(0x0A));
-        idx.extend_u16(&[0x00, 0x41], 2, 0x000A, true, &mut carry).unwrap();
+        idx.extend_u16(&[0x00, 0x41], 2, 0x000A, true, &mut carry)
+            .unwrap();
         // 0x41 is a lone odd tail byte: parked in the carry, not consumed.
         assert_eq!(carry, Some(0x41));
         assert_eq!(idx.file_size(), 4);
-        assert_eq!(idx.offsets(), vec![0, 4]);
+        assert!(idx.offsets().eq([0, 4]));
     }
 }

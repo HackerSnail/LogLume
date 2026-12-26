@@ -4792,6 +4792,9 @@ class BlockedReason extends Error {}
 /** Fetch these 0-based indices as 1-based `LogLine`s (skips unreadable ones). */
 async function loadLogLines(docId: number, indices: number[]): Promise<LogLine[]> {
   const res = await fetchLines(docId, indices);
+  if (res.lines.some((line) => line.sourceBytes != null)) {
+    throw new BlockedReason("所选范围含超长行，无法发送完整内容，请缩小范围");
+  }
   const byIndex = new Map(res.lines.map((l) => [l.index, l.text]));
   const out: LogLine[] = [];
   for (const i of indices) {

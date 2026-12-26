@@ -231,6 +231,19 @@ fn invalid_options_fail_before_open_or_save() {
 }
 
 #[test]
+fn streamed_head_normalizes_a_split_crlf_and_preserves_interior_cr() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("long-lines.log");
+    let before = "x".repeat(256 * 1024 - 1);
+    let middle = "y".repeat(256 * 1024 - 2);
+    fs::write(&file, format!("{before}\r\n{middle}\r🚗\nend")).unwrap();
+    let output = lumelog().args(["open", "--file"]).arg(file).args(["--head", "3"]).output().unwrap();
+    assert!(output.status.success());
+    let all = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(all.split_once('\n').unwrap().1, format!("{before}\n{middle}\r🚗\nend\n"));
+}
+
+#[test]
 fn tail_ignores_only_the_phantom_line_and_preserves_real_blank_lines() {
     let path = std::env::temp_dir().join(format!("lumelog-tail-{}.log", std::process::id()));
     for (text, n, expected) in [

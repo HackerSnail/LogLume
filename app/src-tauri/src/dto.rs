@@ -44,6 +44,8 @@ pub struct ChunkPayload {
     pub start_line: u64,
     pub text: String,
     pub invalid_count: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clipped: Vec<(u32, u64)>,
 }
 
 /// Progress of the background index build (`on_index_progress`).
@@ -504,6 +506,8 @@ pub struct FilterStats {
 pub struct IndexedText {
     pub index: u32,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_bytes: Option<u64>,
 }
 
 /// Payload of `doc_lines_at` (`on_data`) — a sparse subset of line texts.

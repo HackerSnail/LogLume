@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-27 — 支持越过 4 GiB 的日志，压缩行索引并限制只读预览内存
+
+**Files:** `crates/lumelog-core/src/{bin/lumelog,doc/file,doc/line_index,doc/mod,doc/text,encoding/mod,error}.rs`、`crates/lumelog-core/tests/cli_smoke.rs`、`app/src-tauri/src/{commands,dto}.rs`、`app/frontend/src/{ipc,ipc-doc.test,listview,listview-dom.test,main}.ts`、`app/frontend/src/styles.css`、`README.md`、`docs/features.md`、`CHANGELOG.md`。
+**Why:** 去掉 32 位字节偏移导致的 4 GiB 拒绝，按 256 行一组保存 64 位基址及步长或按需扩宽的相对偏移。`LineIndex::offsets` 现在迭代绝对 u64 位置。行数仍受 32 位协议和内存限制。只读窗口限制源字节数并标出超长记录，编辑器拒收裁剪数据。解析按字节和行数双重分块，命令行首尾逐块解码完整记录，处理跨块 CRLF 与正文 BOM。
+**验证:** Windows 上 release CLI 打开等长 4,294,967,439 字节和变长 4,311,744,531 字节合成日志，两者都是 33,554,434 行，峰值工作集约 20、89 MiB。等长样本越过 4 GiB 后定位到故障码。独立 WebView2 调试版约 0.27 秒显示首屏、15.6 秒完成索引，跳到 25,000,001 行、逐行键盘导航、末行和追加跟随到 33,554,435 行通过。单行 212,992,025 字节实测只在该行显示预览标记，左右相邻行完整，CLI 输出全部三行的 SHA-256 与预期一致。`mixed_width_positions_cross_4gib_and_rollback`、`split_utf16_newline_straddles_four_gib`、`streamed_head_normalizes_a_split_crlf_and_preserves_interior_cr`、`listview-dom.test.ts` 等通过。`cargo test --locked --workspace` 524 通过、1 个手动基准忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings`、前端 `npm run build`、`npm test`（387 例）通过。未实测 macOS/Linux 和数十亿行。
+
 ## 2026-12-27 — 跨编码分块搜索，保留原文件字节坐标并省去 CLI 预建索引
 
 **Files:** `crates/lumelog-core/src/{bin/lumelog,doc/file,encoding/mod,search,search/offsets}.rs`、`crates/lumelog-core/tests/cli_smoke.rs`、`README.md`、`CHANGELOG.md`。

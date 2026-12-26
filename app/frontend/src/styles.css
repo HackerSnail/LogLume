@@ -2679,6 +2679,16 @@ html[data-tauri-platform="mac"] .win-btns {
   padding: 0 12px 0 0;
   color: var(--text-editor);
 }
+.list-clipped {
+  align-self: center;
+  margin-right: 8px;
+  padding: 0 5px;
+  color: var(--accent);
+  background: var(--hover);
+  border-radius: 3px;
+  font: 11px/16px var(--font-ui);
+  user-select: none;
+}
 .list-pending {
   color: var(--muted);
   font-style: italic;

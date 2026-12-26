@@ -22,11 +22,7 @@ use lumelog_core::encoding::EncodingLabel;
 use lumelog_core::error::CoreError;
 use lumelog_core::search::{search_stream_capped, Match, Mode, SearchQuery};
 
-/// Open size cap: reject a >4 GiB file at stat time, before reading anything.
-/// This mirrors the shell's `u32::MAX` line-index ceiling (`validate_open_path`)
-/// so the CLI fast-rejects oversized files instead of scanning them whole only
-/// to fail at `LineIndexBuilder::finish` (final-review N-3).
-const SIZE_LIMIT: u64 = u32::MAX as u64;
+use lumelog_core::doc::file::MAX_DOCUMENT_BYTES as SIZE_LIMIT;
 
 const USAGE: &str = "usage: lumelog <open|search|save> --file PATH [options]\n\
        open   [--encoding LABEL] [--line-count | --head N | --tail N]\n\
@@ -252,19 +248,37 @@ fn cmd_open(args: &Args, out: &mut impl Write) -> Result<(), CliError> {
     if let Some(n) = count {
         // The editor counts the empty caret line after a final LF. A tail
         // preview should still end with the last actual record.
-        let (mut start, end) = if preview == "tail" {
+        let (start, end) = if preview == "tail" {
             let end = doc.record_count();
             (end.saturating_sub(n), end)
         } else {
             (0, n.min(doc.line_count()))
         };
-        while start < end {
-            let rows = (end - start).min(1024);
-            let chunk = doc.chunk_at(start, rows)?;
-            for line in chunk.text.split('\n').take(rows) {
-                writeln!(out, "{}", line.strip_suffix('\r').unwrap_or(line))?;
+        if start < end {
+            let mut pending_cr = false;
+            let mut written = 0;
+            doc.stream_text(start, end - start, |part| {
+                if part.is_empty() { return Ok(()); }
+                if pending_cr && !part.starts_with('\n') {
+                    out.write_all(b"\r")?;
+                }
+                pending_cr = part.ends_with('\r');
+                let body = part.strip_suffix('\r').unwrap_or(part);
+                for segment in body.split_inclusive('\n') {
+                    if let Some(line) = segment.strip_suffix('\n') {
+                        writeln!(out, "{}", line.strip_suffix('\r').unwrap_or(line))?;
+                        written += 1;
+                    } else {
+                        out.write_all(segment.as_bytes())?;
+                    }
+                }
+                Ok(())
+            })?;
+            // The final record can be unterminated. --head also counts the
+            // editor's empty last line when the file ends with an LF.
+            for _ in written..end - start {
+                writeln!(out)?;
             }
-            start += rows;
         }
     }
     Ok(())

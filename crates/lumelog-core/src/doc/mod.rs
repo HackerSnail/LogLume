@@ -6,9 +6,11 @@ pub mod file;
 pub mod line_index;
 mod output;
 pub mod save;
+mod text;
 
 pub use chunk::{build_chunk, Chunk, CharMap, LogicalLine};
 pub use file::{build_index_with_progress, validate_open_path, AppendOutcome, DocFile};
 pub use line_index::{build, build_aligned, LineIndex, LineIndexBuilder};
 pub use output::OutputTarget;
+pub use text::{TextWindow, MAX_TEXT_BYTES};
 pub use save::{detect_eol, save_text, EolStyle, OverwritePolicy, SaveOptions, SaveReport};

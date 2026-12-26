@@ -36,15 +36,14 @@ use crate::mf4::{
 use crate::watch::{AppWatch, ExternalEvent, WatchStatus};
 use crate::state::AppDocs;
 
-/// 4 GiB u32 line-index ceiling (spec §4.1/A9). `validate_open_path` rejects at
-/// the stat stage — zero I/O — with the `too_large` code before any read, matching
-/// the `DocFile::open` size gate and the byte-identical `file_size > u32::MAX`
-/// check inside `LineIndexBuilder::finish` (`CoreError::TooLarge`).
-const SIZE_LIMIT: u64 = u32::MAX as u64;
+use lumelog_core::doc::file::MAX_DOCUMENT_BYTES as SIZE_LIMIT;
 /// Edit/read-only split (spec §4.3/A1): files up to 200 MiB mount in CodeMirror;
 /// larger open in the read-only virtual list (Task 10). The shell owns this
 /// threshold and returns it as `DocInfo.mode` so the front end never re-derives it.
-const EDIT_THRESHOLD: u64 = 200 * 1024 * 1024;
+const EDIT_THRESHOLD: u64 = lumelog_core::doc::MAX_TEXT_BYTES;
+/// Budget for visible text only. Full document and export paths never clip.
+const PREVIEW_BYTES: usize = 4 * 1024 * 1024;
+const PREVIEW_LINE_BYTES: usize = 128 * 1024;
 /// Hard cap on a single `doc_chunk` request. The read-only list requests at most
 /// `viewport + 2*OVERSCAN` lines (a few hundred), and edit-mode `loadAllText`
 /// pages in blocks of 20 000, so no legitimate caller exceeds this. The cap is
@@ -190,7 +189,7 @@ fn document_info(doc_id: u64, doc: &DocFile) -> DocInfo {
         encoding: doc.encoding().as_str().to_string(),
         eol: eol_str(doc.eol_style()),
         mode: mode_str(size),
-        line_count_estimate: if doc.index_done() { lines } else { lines.max(size / 32) },
+        line_count_estimate: if doc.index_done() { lines } else { lines.max(size / 32).min(u32::MAX as u64) },
         total_lines: doc.index_done().then_some(lines),
     }
 }
@@ -375,6 +374,7 @@ pub fn doc_chunk(
     doc_id: u64,
     line_start: u32,
     line_count: u32,
+    preview: Option<bool>,
     on_data: Channel<ChunkPayload>,
 ) -> Result<(), IpcError> {
     let doc_arc = state
@@ -389,14 +389,18 @@ pub fn doc_chunk(
             format!("line_count {line_count} exceeds chunk cap {MAX_CHUNK_LINES}"),
         ));
     }
-    let chunk = doc
-        .chunk_at(line_start as usize, line_count as usize)
-        .map_err(IpcError::from_core)?;
+    let (first, count) = (line_start as usize, line_count as usize);
+    let chunk = if preview.unwrap_or(false) {
+        doc.preview_at(first, count, PREVIEW_BYTES.min(count.saturating_mul(PREVIEW_LINE_BYTES)))
+    } else {
+        doc.text_at(first, count)
+    }.map_err(IpcError::from_core)?;
     on_data
         .send(ChunkPayload {
-            start_line: chunk.start_line as u64,
+            start_line: first as u64,
             text: chunk.text,
             invalid_count: chunk.invalid_count as u64,
+            clipped: chunk.clipped,
         })
         .map_err(|e| IpcError::new("io", e.to_string()))?;
     Ok(())
@@ -645,12 +649,13 @@ fn recode_document(
         doc.set_encoding(label).map_err(IpcError::from_core)?;
     }
     let first = (line_start as usize).min(doc.line_count() - 1);
-    let chunk = doc.chunk_at(first, line_count as usize).map_err(IpcError::from_core)?;
+    let chunk = doc.text_at(first, line_count as usize).map_err(IpcError::from_core)?;
     on_data
         .send(ChunkPayload {
-            start_line: chunk.start_line as u64,
+            start_line: first as u64,
             text: chunk.text,
             invalid_count: chunk.invalid_count as u64,
+            clipped: chunk.clipped,
         })
         .map_err(|e| IpcError::new("io", e.to_string()))?;
 
@@ -841,7 +846,7 @@ fn chunk_to_lines(base: usize, text: &str) -> Vec<Line> {
 /// whole file over"). Pulls one `MAX_CHUNK_LINES` window at a time from the
 /// document, so peak memory is a single chunk regardless of file size — the
 /// eager `Vec` of every line is gone. The `Arc<Mutex<..>>` is locked only for the
-/// duration of each `chunk_at`, released before the source consumes the buffer.
+/// duration of each read, released before the source consumes the buffer.
 pub struct DocLines {
     doc: Arc<Mutex<DocFile>>,
     total: usize,
@@ -873,15 +878,16 @@ impl DocLines {
             self.buf = Vec::new().into_iter();
             return;
         }
-        let count = (MAX_CHUNK_LINES as usize).min(self.total - self.start);
-        let chunk = {
+        let wanted = (MAX_CHUNK_LINES as usize).min(self.total - self.start);
+        let (count, chunk) = {
             let mut g = self.doc.lock().unwrap_or_else(|p| p.into_inner());
-            g.chunk_at(self.start, count)
+            let count = g.lines_fitting(self.start, wanted, 8 * 1024 * 1024);
+            (count, g.text_at(self.start, count))
         };
         match chunk {
             Ok(c) => {
+                self.buf = chunk_to_lines(self.start, &c.text).into_iter();
                 self.start += count;
-                self.buf = chunk_to_lines(c.start_line, &c.text).into_iter();
             }
             Err(_) => {
                 self.read_failed.store(true, Ordering::Relaxed);
@@ -2468,7 +2474,7 @@ mod export_cmd_tests {
 }
 
 /// Gather decoded text for a sparse, ascending set of 0-based line indices.
-/// Each line is fetched with `chunk_at(i, 1)` and stripped of its trailing
+/// Each line is fetched in a bounded preview and stripped of its trailing
 /// terminator exactly like the front end's `loadWindow` (`\n` then `\r`), so the
 /// cu16 highlight ranges `filter_run` produced line up with this text
 /// character-for-character. Only the requested lines are resident — never the
@@ -2485,17 +2491,18 @@ fn gather_lines(doc: &mut DocFile, indices: &[u32]) -> Result<LineContentPayload
     }
     let mut lines = Vec::with_capacity(indices.len());
     let mut invalid = 0usize;
+    let budget = (PREVIEW_BYTES / indices.len().max(1)).min(PREVIEW_LINE_BYTES);
     for &idx in indices {
-        let chunk = doc.chunk_at(idx as usize, 1).map_err(IpcError::from_core)?;
+        let chunk = doc.preview_at(idx as usize, 1, budget).map_err(IpcError::from_core)?;
         invalid += chunk.invalid_count;
         let mut text = chunk.text;
         if text.ends_with('\n') {
             text.pop();
+            if text.ends_with('\r') { text.pop(); }
         }
-        if text.ends_with('\r') {
-            text.pop();
-        }
-        lines.push(IndexedText { index: idx, text });
+        lines.push(IndexedText {
+            index: idx, text, source_bytes: chunk.clipped.first().map(|&(_, size)| size),
+        });
     }
     Ok(LineContentPayload {
         lines,
@@ -2556,6 +2563,18 @@ mod doc_lines_at_tests {
         let (_k, mut doc) = doc_of("one\r\ntwo\r\n");
         let p = gather_lines(&mut doc, &[1]).unwrap();
         assert_eq!(p.lines[0].text, "two", "no trailing CR");
+    }
+
+    #[test]
+    fn gather_lines_marks_giant_previews_and_keeps_standalone_carriage_returns() {
+        let text = format!("start\n{}\nlast\r", "🚗".repeat(PREVIEW_LINE_BYTES));
+        let (_k, mut doc) = doc_of(&text);
+        let p = gather_lines(&mut doc, &[1, 2]).unwrap();
+        assert_eq!(p.lines[0].source_bytes, Some(4 * PREVIEW_LINE_BYTES as u64 + 1));
+        assert_eq!(p.lines[0].text.len(), PREVIEW_LINE_BYTES);
+        assert_eq!(p.lines[1].text, "last\r");
+        assert!(p.lines[1].source_bytes.is_none());
+        assert_eq!(p.invalid_count, 0);
     }
 
     #[test]

@@ -7,7 +7,7 @@ pub enum CoreError {
     #[error("io error: {0}")]
     Io(#[from] io::Error),
 
-    #[error("file too large (exceeds 4GB u32 index limit or configured size limit)")]
+    #[error("file, line count or requested chunk exceeds the supported limit")]
     TooLarge,
 
     #[error("line index out of range")]

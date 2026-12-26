@@ -29,7 +29,7 @@ VS Code 功能全，但启动和内存开销大，打开 GB 级日志容易把�
 
 ### 功能亮点
 
-* **超大日志**：分块解码 + LRU 缓存 + 后台流式行索引，虚拟列表只取当前窗口；大于 200MB 自动进入只读，不会把整个文件读进内存。超长日志、报文和插件表格可用滚动条或 `End` 到达最后一行，滚轮仍按原行高移动。CHANGELOG 里记过一次 CLI 基准：971,234,620 字节 / 16,777,217 行合成日志，release 构建含行索引约 590 ms。UI 首屏走流式索引，和这个 CLI 口径不是一回事。
+* **超大日志**支持超过 4 GiB 的文件。超过 200 MiB 自动进入只读，后台分组建立行索引，边读边显示。虚拟列表只取当前窗口，遇到异常长的记录会标明仅预览行首。滚动条或 `End` 可到达最后一行，滚轮仍按原行高移动。
 * **工控编码**：UTF-8 / UTF-16、GBK / GB18030 / Big5 / Shift-JIS、EUC-JP / KR、KOI8-R / U 自动识别与切换，编码和行尾在保存、导出时保持一致。设备与 ECU 导出的老编码日志不用先转码。
 * **CAN 与测量数据**：DBC 导入与信号解码，candump / ASC / 正则 / CAN FD / BLF 报文源，MF4（MDF4）测量数据的表格与波形视图，报文过滤及 CSV / JSONL 导出。
 * **本地图片转文字**可从工控工具或命令面板打开。Windows 使用系统 OCR，macOS 10.15 起可用 Vision，自动模式在系统引擎不可用或未识别出文字时尝试本机的 PP-ONNX 离线组件。点击原图定位识别格，核对低置信度和类型异常，勾选行列后复制，或新建 TSV、CSV、对齐文本和普通文本文档。
@@ -176,7 +176,7 @@ The full feature list is in [docs/features.md](docs/features.md), design notes i
 
 ### Highlights
 
-* **Huge logs**: chunked decoding, an LRU cache and a background streaming line index feed a virtualized list that renders only the current window. Files above 200 MB switch to read-only instead of being loaded into memory. The scrollbar and `End` reach the last row of long logs, CAN frames and parser tables even beyond browser layout limits. One CLI benchmark recorded in CHANGELOG: 971,234,620 bytes / 16,777,217 lines of synthetic log, about 590 ms in a release build including index construction. The UI uses streaming indexing for first paint, so the two numbers measure different paths.
+* **Huge logs** can exceed 4 GiB. Files above 200 MiB open read-only with a compact background index and a virtualized view. Unusually long records are marked when the viewer shows only a prefix. The scrollbar and `End` reach the final row even beyond browser layout limits.
 * **Industrial encodings**: auto-detect and switch between UTF-8 / UTF-16, GBK / GB18030 / Big5 / Shift-JIS, EUC-JP / KR and KOI8-R / U. Encoding and line endings survive save and export, so logs from devices and ECUs need no pre-conversion.
 * **CAN and measurement data**: DBC import and signal decoding; candump / ASC / regex / CAN FD / BLF message sources; MF4 (MDF4) tables and waveform views; message filtering and CSV / JSONL export.
 * **Offline OCR** uses the Windows OCR engine or Apple Vision on macOS 10.15 and later. Auto mode tries the local PP-ONNX component if system recognition fails or finds no text. Review recognized cells alongside the source image, flag suspicious numeric values, and extract selected rows and columns as TSV, CSV or text.

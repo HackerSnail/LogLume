@@ -15,6 +15,9 @@ use crate::doc::save::{detect_eol, EolStyle};
 use crate::encoding::{self, EncodingLabel};
 use crate::error::{CoreError, OpenReject};
 
+/// Raw sizes travel through numeric IPC fields to a JavaScript client.
+pub const MAX_DOCUMENT_BYTES: u64 = (1 << 53) - 1;
+
 /// Upper bound on the decoded-chunk cache, per spec §4.2.
 const CACHE_LIMIT_BYTES: usize = 64 * 1024 * 1024;
 /// Streaming read granularity for index building and chunk reads.
@@ -108,13 +111,13 @@ impl DocFile {
     fn from_file(path: &Path, mut file: File, size_limit: u64) -> Result<DocFile, CoreError> {
         let meta = file.metadata()?;
         let size = meta.len();
-        if size > size_limit || size > u32::MAX as u64 {
+        if size > size_limit || size > MAX_DOCUMENT_BYTES {
             return Err(CoreError::TooLarge);
         }
         let mtime = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
 
         // Detect from the leading window (spec §5.2: first up-to-64KB).
-        let head = read_at(&mut file, 0, (size as usize).min(64 * 1024))?;
+        let head = read_at(&mut file, 0, size.min(64 * 1024) as usize)?;
         let label = encoding::detect(&head);
         // Record the dominant line-ending style from the decoded leading window
         // (spec §4.4: on open we detect CRLF/LF and store it as document metadata).
@@ -207,7 +210,7 @@ impl DocFile {
     }
     /// Indexed records, excluding the editor's empty last line at EOF.
     pub fn record_count(&self) -> usize {
-        let empty_last = self.index.offsets().last().is_some_and(|&p| p as u64 == self.index.file_size());
+        let empty_last = self.index.offsets().next_back() == Some(self.index.file_size());
         self.line_count() - usize::from(empty_last)
     }
     pub fn size(&self) -> u64 {
@@ -240,7 +243,7 @@ impl DocFile {
         if new_size < self.size {
             return Ok(AppendOutcome::Rotated);
         }
-        if new_size > u32::MAX as u64 {
+        if new_size > MAX_DOCUMENT_BYTES {
             return Err(CoreError::TooLarge);
         }
         let changed = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
@@ -365,7 +368,7 @@ impl DocFile {
     /// A save replaces the file handle. Refresh the entire index state,
     /// including the tail fingerprint, carry and progress counters.
     pub(crate) fn reload_after_save(&mut self, encoding: EncodingLabel) -> Result<(), CoreError> {
-        *self = Self::open_with_encoding(&self.path, u32::MAX as u64, encoding)?;
+        *self = Self::open_with_encoding(&self.path, MAX_DOCUMENT_BYTES, encoding)?;
         Ok(())
     }
 
@@ -404,6 +407,11 @@ impl DocFile {
             .index
             .line_range(line_start + count - 1)
             .ok_or(CoreError::LineOutOfRange)?;
+        // This API materializes a complete decoded chunk and character map.
+        // Very long log records use the bounded display/streaming APIs.
+        if le - ls > super::MAX_TEXT_BYTES {
+            return Err(CoreError::TooLarge);
+        }
         let want = (le - ls) as usize;
         let bytes = read_at(&mut self.file, ls, want)?;
         if bytes.len() != want {
@@ -452,7 +460,7 @@ fn extend_from_file(
     chunk_size: u64,
     on_progress: &mut dyn FnMut(u64),
 ) -> Result<(), CoreError> {
-    if range.end > u32::MAX as u64 {
+    if range.end > MAX_DOCUMENT_BYTES {
         return Err(CoreError::TooLarge);
     }
     let mut off = range.start;
@@ -624,7 +632,7 @@ mod ipc_logic_tests {
 
         // Parity with the whole-buffer builder (same offsets / line count).
         let whole = crate::doc::line_index::build(text.as_bytes()).unwrap();
-        assert_eq!(idx.offsets(), whole.offsets());
+        assert!(idx.offsets().eq(whole.offsets()));
         assert_eq!(idx.line_count(), whole.line_count());
 
         // Strictly increasing, terminates exactly at EOF size, more than one step.

@@ -17,6 +17,32 @@ function list(lines: string[]) {
 }
 
 describe("read-only document updates", () => {
+  it("marks only clipped rows, keeping the badge outside the line and its highlight offsets", async () => {
+    const view = new ListView({
+      docId: 5, totalLines: () => 3, indexedLines: () => 3,
+      loadWindow: async () => ({
+        first: 0, lines: ["OK", "abc", "tail"], invalidCount: 0, clipped: [[1, 5_000_000_000]],
+      }),
+      loadLines: async () => ({
+        lines: [{ index: 1, text: "abc", sourceBytes: 5_000_000_000 }], invalidCount: 0,
+      }),
+    });
+    await Promise.resolve();
+    const check = () => {
+      const badge = view.root.querySelector(".list-clipped") as HTMLElement;
+      expect(badge.title).toContain((5_000_000_000).toLocaleString());
+      expect(badge.parentElement?.dataset.line).toBe("1");
+      expect(view.root.querySelectorAll(".list-clipped")).toHaveLength(1);
+      expect(badge.nextElementSibling?.textContent).toBe("abc");
+    };
+    check();
+    view.invalidate(false);
+    view.setView([{ line: 1, ranges: [] }], true, true);
+    await Promise.resolve();
+    check();
+    view.destroy();
+  });
+
   it("jumps to the exact original row in a multi-million-line list and in a sparse result", async () => {
     let total = 3_000_001;
     const loadWindow = vi.fn(async (first: number, count: number) => ({

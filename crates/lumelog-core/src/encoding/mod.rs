@@ -363,6 +363,13 @@ impl IncrementalDecoder {
         })
     }
 
+    /// A range inside a document can begin with U+FEFF as actual content.
+    pub(crate) fn at_offset(label: EncodingLabel, start: u64) -> Result<Self, crate::error::CoreError> {
+        let mut decoder = Self::new(label)?;
+        decoder.bom_done |= start != 0;
+        Ok(decoder)
+    }
+
     pub fn feed(&mut self, bytes: &[u8]) -> DecodeSegment {
         if self.bom_done {
             return self.decode_body(bytes, false);
