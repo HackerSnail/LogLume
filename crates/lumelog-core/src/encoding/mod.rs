@@ -66,7 +66,7 @@ impl EncodingLabel {
     }
 
     /// The `encoding_rs` codec backing this label.
-    fn encoding(self) -> &'static Encoding {
+    pub(crate) fn encoding(self) -> &'static Encoding {
         match self {
             EncodingLabel::Utf8 | EncodingLabel::Utf8Bom => encoding_rs::UTF_8,
             EncodingLabel::Utf16Le => encoding_rs::UTF_16LE,

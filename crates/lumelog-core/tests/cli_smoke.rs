@@ -93,6 +93,42 @@ fn open_line_count_flag_prints_only_count() {
 }
 
 #[test]
+fn search_regex_keeps_utf16_offsets_and_count_when_capped() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("传感器.log");
+    for label in [EncodingLabel::Utf16Le, EncodingLabel::Utf16Be] {
+        let bytes = encode_all(label, "🚗错误-01\r\n设备错误-02\n错误-03").bytes;
+        fs::write(&path, &bytes).unwrap();
+        for cap in [0, 1] {
+            let out = lumelog().args(["search", "--file"]).arg(&path)
+                .args(["--pattern", r"错误-\d+", "--regex", "--max", &cap.to_string()])
+                .output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            let text = String::from_utf8(out.stdout).unwrap();
+            assert_eq!(text.lines().count(), cap + 1);
+            if cap != 0 {
+                assert_eq!(text.lines().next().unwrap(),
+                    r#"{"line":0,"byte_in_line":6,"len":10,"snippet":"🚗错误-01"}"#);
+            }
+            assert!(text.contains(&format!(r#""matches":3,"scanned_bytes":{},"cancelled":false,"truncated":true"#, bytes.len())), "{text}");
+        }
+    }
+}
+
+#[test]
+fn search_accepts_literal_leading_dashes_and_embedded_equals() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("args.log");
+    fs::write(&path, "run --help=v").unwrap();
+    let out = lumelog().args(["search", "--file"]).arg(&path)
+        .args(["--pattern=--help=v", "--max=1"]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains(r#""byte_in_line":4,"len":8"#), "{text}");
+    assert!(text.contains(r#""matches":1"#), "{text}");
+}
+
+#[test]
 fn search_counts_literal_gbk_hits() {
     ensure_sample();
     let out = lumelog()

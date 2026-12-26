@@ -98,10 +98,13 @@ cargo test --workspace
 ```bash
 lumelog open --file bench.log --tail 20
 lumelog search --file bench.log --pattern "传感器异常" --max 10
+lumelog search --file ecu.log --encoding utf16le --regex --pattern "故障码=[0-9]+" --max 0
 lumelog-can decode --log bus.log --format candump --out csv --limit 100 > sample.csv
 lumelog-can decode --log bench.blf --format blf --dbc bench.dbc --out jsonl > frames.jsonl
 lumelog-can decode --log - --format candump --limit 0 < bus.log
 ```
+
+`search` 按文档编码分块匹配，支持 UTF-16 大小端和 GBK 等编码的中文正则。输出行号和行内原文件字节偏移从 0 开始，长度按源文件字节计算。`--max 0` 只计数，`--pattern=-ERR` 可查以短横线开头的内容。跨窗口正则保留 64 KiB 解码文本，超过这个跨度的跨块匹配可能遗漏。
 
 `--tail` 按文件编码读取最后几行，保留实际空行。CAN 命令逐行读取 UTF-8 文件或标准输入，默认预览 20 帧。指定 `--out jsonl` 或 `--out csv` 后默认输出全部帧，也可以用 `--limit` 限制输出。设为 0 时只做统计，CSV 仍保留表头。统计始终覆盖整份输入，写在 JSONL 最后一行或 CSV 的标准错误流中。
 
@@ -236,10 +239,13 @@ Run `cargo build -p lumelog-core -p lumelog-can --bins` at the repository root. 
 ```bash
 lumelog open --file bench.log --tail 20
 lumelog search --file bench.log --pattern "sensor error" --max 10
+lumelog search --file ecu.log --encoding utf16le --regex --pattern "DTC=[0-9]+" --max 0
 lumelog-can decode --log bus.log --format candump --out csv --limit 100 > sample.csv
 lumelog-can decode --log bench.blf --format blf --dbc bench.dbc --out jsonl > frames.jsonl
 lumelog-can decode --log - --format candump --limit 0 < bus.log
 ```
+
+`search` matches decoded text in windows, including regexes over UTF-16 and legacy encodings. Line numbers and byte offsets within lines start at zero. Offsets and lengths refer to the original bytes. Use `--max 0` to count only and `--pattern=-ERR` for a leading dash. Regex matches spanning more than the 64 KiB decoded overlap may be missed at a window boundary.
 
 `--tail` preserves blank records and uses the file's encoding. The CAN decoder streams UTF-8 files or stdin and previews 20 frames by default. With `--out jsonl` or `--out csv`, it prints all frames unless you set `--limit`. A zero limit skips frame output and keeps the CSV header. Totals cover the entire input and appear on the final JSONL line or on stderr for CSV.
 

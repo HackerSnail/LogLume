@@ -33,6 +33,7 @@ const USAGE: &str = "usage: lumelog <open|search|save> --file PATH [options]\n\
        search --pattern STR [--encoding LABEL] [--regex] [--ignore-case] [--max N]\n\
        save   [--encoding LABEL] [--eol LF|CRLF] [--out PATH]   (reads new text from stdin)\n\
        --max 0 counts matches without printing them. --tail ignores a trailing line terminator.\n\
+       Use --pattern=-text to match a leading dash. Positions are zero-based source bytes.\n\
        Use -h or --help for help. Exit status: 0 success, 1 file/engine error, 2 usage error.\n";
 
 /// A CLI failure. `Usage` is a bad or missing argument (exit code 2, the M0
@@ -176,6 +177,11 @@ fn parse(argv: &[String]) -> Option<Args> {
         if !tok.starts_with('-') {
             return None; // stray positional argument
         }
+        if let Some((key, value)) = tok.strip_prefix("--").and_then(|v| v.split_once('=')) {
+            flags.push((key.to_owned(), Some(value.to_owned())));
+            i += 1;
+            continue;
+        }
         let key = tok.trim_start_matches('-').to_string();
         match argv.get(i + 1) {
             Some(next) if !next.starts_with('-') || is_negative_integer(next) => {
@@ -203,9 +209,19 @@ fn open_doc(args: &Args) -> Result<DocFile, CliError> {
     if path.is_empty() {
         return Err(CliError::Usage("--file must not be empty".to_string()));
     }
-    let doc = if let Some(label) = args.get("encoding") {
-        let label = EncodingLabel::from_label(label)
-            .ok_or_else(|| CliError::Usage(format!("unknown encoding '{label}'")))?;
+    let encoding = args.get("encoding").map(|label| {
+        EncodingLabel::from_label(label)
+            .ok_or_else(|| CliError::Usage(format!("unknown encoding '{label}'")))
+    }).transpose()?;
+    // Search derives line numbers while scanning. Skipping the initial index
+    // pass also keeps count-only runs independent of the number of lines.
+    let doc = if args.sub == "search" {
+        let mut doc = DocFile::open_deferred(Path::new(path), SIZE_LIMIT)?;
+        if let Some(label) = encoding {
+            doc.set_encoding(label)?;
+        }
+        doc
+    } else if let Some(label) = encoding {
         DocFile::open_with_encoding(Path::new(path), SIZE_LIMIT, label)?
     } else {
         DocFile::open(Path::new(path), SIZE_LIMIT)?
@@ -280,12 +296,17 @@ fn cmd_search(args: &Args, out: &mut impl Write) -> Result<(), CliError> {
         case_sensitive,
     };
 
+    let failed = std::cell::Cell::new(false);
+    let mut output = Ok(());
     let stats = search_stream_capped(
         &mut doc,
         &q,
         max,
         |m: Match| {
-            let _ = writeln!(
+            if failed.get() {
+                return;
+            }
+            output = writeln!(
                 out,
                 "{{\"line\":{},\"byte_in_line\":{},\"len\":{},\"snippet\":\"{}\"}}",
                 m.line,
@@ -293,9 +314,11 @@ fn cmd_search(args: &Args, out: &mut impl Write) -> Result<(), CliError> {
                 m.len,
                 json_escape(&m.snippet),
             );
+            failed.set(output.is_err());
         },
-        |_| true,
+        |_| !failed.get(),
     )?;
+    output?;
     // The scan always reports the exact total hit count; `truncated` means the
     // output was capped below that total (a cap of 0 still prints nothing).
     let truncated = max.is_some_and(|cap| stats.matches > cap);

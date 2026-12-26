@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-27 — 跨编码分块搜索，保留原文件字节坐标并省去 CLI 预建索引
+
+**Files:** `crates/lumelog-core/src/{bin/lumelog,doc/file,encoding/mod,search,search/offsets}.rs`、`crates/lumelog-core/tests/cli_smoke.rs`、`README.md`、`CHANGELOG.md`。
+**Why:** 原来把 BOM 编进字面匹配串，UTF-16 拒绝搜索或漏报，旧编码的中文正则失效，单字节查找还会误中汉字的尾字节。现按源编码解码窗口再搜索，保留前文和右侧重叠，按需还原原始字节范围和行号，支持跨行、代理对、无效序列及 Big5 一对多映射。命令行搜索跳过全量行索引，支持 `--pattern=-ERR`，达到输出上限仍计数。修复短读返回不完整结果、逐条忽略输出失败和长行摘要反复解码整行。正则跨块重叠为 64 KiB 解码文本，跨越更长范围的表达式仍可能漏匹配。
+**验证:** `windowed_results_agree_with_whole_input_at_unicode_seams`、`offset_cursor_tracks_decoder_even_with_malformed_and_noncanonical_bytes`、`search_regex_keeps_utf16_offsets_and_count_when_capped`、`dense_count_can_cancel_before_the_first_window_finishes` 等通过。Windows release CLI 在 UTF-8 BOM、UTF-16 LE/BE 和 GB18030 四份超过窗口的日志核对首个长行的命中坐标、摘要与末行锚点。228,000,012 字节日志计 3,000,000 处，210,080,038 字节 UTF-16 LE 计 1,040,000 处，另查到末尾表情的 4 源字节，实测峰值工作集约 13 / 25 MiB。`cargo test --locked --workspace` 516 通过、1 个手动基准忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings` 通过。未在 macOS/Linux 实测。
+
 ## 2026-12-27 — 补上 macOS Vision 识别模块，按词定位并保留置信度
 
 **Files:** `Cargo.lock`、`app/src-tauri/Cargo.toml`、`app/src-tauri/src/ocr/{mod,vision}.rs`、`README.md`、`docs/features.md`、`CHANGELOG.md`。

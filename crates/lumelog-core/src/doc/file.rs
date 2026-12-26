@@ -295,17 +295,11 @@ impl DocFile {
     // --- crate-internal surface for the search scanner (crate::search) ---
 
     /// Read up to `len` raw bytes at absolute offset `pos` (short read at EOF).
-    /// Search scans the file in fixed windows through this, without decoding.
+    /// Search and export both use this without building display chunks.
     pub(crate) fn read_window(&mut self, pos: u64, len: usize) -> Result<Vec<u8>, CoreError> {
         read_at(&mut self.file, pos, len)
     }
-    /// 0-based line number containing the absolute byte offset `byte`.
-    pub(crate) fn line_at_byte(&self, byte: u64) -> usize {
-        self.index.line_at_byte(byte)
-    }
-
-    /// Raw byte range `[start, end)` of line `n` (search maps a hit's absolute
-    /// byte to a within-line offset through this).
+    /// Raw byte range `[start, end)` of line `n`, including its terminator.
     pub(crate) fn line_byte_range(&self, n: usize) -> Option<(u64, u64)> {
         self.index.line_range(n)
     }

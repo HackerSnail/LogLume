@@ -1,76 +1,53 @@
-//! Streaming search over a [`DocFile`] (spec §6.2 / A8, Review Focus 4).
+//! Bounded Unicode search over the bytes of a document. Scans do not need a
+//! pre-built line index. Coordinates always refer to the original file.
 //!
-//! The haystack is the file's *raw bytes*, scanned in fixed windows so a
-//! multi-gigabyte log never has to be held in memory. The query string is first
-//! encoded into the file's own encoding (`A8`: "查询串按此编码 encode"), then
-//! matched against those raw bytes:
-//!
-//! * **Literal** — the encoded query bytes are hex-escaped into a byte regex, so
-//!   a Chinese query finds the GBK byte sequence actually stored on disk (not its
-//!   UTF-8 spelling).
-//! * **Regex** — the pattern is used as a `regex::bytes` pattern. This matches
-//!   byte-for-byte for UTF-8 files and for ASCII patterns in any codec (a very
-//!   common log need). Non-ASCII regex patterns over a legacy codec are not
-//!   meaningful — use Literal.
-//!
-//! Cross-window matches are handled by re-reading an `OVERLAP`-byte tail between
-//! consecutive windows. Each match is emitted exactly once by confining emission
-//! to a window's *committed* region `[start, start + step)`; the overlap tail is
-//! left to the next window, which re-reads it in full. This requires a match to
-//! be no longer than `OVERLAP` (a documented v1 bound: log queries are short).
-//!
-//! UTF-16 search is deferred to Plan 3 (its interleaved NUL bytes make a
-//! byte-space scan meaningless), so a query whose encoded form contains `0x00`
-//! returns [`CoreError::Encoding`].
+//! Retain left context for word boundaries, anchors and snippets. The right
+//! overlap covers literals and at least 64 KiB of decoded UTF-8 for regexes.
+//! A greedy match reaching an artificial EOF is retried in a larger window.
 
-use regex::bytes::{Regex, RegexBuilder};
+mod offsets;
+use offsets::Offsets;
+use regex::{Regex, RegexBuilder};
+use std::borrow::Cow;
+use std::io::{Error, ErrorKind};
 
 use crate::doc::DocFile;
 use crate::encoding::{self, EncodingLabel};
 use crate::error::CoreError;
 
-/// Scanning window size (8 MiB, spec §6.2).
 const WINDOW: usize = 8 * 1024 * 1024;
-/// Tail re-read between windows; also the upper bound on a single match length.
-const OVERLAP: usize = 1024;
-/// Decoded characters of context kept on each side of a hit in the snippet.
-const SNIPPET_CU: u32 = 40;
+const OVERLAP: usize = 64 * 1024;
+const MAX_WINDOW: usize = 64 * 1024 * 1024;
+const SNIPPET_CU: usize = 40;
 
-/// How to interpret [`SearchQuery::pattern_text`].
+/// How to interpret a search pattern.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     Literal,
     Regex,
 }
 
-/// A compiled-or-to-be-compiled search request.
 #[derive(Debug, Clone)]
 pub struct SearchQuery {
     pub pattern_text: String,
     pub mode: Mode,
-    /// Encoding the pattern is encoded into before matching raw file bytes
-    /// (spec §6.2 / A8). Usually the document's own detected encoding.
+    /// Decode the source with this codec before matching.
     pub encoding: EncodingLabel,
     pub case_sensitive: bool,
 }
 
-/// One hit. `line`/`byte_in_line` are in raw-byte space (line-number stability
-/// survives encoding switches, spec §5.2); the frontend turns `byte_in_line`
-/// into CodeMirror columns via the chunk [`CharMap`](crate::doc::CharMap).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Match {
-    /// 0-based line index containing the start of the hit.
+    /// Zero-based line containing the start of the hit.
     pub line: u32,
-    /// Byte offset of the hit start within that line.
+    /// Offset relative to the raw start of the line, including any file BOM.
     pub byte_in_line: u64,
-    /// Byte length of the matched span in the raw file.
+    /// Length in original bytes.
     pub len: usize,
-    /// Decoded text of the containing line, trimmed to ±40 code units around the
-    /// hit (newlines stripped).
+    /// Text from the first line of the hit with up to 40 UTF-16 units per side.
     pub snippet: String,
 }
 
-/// Aggregate result of a scan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SearchStats {
     pub matches: u64,
@@ -78,23 +55,18 @@ pub struct SearchStats {
     pub cancelled: bool,
 }
 
-/// Search the whole file. `progress` is called once per window with the number
-/// of bytes scanned so far and returns `false` to cancel; `on_match` receives
-/// every hit in ascending file order.
+/// Emit matches in source order. Return false from `progress` to cancel.
 pub fn search_stream(
     doc: &mut DocFile,
     q: &SearchQuery,
-    mut on_match: impl FnMut(Match),
-    mut progress: impl FnMut(u64) -> bool,
+    on_match: impl FnMut(Match),
+    progress: impl FnMut(u64) -> bool,
 ) -> Result<SearchStats, CoreError> {
-    search_with_window(doc, q, &mut on_match, &mut progress, WINDOW, OVERLAP, None)
+    search_stream_capped(doc, q, None, on_match, progress)
 }
 
-/// Like [`search_stream`], but with an output cap: once `max_matches` hits have
-/// been handed to `on_match`, the scan stops doing per-hit line lookups and
-/// snippet construction (the dominant cost on dense queries) while still
-/// counting the remaining matches so `SearchStats::matches` stays exact.
-/// `None` is the unchanged whole-file behavior of [`search_stream`].
+/// Stop emitting after the cap but keep counting. In particular `Some(0)`
+/// needs neither snippets nor per-hit conversion to raw coordinates.
 pub fn search_stream_capped(
     doc: &mut DocFile,
     q: &SearchQuery,
@@ -113,9 +85,90 @@ pub fn search_stream_capped(
     )
 }
 
-/// Testable core: same as [`search_stream`] but with the window/overlap sizes
-/// injected, so seam behavior can be pinned on tiny buffers without an 8 MiB
-/// file. Production callers use [`search_stream`].
+fn compile(q: &SearchQuery) -> Result<Regex, CoreError> {
+    if q.pattern_text.is_empty() {
+        return Err(CoreError::InvalidPattern("empty search pattern".into()));
+    }
+    let pattern = match q.mode {
+        Mode::Literal => {
+            if encoding::encode_all(q.encoding, &q.pattern_text).replace_count > 0 {
+                return Err(CoreError::InvalidPattern(
+                    "pattern is not representable in the file encoding".into(),
+                ));
+            }
+            Cow::Owned(regex::escape(&q.pattern_text))
+        }
+        Mode::Regex => Cow::Borrowed(q.pattern_text.as_str()),
+    };
+    RegexBuilder::new(&pattern)
+        .case_insensitive(!q.case_sensitive)
+        .build()
+        .map_err(|e| CoreError::InvalidPattern(e.to_string()))
+}
+
+#[derive(Default)]
+struct Lines {
+    number: u32,
+    start: u64,
+}
+
+impl Lines {
+    fn advance(
+        &mut self,
+        text: &str,
+        range: std::ops::Range<usize>,
+        base: u64,
+        offsets: &mut Offsets<'_>,
+    ) -> Result<(), CoreError> {
+        let bytes = &text.as_bytes()[range.clone()];
+        if let Some(i) = memchr::memrchr(b'\n', bytes) {
+            let count = memchr::memchr_iter(b'\n', &bytes[..i]).count() + 1;
+            self.number = self
+                .number
+                .checked_add(count as u32)
+                .ok_or(CoreError::TooLarge)?;
+            self.start = base + offsets.at(range.start + i + 1).raw as u64;
+        }
+        Ok(())
+    }
+}
+
+/// Include whole code points. At a window boundary at least one preceding
+/// character must remain visible to the regex engine even after a newline.
+fn context_start(text: &str, at: usize) -> usize {
+    let mut units = 0;
+    for (i, ch) in text[..at].char_indices().rev() {
+        units += ch.len_utf16();
+        if units > SNIPPET_CU {
+            return i + ch.len_utf8();
+        }
+    }
+    0
+}
+
+fn snippet(text: &str, start: usize, end: usize) -> String {
+    let left = context_start(text, start);
+    let mut right = end;
+    let mut units = 0;
+    for ch in text[end..].chars() {
+        units += ch.len_utf16();
+        if units > SNIPPET_CU || ch == '\n' || ch == '\r' {
+            break;
+        }
+        right += ch.len_utf8();
+    }
+    let begin = text[left..start]
+        .rfind(['\n', '\r'])
+        .map_or(left, |i| left + i + 1);
+    let finish = text[start..right]
+        .find(['\n', '\r'])
+        .map_or(right, |i| start + i);
+    text[begin..finish].to_owned()
+}
+
+// Each scan begins at a real character boundary, reads through a trailing
+// overlap, and commits matches by start position. Preserve the end of the last
+// nonempty match so a seam cannot introduce overlapping or empty duplicates.
 fn search_with_window(
     doc: &mut DocFile,
     q: &SearchQuery,
@@ -125,171 +178,153 @@ fn search_with_window(
     overlap: usize,
     max_matches: Option<u64>,
 ) -> Result<SearchStats, CoreError> {
-    let re = build_regex(q)?;
-    // Each window advances by (window - overlap); the trailing `overlap` bytes
-    // are re-read by the next window so a match straddling the seam is seen.
-    debug_assert!(window > overlap, "window must exceed overlap so step > 0");
-    let step = (window - overlap) as u64;
-    let mut cursor: u64 = 0;
-    let mut emitted: u64 = 0;
+    let re = compile(q)?;
+    let cap = max_matches.unwrap_or(u64::MAX);
+    let wide = matches!(q.encoding, EncodingLabel::Utf16Le | EncodingLabel::Utf16Be);
+    let lookahead = match q.mode {
+        Mode::Literal => overlap.max(q.pattern_text.len() * if q.case_sensitive { 1 } else { 4 }),
+        Mode::Regex => overlap,
+    };
+    let span = (window - overlap) + lookahead * if wide { 2 } else { 1 };
+    let mut take = span;
     let mut stats = SearchStats {
         matches: 0,
         scanned_bytes: 0,
         cancelled: false,
     };
+    let mut lines = Lines::default();
+    let mut base = if doc.encoding() == q.encoding {
+        doc.bom_len() as u64
+    } else {
+        encoding::leading_bom_len(q.encoding, &doc.read_window(0, 3)?) as u64
+    };
+    let mut prefix_raw = 0;
+    let mut from = 0;
+    let mut adjacent = false;
 
     loop {
-        let win_start = cursor;
-        let win = doc.read_window(win_start, window)?;
-        let win_len = win.len() as u64;
-        let is_final = (win_len as usize) < window;
-        // Matches starting in [win_start, committed_end) belong to this window
-        // and are fully contained in it; the tail [committed_end, win_start +
-        // win_len) is the next window's committed start, so skipping it here
-        // prevents a straddling match from being emitted twice.
-        let committed_end = if is_final {
-            win_start + win_len
-        } else {
-            win_start + step
-        };
-        // `find_iter` is non-overlapping, so a whole-file scan resumes at the END
-        // of the last match it consumed. When that match straddles `committed_end`
-        // the next window must start at its END, not at `committed_end` — else a
-        // dense run of matches near the seam would be re-aligned and a real hit
-        // dropped/replaced (pinned by `dense_matches_across_seam_equal_whole_file`).
-        let mut resume = committed_end;
-
-        for m in re.find_iter(&win) {
-            let abs = win_start + m.start() as u64;
-            if abs >= committed_end {
-                break; // later matches start even further into the tail
+        let want = (doc.size() - base).min((take + prefix_raw) as u64) as usize;
+        let bytes = doc.read_window(base, want)?;
+        if bytes.len() != want {
+            return Err(Error::new(ErrorKind::UnexpectedEof, "file shrank during search").into());
+        }
+        let final_window = base + want as u64 == doc.size();
+        let (decoded, _) = q.encoding.encoding().decode_without_bom_handling(&bytes);
+        let text = decoded.as_ref();
+        let mut offsets = Offsets::new(
+            q.encoding,
+            &bytes,
+            text,
+            matches!(decoded, Cow::Borrowed(_)),
+        );
+        if from > text.len() || !text.is_char_boundary(from) {
+            return Err(Error::new(ErrorKind::InvalidData, "file changed during search").into());
+        }
+        let mut stop = text.len();
+        if !final_window {
+            stop = text.len().saturating_sub(lookahead);
+            while !text.is_char_boundary(stop) {
+                stop -= 1;
             }
-            stats.matches += 1;
-            resume = resume.max(win_start + m.end() as u64);
-            // Cap reached: keep counting raw matches (the summary must stay
-            // exact) but skip the per-hit line lookup + snippet build, which
-            // dominates dense scans (131k hits -> ~49s before this guard).
-            if max_matches.is_some_and(|cap| emitted >= cap) {
+            // Prefer a record boundary near the seam. This also gives ordinary
+            // line-oriented expressions the whole line to work with.
+            let lo = stop.saturating_sub(lookahead).max(from);
+            if lo < stop {
+                if let Some(i) = memchr::memrchr(b'\n', &text.as_bytes()[lo..stop]) {
+                    stop = lo + i + 1;
+                }
+            }
+            if stop <= from {
+                take = grow(take)?;
                 continue;
             }
-            let len = m.end() - m.start();
-            let line = doc.line_at_byte(abs) as u32;
-            let line_start = doc
-                .line_byte_range(line as usize)
-                .map(|(s, _)| s)
-                .unwrap_or(abs);
-            let byte_in_line = abs - line_start;
-            let snippet = make_snippet(doc, line as usize, abs, len)?;
-            on_match(Match {
-                line,
-                byte_in_line,
-                len,
-                snippet,
-            });
-            emitted += 1;
         }
 
-        stats.scanned_bytes = win_start + win_len;
-        if is_final {
-            // Report the final window too, so a UI progress bar reaches 100%;
-            // a cancel signal here is moot (the scan is done).
-            let _ = progress(stats.scanned_bytes);
-            break;
+        let mut at = from;
+        let mut counted = from;
+        let mut last_end = adjacent.then_some(from);
+        let mut resume = stop;
+        let mut retry = false;
+        while at <= text.len() {
+            let Some(hit) = re.find_at(text, at) else {
+                break;
+            };
+            let (start, end) = (hit.start(), hit.end());
+            if !final_window && start >= stop {
+                break;
+            }
+            if !final_window && q.mode == Mode::Regex && end >= text.len().saturating_sub(3) {
+                // Potentially greedy, end-anchored, or ending in a character
+                // split by this read. Do not report an artificial end-of-file.
+                resume = start;
+                retry = true;
+                break;
+            }
+            if hit.is_empty() {
+                at = end + text[end..].chars().next().map_or(1, char::len_utf8);
+                if last_end == Some(end) {
+                    continue;
+                }
+            } else {
+                at = end;
+            }
+            last_end = Some(end);
+            resume = resume.max(end);
+            if stats.matches < cap {
+                lines.advance(text, counted..start, base, &mut offsets)?;
+                let raw_start = offsets.at(start).raw;
+                let line = lines.number;
+                let byte_in_line = base + raw_start as u64 - lines.start;
+                lines.advance(text, start..end, base, &mut offsets)?;
+                counted = end;
+                let raw_end = if start == end {
+                    raw_start
+                } else {
+                    offsets.at(end).end
+                };
+                on_match(Match {
+                    line,
+                    byte_in_line,
+                    len: raw_end - raw_start,
+                    snippet: snippet(text, start, end),
+                });
+            }
+            stats.matches += 1;
+            if stats.matches.is_multiple_of(16_384) && !progress(stats.scanned_bytes) {
+                stats.cancelled = true;
+                return Ok(stats);
+            }
         }
+        if final_window {
+            stats.scanned_bytes = doc.size();
+            let _ = progress(stats.scanned_bytes);
+            return Ok(stats);
+        }
+        if stats.matches < cap {
+            lines.advance(text, counted..resume, base, &mut offsets)?;
+        }
+        adjacent = last_end == Some(resume);
+        let left = offsets.at(context_start(text, resume));
+        let next = offsets.at(resume);
+        from = resume - left.utf8;
+        prefix_raw = next.raw - left.raw;
+        base += left.raw as u64;
+        take = if retry { grow(take)? } else { span };
+        stats.scanned_bytes = base + prefix_raw as u64;
         if !progress(stats.scanned_bytes) {
             stats.cancelled = true;
-            break;
+            return Ok(stats);
         }
-        cursor = resume;
     }
-
-    Ok(stats)
 }
 
-/// Compile the raw-byte regex from the query. Rejects an empty pattern (both
-/// modes), a UTF-16 query (`0x00` in the encoded form), a literal query the
-/// codec cannot represent, and invalid regex syntax.
-fn build_regex(q: &SearchQuery) -> Result<Regex, CoreError> {
-    // Reject an empty query for both modes up front: a zero-width regex would
-    // otherwise emit a match at every byte boundary (a cleared input box in the
-    // UI must not fan out into millions of hits).
-    if q.pattern_text.is_empty() {
-        return Err(CoreError::InvalidPattern("empty search pattern".to_string()));
-    }
-
-    // `A8`: encode the query into the file's codec, then match raw bytes. A
-    // `0x00` in the result means UTF-16, which we refuse (see module docs).
-    let enc = encoding::encode_all(q.encoding, &q.pattern_text);
-    if enc.bytes.contains(&0u8) {
-        return Err(CoreError::Encoding(
-            "UTF-16 search unsupported in v1".to_string(),
+fn grow(take: usize) -> Result<usize, CoreError> {
+    if take >= MAX_WINDOW {
+        return Err(CoreError::InvalidPattern(
+            "match exceeds the 64 MiB streaming search window".into(),
         ));
     }
-
-    let pattern = match q.mode {
-        Mode::Literal => {
-            // A character the file's codec cannot represent degraded to `?`
-            // (`encode_all`); matching that would silently search for a literal
-            // question mark. Refuse instead of returning wrong hits.
-            if enc.replace_count > 0 {
-                return Err(CoreError::InvalidPattern(
-                    "pattern is not representable in the file encoding".to_string(),
-                ));
-            }
-            // Hex-escape every byte so regex metacharacters (and arbitrary
-            // GBK byte values) are matched literally against the raw file.
-            let mut s = String::with_capacity(enc.bytes.len() * 4);
-            for b in &enc.bytes {
-                s.push_str(&format!("\\x{:02X}", b));
-            }
-            s
-        }
-        Mode::Regex => q.pattern_text.clone(),
-    };
-
-    let mut builder = RegexBuilder::new(&pattern);
-    builder.case_insensitive(!q.case_sensitive);
-    if matches!(q.mode, Mode::Literal) {
-        // In Unicode mode `\xC4` means the scalar U+00C4 (matched as its UTF-8
-        // bytes); turning Unicode off makes each `\xHH` the single raw byte HH,
-        // which is what a byte-literal scan of a legacy-encoded file needs.
-        builder.unicode(false);
-    }
-    builder
-        .build()
-        .map_err(|e| CoreError::InvalidPattern(e.to_string()))
-}
-
-/// Decode the hit's line and keep the ±40 code-unit window around the match,
-/// stripping the trailing newline(s).
-fn make_snippet(
-    doc: &mut DocFile,
-    line: usize,
-    abs: u64,
-    mlen: usize,
-) -> Result<String, CoreError> {
-    // One-line chunk hands back the decoded text and the byte->(line, cu) map.
-    let chunk = doc.chunk_at(line, 1)?;
-    let (_, cu_start) = chunk.char_map.byte_to_line_cu(abs);
-    let (_, cu_end) = chunk.char_map.byte_to_line_cu(abs + mlen as u64);
-    let lo = cu_start.saturating_sub(SNIPPET_CU);
-    let hi = cu_end + SNIPPET_CU;
-
-    let mut out = String::new();
-    let mut cu = 0u32;
-    for c in chunk.text.chars() {
-        if c == '\n' || c == '\r' {
-            continue;
-        }
-        if cu >= hi {
-            break;
-        }
-        if cu >= lo {
-            out.push(c);
-        }
-        cu += c.len_utf16() as u32;
-    }
-    Ok(out)
+    Ok((take * 2).min(MAX_WINDOW))
 }
 
 #[cfg(test)]
@@ -304,7 +339,10 @@ mod tests {
         let mut dir = std::env::temp_dir();
         static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let id = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        dir.push(format!("lumelog_search_{}_{name}_{id}.log", std::process::id()));
+        dir.push(format!(
+            "lumelog_search_{}_{name}_{id}.log",
+            std::process::id()
+        ));
         let mut f = std::fs::File::create(&dir).unwrap();
         f.write_all(bytes).unwrap();
         dir
@@ -334,7 +372,10 @@ mod tests {
         let bytes = encode_all(EncodingLabel::Gbk, text).bytes;
         let p = temp_log("gbk", &bytes);
         let mut doc = DocFile::open(&p, 1 << 20).unwrap();
-        let (hits, stats) = collect(&mut doc, &q("错误", Mode::Literal, EncodingLabel::Gbk, true));
+        let (hits, stats) = collect(
+            &mut doc,
+            &q("错误", Mode::Literal, EncodingLabel::Gbk, true),
+        );
         assert_eq!(hits.len(), 2, "two GBK 错误 hits");
         assert_eq!(stats.matches, 2);
         assert_eq!(stats.scanned_bytes, bytes.len() as u64);
@@ -432,7 +473,11 @@ mod tests {
         .unwrap();
         assert_eq!(hits.len(), 2, "output stops at the cap");
         assert_eq!(stats.matches, 4, "summary still counts every match");
-        assert_eq!(stats.scanned_bytes, data.len() as u64, "full scan completed");
+        assert_eq!(
+            stats.scanned_bytes,
+            data.len() as u64,
+            "full scan completed"
+        );
 
         // A zero cap is the same as `--max 0`: no snippets, full stats.
         let mut none = Vec::new();
@@ -456,7 +501,10 @@ mod tests {
         let data = b"one\ntwo\nxxx needle yyy\nfour\n";
         let p = temp_log("lines", data);
         let mut doc = DocFile::open(&p, 1 << 20).unwrap();
-        let (hits, _) = collect(&mut doc, &q("needle", Mode::Literal, EncodingLabel::Utf8, true));
+        let (hits, _) = collect(
+            &mut doc,
+            &q("needle", Mode::Literal, EncodingLabel::Utf8, true),
+        );
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].line, 2, "0-based line index");
         // line 2 starts at byte 8 ("one\ntwo\n"); "xxx " is 4 bytes -> offset 4
@@ -471,7 +519,10 @@ mod tests {
         let bytes = encode_all(EncodingLabel::Gb18030, text).bytes;
         let p = temp_log("gb18030", &bytes);
         let mut doc = DocFile::open(&p, 1 << 20).unwrap();
-        let (hits, stats) = collect(&mut doc, &q("ERROR", Mode::Literal, EncodingLabel::Gb18030, true));
+        let (hits, stats) = collect(
+            &mut doc,
+            &q("ERROR", Mode::Literal, EncodingLabel::Gb18030, true),
+        );
         assert_eq!(stats.matches, 3);
         assert_eq!(hits.len(), 3);
         assert_eq!(hits[1].line, 1);
@@ -480,21 +531,207 @@ mod tests {
     }
 
     #[test]
-    fn utf16_query_is_rejected() {
-        let p = temp_log("u16", b"whatever");
+    fn utf16_both_orders_bom_or_not_with_surrogates_and_crlf() {
+        for label in [EncodingLabel::Utf16Le, EncodingLabel::Utf16Be] {
+            for bom in [true, false] {
+                let raw = encode_all(label, "🚗温度错误 1\r\n上车🚗错误 25\n末尾").bytes;
+                let bytes = &raw[if bom { 0 } else { 2 }..];
+                let p = temp_log("wide", bytes);
+                let mut doc = DocFile::open_deferred(&p, 1 << 20).unwrap();
+                doc.set_encoding(label).unwrap();
+                for (mode, pattern, lengths) in [
+                    (Mode::Literal, "错误", [4, 4]),
+                    (Mode::Regex, r"错误 \d+", [8, 10]),
+                ] {
+                    let query = q(pattern, mode, label, true);
+                    let (hits, stats) = collect(&mut doc, &query);
+                    assert_eq!(stats.matches, 2);
+                    assert_eq!(stats.scanned_bytes, bytes.len() as u64);
+                    assert_eq!(hits[0].byte_in_line, if bom { 10 } else { 8 });
+                    assert_eq!(hits[1].byte_in_line, 8);
+                    assert_eq!([hits[0].len, hits[1].len], lengths);
+                    assert_eq!(hits[1].line, 1);
+                    assert_eq!(hits[0].snippet, "🚗温度错误 1");
+                    assert_eq!(hits[1].snippet, "上车🚗错误 25");
+                }
+                assert!(!doc.index_done(), "search should not build a line index");
+                fs::remove_file(p).ok();
+            }
+        }
+    }
+
+    #[test]
+    fn bom_is_only_stripped_once_and_eof_anchor_is_real() {
+        let bytes = encode_all(EncodingLabel::Utf8Bom, "错误\n第二错误\n\u{feff}错误").bytes;
+        let p = temp_log("bom", &bytes);
         let mut doc = DocFile::open(&p, 1 << 20).unwrap();
-        let err = search_stream(
+        let (hits, _) = collect(
             &mut doc,
-            &q("abc", Mode::Literal, EncodingLabel::Utf16Le, true),
+            &q("错误", Mode::Literal, EncodingLabel::Utf8Bom, true),
+        );
+        assert_eq!(
+            hits.iter().map(|h| h.byte_in_line).collect::<Vec<_>>(),
+            [3, 6, 3]
+        );
+        assert!(hits[2].snippet.starts_with('\u{feff}'));
+        let (hits, _) = collect(
+            &mut doc,
+            &q(r"\A错误|\z", Mode::Regex, EncodingLabel::Utf8Bom, true),
+        );
+        assert_eq!(hits.len(), 2);
+        assert_eq!((hits[1].line, hits[1].byte_in_line, hits[1].len), (2, 9, 0));
+        fs::remove_file(p).ok();
+    }
+
+    #[test]
+    fn legacy_regex_and_literal_respect_character_boundaries() {
+        let p = temp_log("trails", b"\x81A A\n\x81a Aa");
+        let mut doc = DocFile::open_with_encoding(&p, 1 << 20, EncodingLabel::Gbk).unwrap();
+        let (hits, _) = collect(&mut doc, &q("A", Mode::Literal, EncodingLabel::Gbk, false));
+        assert_eq!(
+            hits.iter().map(|h| h.byte_in_line).collect::<Vec<_>>(),
+            [3, 3, 4]
+        );
+        fs::remove_file(p).ok();
+        for label in [
+            EncodingLabel::Gbk,
+            EncodingLabel::Gb18030,
+            EncodingLabel::Big5,
+        ] {
+            let prefix = if label == EncodingLabel::Gb18030 {
+                "台架🚗"
+            } else {
+                "台架"
+            };
+            let bytes = encode_all(label, &format!("{prefix}溫度 1\n第二溫度 12")).bytes;
+            let p = temp_log("legacy", &bytes);
+            let mut doc = DocFile::open_with_encoding(&p, 1 << 20, label).unwrap();
+            let (hits, _) = collect(&mut doc, &q(r"溫度\s+\d+", Mode::Regex, label, true));
+            assert_eq!(hits.len(), 2, "{label:?}");
+            assert_eq!(
+                hits[0].byte_in_line,
+                encode_all(label, prefix).bytes.len() as u64
+            );
+            assert_eq!((hits[1].line, hits[1].byte_in_line, hits[1].len), (1, 4, 7));
+            fs::remove_file(p).ok();
+        }
+    }
+
+    #[test]
+    fn windowed_results_agree_with_whole_input_at_unicode_seams() {
+        let content = format!(
+            "{}END\n{}END\n",
+            "A🚗B 错误 ".repeat(30),
+            "Á🚗a 错误 ".repeat(25)
+        );
+        for label in [
+            EncodingLabel::Utf8Bom,
+            EncodingLabel::Utf16Le,
+            EncodingLabel::Utf16Be,
+            EncodingLabel::Gb18030,
+        ] {
+            let bytes = encode_all(label, &content).bytes;
+            let p = temp_log("unicode-seams", &bytes);
+            let mut doc = DocFile::open_with_encoding(&p, 1 << 20, label).unwrap();
+            for pattern in [
+                r"错误",
+                r"(?m)^A|\bEND\b|\z",
+                r"🚗[AB] 错误",
+                r"END\nÁ🚗",
+                r"\b",
+                r"🚗?",
+                r"[^ ]+",
+                r".+",
+            ] {
+                let query = q(pattern, Mode::Regex, label, false);
+                let (expected, _) = collect(&mut doc, &query);
+                let re = compile(&query).unwrap();
+                assert_eq!(
+                    expected.len(),
+                    re.find_iter(&content).count(),
+                    "{label:?}: {pattern}"
+                );
+                for window in [57, 79, 113] {
+                    let mut hits = vec![];
+                    let stats = search_with_window(
+                        &mut doc,
+                        &query,
+                        &mut |m| hits.push(m),
+                        &mut |_| true,
+                        window,
+                        24,
+                        None,
+                    )
+                    .unwrap();
+                    assert_eq!(stats.scanned_bytes, bytes.len() as u64);
+                    assert_eq!(hits.len(), expected.len(), "{label:?} {pattern} w={window}");
+                    for (i, (got, want)) in hits.iter().zip(&expected).enumerate() {
+                        assert_eq!(
+                            (got.line, got.byte_in_line, got.len),
+                            (want.line, want.byte_in_line, want.len),
+                            "{label:?} {pattern} w={window} #{i}"
+                        );
+                    }
+                }
+            }
+            fs::remove_file(p).ok();
+        }
+    }
+
+    #[test]
+    fn invalid_sequences_preserve_raw_offsets_on_both_sides() {
+        for (label, bytes) in [
+            (EncodingLabel::Utf8, &b"ab\xfe\xfeCD\xE2\x82"[..]),
+            (EncodingLabel::Gbk, &b"ab\xff\xffCD\x81"[..]),
+            (EncodingLabel::Utf16Le, &b"a\0b\0\0\xD8\0\xD8C\0D\0x"[..]),
+        ] {
+            let p = temp_log("invalid", bytes);
+            let mut doc = DocFile::open_with_encoding(&p, 1 << 20, label).unwrap();
+            let (hits, _) = collect(&mut doc, &q("CD", Mode::Literal, label, true));
+            assert_eq!(
+                hits[0].byte_in_line,
+                if label == EncodingLabel::Utf16Le {
+                    8
+                } else {
+                    4
+                }
+            );
+            let (hits, _) = collect(&mut doc, &q(r".", Mode::Regex, label, true));
+            assert_eq!(hits.iter().map(|h| h.len).sum::<usize>(), bytes.len());
+            fs::remove_file(p).ok();
+        }
+    }
+
+    #[test]
+    fn dense_count_can_cancel_before_the_first_window_finishes() {
+        let p = temp_log("cancel-dense", &vec![b'x'; 100_000]);
+        let mut doc = DocFile::open_deferred(&p, 1 << 20).unwrap();
+        let stats = search_stream_capped(
+            &mut doc,
+            &q("x", Mode::Literal, EncodingLabel::Utf8, true),
+            Some(0),
+            |_| panic!("no output"),
+            |_| false,
+        )
+        .unwrap();
+        assert!(stats.cancelled);
+        assert!(stats.matches > 0 && stats.matches < 100_000);
+        fs::remove_file(p).ok();
+    }
+
+    #[test]
+    fn truncated_snapshot_fails_instead_of_returning_a_partial_total() {
+        let p = temp_log("short", b"hit\nhit\n");
+        let mut doc = DocFile::open_deferred(&p, 1 << 20).unwrap();
+        fs::write(&p, b"hit\n").unwrap();
+        let result = search_stream(
+            &mut doc,
+            &q("hit", Mode::Literal, EncodingLabel::Utf8, true),
             |_| {},
             |_| true,
-        )
-        .unwrap_err();
-        assert!(
-            matches!(err, CoreError::Encoding(ref m) if m.contains("UTF-16")),
-            "got {err:?}"
         );
-        fs::remove_file(&p).ok();
+        assert!(matches!(result, Err(CoreError::Io(e)) if e.kind() == ErrorKind::UnexpectedEof));
+        fs::remove_file(p).ok();
     }
 
     #[test]
@@ -550,18 +787,38 @@ mod tests {
         // reference even for dense adjacent hits that straddle seams. A naive
         // `cursor = win_start + step` advance drops/replaces hits here.
         let data = b"AAAAAAAAAB"; // literal "AA": whole-file find_iter {0,2,4,6}
-        let whole = starts(data, &q("AA", Mode::Literal, EncodingLabel::Utf8, true), data.len() + 16, 3);
+        let whole = starts(
+            data,
+            &q("AA", Mode::Literal, EncodingLabel::Utf8, true),
+            data.len() + 16,
+            3,
+        );
         assert_eq!(whole, vec![0, 2, 4, 6], "reference");
         for (window, overlap) in [(8usize, 3usize), (6, 3), (5, 3), (10, 4), (4, 2)] {
-            let got = starts(data, &q("AA", Mode::Literal, EncodingLabel::Utf8, true), window, overlap);
+            let got = starts(
+                data,
+                &q("AA", Mode::Literal, EncodingLabel::Utf8, true),
+                window,
+                overlap,
+            );
             assert_eq!(got, whole, "literal dense w={window} o={overlap}: {got:?}");
         }
 
         let data = b"123456789"; // regex [0-9]{3}: whole-file find_iter {0,3,6}
-        let whole = starts(data, &q("[0-9]{3}", Mode::Regex, EncodingLabel::Utf8, true), data.len() + 16, 3);
+        let whole = starts(
+            data,
+            &q("[0-9]{3}", Mode::Regex, EncodingLabel::Utf8, true),
+            data.len() + 16,
+            3,
+        );
         assert_eq!(whole, vec![0, 3, 6], "reference");
         for (window, overlap) in [(8usize, 3usize), (6, 4), (5, 3)] {
-            let got = starts(data, &q("[0-9]{3}", Mode::Regex, EncodingLabel::Utf8, true), window, overlap);
+            let got = starts(
+                data,
+                &q("[0-9]{3}", Mode::Regex, EncodingLabel::Utf8, true),
+                window,
+                overlap,
+            );
             assert_eq!(got, whole, "regex dense w={window} o={overlap}: {got:?}");
         }
     }
@@ -571,9 +828,17 @@ mod tests {
         let p = temp_log("empty", b"abc");
         let mut doc = DocFile::open(&p, 1 << 20).unwrap();
         for mode in [Mode::Literal, Mode::Regex] {
-            let err = search_stream(&mut doc, &q("", mode, EncodingLabel::Utf8, true), |_| {}, |_| true)
-                .unwrap_err();
-            assert!(matches!(err, CoreError::InvalidPattern(_)), "{mode:?} got {err:?}");
+            let err = search_stream(
+                &mut doc,
+                &q("", mode, EncodingLabel::Utf8, true),
+                |_| {},
+                |_| true,
+            )
+            .unwrap_err();
+            assert!(
+                matches!(err, CoreError::InvalidPattern(_)),
+                "{mode:?} got {err:?}"
+            );
         }
         fs::remove_file(&p).ok();
     }
@@ -599,8 +864,13 @@ mod tests {
     fn invalid_regex_pattern_rejected() {
         let p = temp_log("badre", b"abc");
         let mut doc = DocFile::open(&p, 1 << 20).unwrap();
-        let err = search_stream(&mut doc, &q("(", Mode::Regex, EncodingLabel::Utf8, true), |_| {}, |_| true)
-            .unwrap_err();
+        let err = search_stream(
+            &mut doc,
+            &q("(", Mode::Regex, EncodingLabel::Utf8, true),
+            |_| {},
+            |_| true,
+        )
+        .unwrap_err();
         assert!(matches!(err, CoreError::InvalidPattern(_)), "got {err:?}");
         fs::remove_file(&p).ok();
     }
