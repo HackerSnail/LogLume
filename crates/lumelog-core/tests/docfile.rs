@@ -102,9 +102,9 @@ fn set_encoding_keeps_line_numbers() {
     let mut doc = DocFile::open(&p, 1 << 20).unwrap();
     let before = doc.line_count();
     assert_eq!(before, 4);
-    doc.set_encoding(EncodingLabel::Gbk);
+    doc.set_encoding(EncodingLabel::Gbk).unwrap();
     assert_eq!(doc.line_count(), before, "line count is encoding-independent");
-    doc.set_encoding(EncodingLabel::Utf8);
+    doc.set_encoding(EncodingLabel::Utf8).unwrap();
     assert_eq!(doc.line_count(), before);
     fs::remove_file(&p).ok();
 }

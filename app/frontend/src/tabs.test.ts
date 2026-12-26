@@ -2,9 +2,6 @@
 import { describe, expect, it } from "vitest";
 import { externalDot, TabStrip, type TabView } from "./tabs";
 
-// The tab strip itself is DOM-only (no jsdom in this project); its yellow-dot
-// presentation is factored into this pure helper so the on/off contract is
-// pinned headlessly.
 describe("externalDot (spec §4.4)", () => {
   it("shows a warn dot with a tooltip when externally changed", () => {
     expect(externalDot(true)).toEqual({
@@ -30,6 +27,25 @@ function stubView(docId: number, dirty = false): TabView {
 }
 
 describe("TabStrip external flag (real DOM)", () => {
+  it("keeps exactly one document visible when switching between editors and a log list", () => {
+    const host = document.createElement("div");
+    const strip = new TabStrip(host);
+    const views = [stubView(1), stubView(2), stubView(3)];
+    for (const view of views) {
+      view.root.className = view.docId === 2 ? "listview" : "cm-editor";
+      strip.add({ docId: view.docId, path: String(view.docId) }, view);
+    }
+    for (const id of [3, 2, 1, 3]) {
+      strip.activate(id);
+      expect(views.filter((v) => !v.root.hidden).map((v) => v.docId)).toEqual([id]);
+      expect(strip.active()?.info.docId).toBe(id);
+    }
+    strip.remove(3);
+    expect(strip.active()?.info.docId).toBe(2);
+    expect(views[1].root.hidden).toBe(false);
+    expect(views[0].root.hidden).toBe(true);
+  });
+
   it("toggles the yellow dot without touching the dirty dot", () => {
     const host = document.createElement("div");
     document.body.append(host);

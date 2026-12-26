@@ -2531,6 +2531,11 @@ html[data-tauri-platform="mac"] .win-btns {
 #tabs .cm-editor {
   outline: none;
 }
+/* CodeMirror's base theme sets display:flex !important on each editor.
+   A plain inline display:none still leaves inactive documents on screen. */
+#tabs > [hidden] {
+  display: none !important;
+}
 
 /* CodeMirror chrome: NoteLume's `buildTheme` (`source-editor.js:36-59`) —
  * transparent editor on --bg, 14px/1.7 mono, 8px content inset, gutter with a

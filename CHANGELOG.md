@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-26 — 修复多标签正文错位、UTF-16 分块索引和日志追加
+
+**Files:** `crates/lumelog-core/{Cargo.toml,src/{bin/lumelog,doc/{chunk,file,line_index},encoding/mod}.rs,tests/{docfile,cli_smoke}.rs}`、`Cargo.lock`，`app/src-tauri/src/{commands,dto}.rs`，`app/frontend/src/{ipc,listview,listview-dom.test,main,tabs,tabs.test}.ts`、`styles.css`、`docs/features.md` 和 `CHANGELOG.md`。
+**Why:** CodeMirror 强制 flex 显示会让背景编辑器挡住当前文档。隐藏非活动视图并同步状态、侧栏和编码切换后的行数。修复末行缓存失效、UTF-16 分块偏移越过 EOF、保存后索引进度陈旧、初始空文件和同头轮换误判。统一按块建索引与追加，保留跨块码元，显示截断字节，缩短大文件切换时的持锁时间。提前到达的进度和索引期间的追加通知会在界面就绪后处理。CLI 支持常见编码别名及先指定编码后建索引。
+**验证:** 6 个追加/索引回归先失败后通过。`odd_steps_match_whole_utf16_offsets_progress_and_text` 对比两种字节序、1–11 字节分块，另测逐字节续写、截断与换编码中途续建。`cargo test --locked --workspace` 481 通过、1 个手动基准忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings`、前端 `npm run build` 和 `npm test`（345 例）通过。Windows WebView2 实际监控 210,080,010 字节、1,040,001 行 UTF-16 LE 日志，验证无换行增长、半字符补齐、追加、暂停/恢复。手动纠正无 BOM 文件从 7 行恢复为 3 行 CRLF，三标签切换仅一份正文可见，两个临时标签分别编辑、保存及关闭后文件内容核对一致。测试路径由弹窗替身提供。更大行数下 WebView 仍有滚动高度限制，单独处理。
+
 ## 2026-12-26 — 防止桌面导出覆盖源文件或用半截结果替换旧文件
 
 **Files:** `app/src-tauri/{Cargo.toml,src/{export_file,commands,can_export,dto,lib,mf4,script,viewers}.rs}`、`Cargo.lock`、`crates/lumelog-core/src/export.rs`、`app/frontend/src/{ipc,ipc.test,main,script-ui}.ts`、`docs/features.md`、`CHANGELOG.md`。

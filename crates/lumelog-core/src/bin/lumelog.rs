@@ -203,12 +203,13 @@ fn open_doc(args: &Args) -> Result<DocFile, CliError> {
     if path.is_empty() {
         return Err(CliError::Usage("--file must not be empty".to_string()));
     }
-    let mut doc = DocFile::open(Path::new(path), SIZE_LIMIT)?;
-    if let Some(label) = args.get("encoding") {
+    let doc = if let Some(label) = args.get("encoding") {
         let label = EncodingLabel::from_label(label)
             .ok_or_else(|| CliError::Usage(format!("unknown encoding '{label}'")))?;
-        doc.set_encoding(label);
-    }
+        DocFile::open_with_encoding(Path::new(path), SIZE_LIMIT, label)?
+    } else {
+        DocFile::open(Path::new(path), SIZE_LIMIT)?
+    };
     Ok(doc)
 }
 

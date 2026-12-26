@@ -240,11 +240,22 @@ export class ListView implements TabView {
   }
 
   /** Drop the decoded cache and re-render — used by an encoding re-decode. */
-  invalidate(): void {
+  invalidate(render = true): void {
+    this.seq++;
     this.cache.clear();
     this.cacheStart = -1;
     this.cacheEnd = -1;
-    this.render(true);
+    if (render) this.render(true);
+  }
+
+  /** An append may only complete the previous line. Invalidate it even if
+   * the number of rows has not changed. Keep the rest of the viewport hot. */
+  refreshTail(previousLines: number): void {
+    this.seq++;
+    const first = Math.max(0, previousLines - 1);
+    this.cache.delete(first);
+    this.cacheEnd = Math.min(this.cacheEnd, first);
+    this.refresh();
   }
 
   /**
@@ -254,6 +265,7 @@ export class ListView implements TabView {
    * retained for F3/Shift+F3 cycling regardless of `hideNon`.
    */
   setView(hits: LineHit[] | null, hideNon: boolean, highlight: boolean): void {
+    this.seq++;
     this.hits = hits;
     this.hideNon = hits !== null && hideNon;
     this.hitMap = hits && highlight ? new Map(hits.map((h) => [h.line, h.ranges])) : null;

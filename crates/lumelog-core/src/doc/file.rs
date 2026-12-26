@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use crate::doc::chunk::{build_chunk, chunk_size, CharMap, Chunk};
-use crate::doc::line_index::{self, LineIndex, LineIndexBuilder};
+use crate::doc::line_index::LineIndex;
 use crate::doc::save::{detect_eol, EolStyle};
 use crate::encoding::{self, EncodingLabel};
 use crate::error::{CoreError, OpenReject};
@@ -28,11 +28,11 @@ pub struct DocFile {
     eol_style: EolStyle,
     mtime: SystemTime,
     size: u64,
-    /// FNV-1a64 of the first `head_len` bytes: detects rename/rotation even when
-    /// the replacement is the same size or larger. The length is frozen at open
-    /// time so growth does not change the hashed window.
+    /// Compare the previous first and last windows before treating a change
+    /// as an append. This also catches truncate + rewrite on the same handle.
     head_sig: u64,
     head_len: usize,
+    tail_sig: Option<u64>,
     /// Decoded-chunk LRU: front = least-recently-used (evicted), back = most.
     cache: VecDeque<(u64, Chunk)>,
     cache_bytes: usize,
@@ -79,7 +79,7 @@ impl DocFile {
         let mut file = File::open(path)?;
         let meta = file.metadata()?;
         let size = meta.len();
-        if size > size_limit {
+        if size > size_limit || size > u32::MAX as u64 {
             return Err(CoreError::TooLarge);
         }
         let mtime = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
@@ -92,6 +92,7 @@ impl DocFile {
         let eol_style = detect_eol(&encoding::decode_all(label, &head).text);
         let sig_len = (size.min(512) as usize).min(head.len());
         let sig = head_sig(&head[..sig_len]);
+        let tail_sig = sample_tail(&mut file, size)?;
 
         Ok(DocFile {
             file,
@@ -103,6 +104,7 @@ impl DocFile {
             size,
             head_sig: sig,
             head_len: sig_len,
+            tail_sig,
             cache: VecDeque::new(),
             cache_bytes: 0,
             indexed_bytes: 0,
@@ -117,42 +119,15 @@ impl DocFile {
     pub fn index_step(&mut self, chunk_size: u64) -> Result<IndexStep, CoreError> {
         if !self.index_done {
             let off = self.indexed_bytes;
-            let want = chunk_size.max(1).min(self.size - off) as usize;
-            let chunk = read_at(&mut self.file, off, want)?;
-            if chunk.is_empty() {
-                self.index_done = true;
-            } else {
-                match self.label {
-                    EncodingLabel::Utf16Le => {
-                        self.index.extend_u16(
-                            &chunk,
-                            off,
-                            0x000A,
-                            true,
-                            &mut self.u16_carry,
-                        )?;
-                    }
-                    EncodingLabel::Utf16Be => {
-                        self.index.extend_u16(
-                            &chunk,
-                            off,
-                            0x000A,
-                            false,
-                            &mut self.u16_carry,
-                        )?;
-                    }
-                    _ => self.index.extend(&chunk, off)?,
-                }
-                self.indexed_bytes += chunk.len() as u64;
-                if self.indexed_bytes >= self.size {
-                    self.index_done = true;
-                }
-            }
-            if self.index_done {
-                // Trailing carry byte or UTF-16 pairing must not shrink the
-                // last line's end below the real EOF.
-                self.index.set_file_size(self.size);
-            }
+            let end = self.size.min(off + chunk_size.clamp(1, READ_CHUNK));
+            let previous = self.line_count();
+            extend_from_file(
+                &mut self.file, self.label, &mut self.index, &mut self.u16_carry,
+                off..end, READ_CHUNK, &mut |_| {},
+            )?;
+            self.indexed_bytes = end;
+            self.index_done = end == self.size;
+            self.invalidate_tail(previous);
         }
         Ok(IndexStep {
             indexed_bytes: self.indexed_bytes,
@@ -220,31 +195,47 @@ impl DocFile {
         if new_size > u32::MAX as u64 {
             return Err(CoreError::TooLarge);
         }
-        // Rotation fingerprint over the SAME prefix length used at open
-        // (`head_len` frozen at open time): growth must not change the window.
-        let head_len = self.head_len;
-        let head = read_at(&mut probe, 0, head_len)?;
-        if head_sig(&head) != self.head_sig {
+        let changed = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+        if same_file::Handle::from_file(self.file.try_clone()?)?
+            != same_file::Handle::from_file(probe.try_clone()?)?
+        {
+            return Ok(AppendOutcome::Rotated);
+        }
+        // Compare only the *old* prefix, then enlarge it for the next poll.
+        let head = read_at(&mut probe, 0, new_size.min(512) as usize)?;
+        if head.len() < self.head_len || head_sig(&head[..self.head_len]) != self.head_sig
+            || sample_tail(&mut probe, self.size)? != self.tail_sig
+        {
             return Ok(AppendOutcome::Rotated);
         }
         if new_size == self.size {
-            return Ok(AppendOutcome::NoChange);
+            return Ok(if changed != self.mtime { AppendOutcome::Rotated } else { AppendOutcome::NoChange });
         }
-        let before = self.index.line_count();
-        let mut off = self.size;
-        while off < new_size {
-            let want = (new_size - off).min(READ_CHUNK) as usize;
-            let buf = read_at(&mut probe, off, want)?;
-            if buf.is_empty() {
-                break; // concurrent truncate: the next poll sees Rotated
+        let tail_sig = sample_tail(&mut probe, new_size)?;
+        let before = self.line_count();
+        let mut carry = self.u16_carry;
+        if let Err(e) = extend_from_file(
+            &mut probe, self.label, &mut self.index, &mut carry,
+            self.size..new_size, READ_CHUNK, &mut |_| {},
+        ) {
+            self.index.rollback_append(before, self.size);
+            if matches!(&e, CoreError::Io(err) if err.kind() == std::io::ErrorKind::UnexpectedEof) {
+                return Ok(AppendOutcome::Rotated);
             }
-            self.index.extend(&buf, off)?;
-            off += buf.len() as u64;
+            return Err(e);
         }
+        self.invalidate_tail(before);
         self.file = probe;
-        self.size = off;
-        self.mtime = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+        self.size = new_size;
+        self.indexed_bytes = new_size;
+        self.u16_carry = carry;
+        self.mtime = changed;
+        if self.head_len < 512 {
+            self.eol_style = detect_eol(&encoding::decode_all(self.label, &head).text);
+        }
+        self.head_len = head.len();
         self.head_sig = head_sig(&head);
+        self.tail_sig = tail_sig;
         Ok(AppendOutcome::Appended {
             lines_added: (self.index.line_count() - before) as u64,
             total_lines: self.index.line_count() as u64,
@@ -269,38 +260,67 @@ impl DocFile {
         self.index.line_range(n)
     }
 
-    /// Switch the display encoding. Line numbers are byte-based and stay put
-    /// (spec §5.2); only the decoded text of chunks changes, so drop the cache.
-    pub fn set_encoding(&mut self, label: EncodingLabel) {
+    /// A cached window ending on the previous last line may contain a partial
+    /// multi-byte character or a trailing empty line. Earlier windows are valid.
+    fn invalidate_tail(&mut self, previous_lines: usize) {
+        self.cache.retain(|(key, chunk)| {
+            let first = key >> 32;
+            let count = key & u32::MAX as u64;
+            if first + count >= previous_lines as u64 {
+                self.cache_bytes = self.cache_bytes.saturating_sub(chunk_size(chunk));
+                false
+            } else {
+                true
+            }
+        });
+    }
+
+    /// Changing between two ASCII-compatible codecs never moves LF bytes.
+    pub fn needs_reindex(&self, label: EncodingLabel) -> bool {
+        let wide = |enc| matches!(enc, EncodingLabel::Utf16Le | EncodingLabel::Utf16Be);
+        self.label != label && (wide(self.label) || wide(label))
+    }
+
+    /// Rebuild the indexed prefix when the representation of LF changes.
+    /// Keep the old label and offsets if a read fails halfway through.
+    pub fn set_encoding(&mut self, label: EncodingLabel) -> Result<(), CoreError> {
+        if self.label == label {
+            return Ok(());
+        }
+        let mut head = vec![0; self.size.min(64 * 1024) as usize];
+        read_exact_at(&mut self.file, 0, &mut head)?;
+        if self.needs_reindex(label) {
+            let mut index = LineIndex::empty();
+            let mut carry = None;
+            extend_from_file(
+                &mut self.file, label, &mut index, &mut carry, 0..self.indexed_bytes,
+                READ_CHUNK, &mut |_| {},
+            )?;
+            self.index = index;
+            self.u16_carry = carry;
+        }
+        self.eol_style = detect_eol(&encoding::decode_all(label, &head).text);
         self.label = label;
         self.cache.clear();
         self.cache_bytes = 0;
+        Ok(())
     }
 
-    /// Rebind the handle after we replaced the file on disk (an in-place save
-    /// `rename`s over `path`, so the old `File` still points at the discarded
-    /// inode and the old index has stale byte offsets). Reopen, re-detect the
-    /// EOL style from the freshly written head, and rebuild the index against
-    /// the bytes we just wrote — otherwise `chunk_at` would serve pre-save data.
-    pub(crate) fn reload_after_save(&mut self, encoding: EncodingLabel) -> Result<(), CoreError> {
-        let mut file = File::open(&self.path)?;
-        let meta = file.metadata()?;
-        let size = meta.len();
-        let mtime = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-        let head = read_at(&mut file, 0, (size as usize).min(64 * 1024))?;
-        let eol_style = detect_eol(&encoding::decode_all(encoding, &head).text);
-        let index = build_index(&mut file, size, encoding)?;
+    /// Explicit codecs are applied before the first index step, avoiding a
+    /// second full scan for logs that lack a BOM.
+    pub fn open_with_encoding(
+        path: &Path, size_limit: u64, encoding: EncodingLabel,
+    ) -> Result<DocFile, CoreError> {
+        let mut doc = Self::open_deferred(path, size_limit)?;
+        doc.set_encoding(encoding)?;
+        while !doc.index_step(READ_CHUNK)?.done {}
+        Ok(doc)
+    }
 
-        self.file = file;
-        self.size = size;
-        self.mtime = mtime;
-        self.head_len = (size.min(512) as usize).min(head.len());
-        self.head_sig = head_sig(&head[..self.head_len]);
-        self.label = encoding;
-        self.eol_style = eol_style;
-        self.index = index;
-        self.cache.clear();
-        self.cache_bytes = 0;
+    /// A save replaces the file handle. Refresh the entire index state,
+    /// including the tail fingerprint, carry and progress counters.
+    pub(crate) fn reload_after_save(&mut self, encoding: EncodingLabel) -> Result<(), CoreError> {
+        *self = Self::open_with_encoding(&self.path, u32::MAX as u64, encoding)?;
         Ok(())
     }
 
@@ -364,12 +384,8 @@ impl DocFile {
     }
 }
 
-/// Build the line index, streaming byte encodings in `chunk_size` windows and
-/// reporting cumulative indexed bytes to `on_progress` after each window. The
-/// app drives this from a background index thread and forwards progress to the
-/// UI (spec §9 `on_index_progress`). UTF-16 uses the aligned 16-bit scan over
-/// the whole buffer (Review Focus 5), reporting once at completion. Passing
-/// `READ_CHUNK` reproduces the historical synchronous path byte-for-byte.
+/// Build the index in bounded windows for every codec. The progress callback
+/// receives the total number of raw bytes consumed, including a pending byte.
 pub fn build_index_with_progress(
     file: &mut File,
     size: u64,
@@ -377,39 +393,57 @@ pub fn build_index_with_progress(
     chunk_size: u64,
     on_progress: &mut dyn FnMut(u64),
 ) -> Result<LineIndex, CoreError> {
-    match label {
-        EncodingLabel::Utf16Le | EncodingLabel::Utf16Be => {
-            let data = read_at(file, 0, size as usize)?;
-            let little_endian = label == EncodingLabel::Utf16Le;
-            let idx = line_index::build_aligned(&data, 0x000A, little_endian)?;
-            on_progress(size);
-            Ok(idx)
-        }
-        _ => {
-            let chunk = chunk_size.max(1) as usize;
-            let mut b = LineIndexBuilder::new(size);
-            let mut buf = vec![0u8; chunk];
-            let mut off = 0u64;
-            while off < size {
-                let want = chunk.min((size - off) as usize);
-                let n = read_into(file, off, &mut buf[..want])?;
-                if n == 0 {
-                    break;
-                }
-                b.push_chunk(&buf[..n]);
-                off += n as u64;
-                on_progress(off);
-            }
-            b.finish()
-        }
-    }
+    let mut index = LineIndex::empty();
+    extend_from_file(file, label, &mut index, &mut None, 0..size, chunk_size, on_progress)?;
+    Ok(index)
 }
 
-/// Synchronous index build used by `DocFile::open` — the no-progress delegate
-/// over the shared streaming core, so open and background indexing are one
-/// code path (DRY, pinned by `build_index_with_progress` parity tests).
-fn build_index(file: &mut File, size: u64, label: EncodingLabel) -> Result<LineIndex, CoreError> {
-    build_index_with_progress(file, size, label, READ_CHUNK, &mut |_| {})
+fn extend_from_file(
+    file: &mut File,
+    label: EncodingLabel,
+    index: &mut LineIndex,
+    carry: &mut Option<u8>,
+    range: std::ops::Range<u64>,
+    chunk_size: u64,
+    on_progress: &mut dyn FnMut(u64),
+) -> Result<(), CoreError> {
+    if range.end > u32::MAX as u64 {
+        return Err(CoreError::TooLarge);
+    }
+    let mut off = range.start;
+    let step = chunk_size.clamp(1, READ_CHUNK).min(range.end - off);
+    let mut buf = vec![0u8; step as usize];
+    while off < range.end {
+        let want = (range.end - off).min(step) as usize;
+        let bytes = &mut buf[..want];
+        read_exact_at(file, off, bytes)?;
+        match label {
+            EncodingLabel::Utf16Le | EncodingLabel::Utf16Be => {
+                let base = off - u64::from(carry.is_some());
+                index.extend_u16(bytes, base, 10, label == EncodingLabel::Utf16Le, carry)?;
+            }
+            _ => index.extend(bytes, off)?,
+        }
+        off += want as u64;
+        on_progress(off);
+    }
+    index.set_file_size(off);
+    Ok(())
+}
+
+fn read_exact_at(file: &mut File, off: u64, buf: &mut [u8]) -> Result<(), CoreError> {
+    file.seek(SeekFrom::Start(off))?;
+    file.read_exact(buf)?;
+    Ok(())
+}
+
+fn sample_tail(file: &mut File, size: u64) -> Result<Option<u64>, CoreError> {
+    if size <= 512 {
+        return Ok(None);
+    }
+    let mut buf = [0u8; 512];
+    read_exact_at(file, size - 512, &mut buf)?;
+    Ok(Some(head_sig(&buf)))
 }
 
 /// Pre-open validation for the IPC `doc_open` (spec §9): existence, directory,
@@ -544,7 +578,7 @@ mod ipc_logic_tests {
         .unwrap();
 
         // Parity with the whole-buffer builder (same offsets / line count).
-        let whole = line_index::build(text.as_bytes()).unwrap();
+        let whole = crate::doc::line_index::build(text.as_bytes()).unwrap();
         assert_eq!(idx.offsets(), whole.offsets());
         assert_eq!(idx.line_count(), whole.line_count());
 
@@ -600,6 +634,70 @@ mod append_tests {
         let mut f = fs::OpenOptions::new().append(true).open(p).unwrap();
         f.write_all(bytes).unwrap();
         f.flush().unwrap();
+    }
+
+    #[test]
+    fn tail_refreshes_cached_partial_line_without_an_extra_newline() {
+        let p = setup("tail-cache", b"one\npar");
+        let mut doc = DocFile::open(&p, 1 << 20).unwrap();
+        assert_eq!(doc.chunk_at(1, 1).unwrap().text, "par");
+        assert_eq!(doc.chunk_at(0, 2).unwrap().text, "one\npar");
+        append(&p, b"tial");
+        assert_eq!(doc.try_append().unwrap(), AppendOutcome::Appended { lines_added: 0, total_lines: 2 });
+        assert_eq!(doc.chunk_at(1, 1).unwrap().text, "partial");
+        assert_eq!(doc.chunk_at(0, 2).unwrap().text, "one\npartial");
+        assert_eq!(doc.indexed_bytes(), doc.size());
+        append(&p, b"\r\nnew");
+        doc.try_append().unwrap();
+        assert_eq!(doc.chunk_at(1, 1).unwrap().text, "partial\r\n");
+        assert_eq!(doc.chunk_at(2, 1).unwrap().text, "new");
+        fs::remove_dir_all(p.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn append_utf16_one_byte_at_a_time_matches_reopening_both_orders() {
+        for label in [EncodingLabel::Utf16Le, EncodingLabel::Utf16Be] {
+            let bytes = encoding::encode_all(label, "上车\r\nA🚌\n末行").bytes;
+            let p = setup("utf16-byte", &bytes[..3]);
+            let mut doc = DocFile::open(&p, 1 << 20).unwrap();
+            for (i, byte) in bytes[3..].iter().enumerate() {
+                let _ = doc.chunk_at(0, doc.line_count()).unwrap();
+                append(&p, &[*byte]);
+                doc.try_append().unwrap();
+                let mut fresh = DocFile::open(&p, 1 << 20).unwrap();
+                assert_eq!(doc.index, fresh.index, "label={label:?} byte={i}");
+                assert_eq!(doc.chunk_at(0, doc.line_count()).unwrap().text,
+                           fresh.chunk_at(0, fresh.line_count()).unwrap().text);
+                assert_eq!(doc.indexed_bytes(), doc.size());
+            }
+            assert_eq!(doc.chunk_at(0, 3).unwrap().text, "上车\r\nA🚌\n末行");
+            fs::remove_dir_all(p.parent().unwrap()).ok();
+        }
+    }
+
+    #[test]
+    fn initially_empty_log_remembers_its_first_bytes_and_detects_overwrite() {
+        let p = setup("empty-growth", b"");
+        let mut doc = DocFile::open(&p, 1 << 20).unwrap();
+        append(&p, b"first\n");
+        doc.try_append().unwrap();
+        fs::write(&p, b"other\nmore\n").unwrap();
+        assert_eq!(doc.try_append().unwrap(), AppendOutcome::Rotated);
+        fs::remove_dir_all(p.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn rotation_with_identical_header_and_larger_body_is_not_an_append() {
+        let header = vec![b'#'; 600];
+        let p = setup("rotate-headers", &header);
+        let mut doc = DocFile::open(&p, 1 << 20).unwrap();
+        let other = p.with_file_name("replacement.txt");
+        fs::write(&other, &header).unwrap();
+        append(&other, b"\nnext\n");
+        fs::remove_file(&p).unwrap();
+        fs::rename(&other, &p).unwrap();
+        assert_eq!(doc.try_append().unwrap(), AppendOutcome::Rotated);
+        fs::remove_dir_all(p.parent().unwrap()).ok();
     }
 
     #[test]
@@ -745,6 +843,94 @@ mod deferred_index_tests {
         ));
         // Tail poll on a half-built index is a no-op, not a corruption vector.
         assert_eq!(doc.try_append().unwrap(), AppendOutcome::NoChange);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn odd_steps_match_whole_utf16_offsets_progress_and_text() {
+        let dir = tmpdir("both-orders");
+        let p = dir.join("input");
+        let text = "上海\r\n电机\n🚌\nZ\n";
+        for label in [EncodingLabel::Utf16Le, EncodingLabel::Utf16Be] {
+            let data = encoding::encode_all(label, text).bytes;
+            fs::write(&p, &data).unwrap();
+            let expected = crate::doc::line_index::build_aligned(&data, 10, label == EncodingLabel::Utf16Le).unwrap();
+            for step in 1..=11 {
+                let mut doc = DocFile::open_deferred(&p, 1 << 20).unwrap();
+                while !doc.index_step(step).unwrap().done {
+                    let _ = doc.chunk_at(0, doc.line_count()).unwrap();
+                }
+                assert_eq!(doc.index, expected, "label={label:?} step={step}");
+                assert_eq!(doc.chunk_at(0, doc.line_count()).unwrap().text, text);
+                assert_eq!(doc.chunk_at(1, 1).unwrap().text, "电机\n");
+                let mut progress = Vec::new();
+                let via_reader = build_index_with_progress(
+                    &mut File::open(&p).unwrap(), data.len() as u64, label,
+                    step, &mut |n| progress.push(n),
+                ).unwrap();
+                assert_eq!(via_reader, expected);
+                assert_eq!(progress.len(), (data.len() as u64).div_ceil(step) as usize);
+                assert_eq!(progress.last(), Some(&(data.len() as u64)));
+            }
+        }
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn switching_encoding_rebuilds_only_the_indexed_prefix_then_resumes() {
+        let dir = tmpdir("set-encoding");
+        let p = dir.join("input");
+        let label = EncodingLabel::Utf16Le;
+        let text = "上上上上\r\n上海🚌\r\n末行";
+        let data = encoding::encode_all(label, text).bytes;
+        fs::write(&p, &data).unwrap();
+        let mut doc = DocFile::open_deferred(&p, 1024).unwrap();
+        doc.set_encoding(EncodingLabel::Utf8).unwrap();
+        doc.index_step(13).unwrap();
+        assert!(doc.line_count() > 2); // 0x0a in U+4E0A is not a UTF-16 line break
+        let _ = doc.chunk_at(0, 1).unwrap();
+        doc.set_encoding(label).unwrap();
+        assert_eq!(doc.indexed_bytes(), 13);
+        assert_eq!(doc.eol_style(), EolStyle::Crlf);
+        assert_eq!(doc.line_count(), 1);
+        while !doc.index_step(3).unwrap().done {}
+        assert_eq!(doc.line_count(), 3);
+        assert_eq!(doc.chunk_at(0, 3).unwrap().text, text);
+        doc.set_encoding(EncodingLabel::Utf16Be).unwrap();
+        assert_eq!(doc.line_count(), 1);
+        doc.set_encoding(label).unwrap();
+        assert_eq!(doc.chunk_at(1, 1).unwrap().text, "上海🚌\r\n");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn truncated_utf16_tail_is_visible_until_completed() {
+        let dir = tmpdir("invalid-eof");
+        let p = dir.join("input");
+        fs::write(&p, [0xff, 0xfe, b'A', 0, b'B']).unwrap();
+        let mut doc = DocFile::open(&p, 1024).unwrap();
+        let first = doc.chunk_at(0, 1).unwrap();
+        assert_eq!(first.invalid_count, 1);
+        assert_eq!(first.text, "A\u{fffd}");
+        use std::io::Write;
+        fs::OpenOptions::new().append(true).open(&p).unwrap().write_all(&[0]).unwrap();
+        doc.try_append().unwrap();
+        assert_eq!(doc.chunk_at(0, 1).unwrap().text, "AB");
+        assert_eq!(doc.chunk_at(0, 1).unwrap().invalid_count, 0);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn deferred_short_read_is_not_a_successful_index() {
+        let dir = tmpdir("short-read");
+        let p = dir.join("input");
+        fs::write(&p, b"one\ntwo\n").unwrap();
+        let mut doc = DocFile::open_deferred(&p, 100).unwrap();
+        doc.index_step(2).unwrap();
+        fs::write(&p, b"one").unwrap();
+        assert!(doc.index_step(10).is_err());
+        assert!(!doc.index_done());
+        assert_eq!(doc.indexed_bytes(), 2);
         fs::remove_dir_all(&dir).ok();
     }
 

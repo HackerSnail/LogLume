@@ -204,14 +204,14 @@ pub fn build_chunk(
     // UTF-16 decodes 2-byte code units. A byte-oriented line index (built
     // before an encoding switch) cuts after `0x0A`, so LE spans start/end on
     // odd offsets. Skip the leftover high byte at a start; at an end, pull in
-    // the high byte that follows the LF — unless we are already at EOF, where
-    // the incomplete unit is simply dropped.
+    // the high byte that follows the LF. A truncated final code unit must
+    // reach the decoder so the UI can report the invalid byte.
     let buffer_end = abs_start + bytes.len() as u64;
     let align_utf16 = |start: u64, end: u64| {
         if matches!(label, EncodingLabel::Utf16Le | EncodingLabel::Utf16Be) {
             let start = (start + start % 2).min(buffer_end);
             let end = end.min(buffer_end);
-            let end = if end % 2 == 1 {
+            let end = if end % 2 == 1 && end < index.file_size() {
                 if end < buffer_end { end + 1 } else { end - 1 }
             } else {
                 end

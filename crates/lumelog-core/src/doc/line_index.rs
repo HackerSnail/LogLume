@@ -1,8 +1,14 @@
 //! Line index: maps line numbers to byte offsets in the raw file.
-//! Line boundaries are byte-based (independent of encoding), which is why
-//! switching encoding keeps line numbers stable (spec §5.2).
+//! LF is one byte in ASCII-compatible encodings and an aligned code unit
+//! in UTF-16. Offsets are always absolute byte positions in the source.
 
 use crate::error::CoreError;
+
+fn checked_size(base: u64, count: usize) -> Result<u64, CoreError> {
+    base.checked_add(count as u64)
+        .filter(|&size| size <= u32::MAX as u64)
+        .ok_or(CoreError::TooLarge)
+}
 
 /// Byte offset index of line starts. `offsets[i]` = first byte of line `i`.
 /// Line `i` occupies `[offsets[i], offsets[i+1])` (or `file_size` for the last).
@@ -63,28 +69,17 @@ impl LineIndex {
     /// line's offset already exists) or not (the appended bytes continue it).
     /// The index is mutated only when the whole chunk fits (no partial pushes).
     pub fn extend(&mut self, appended: &[u8], base_offset: u64) -> Result<(), CoreError> {
-        let new_size = base_offset + appended.len() as u64;
-        if new_size > u32::MAX as u64 {
-            return Err(CoreError::TooLarge);
-        }
-        let mut starts: Vec<u32> = Vec::new();
-        for local in memchr::memchr_iter(b'\n', appended) {
-            let start = base_offset + local as u64 + 1;
-            if start > u32::MAX as u64 {
-                return Err(CoreError::TooLarge);
-            }
-            starts.push(start as u32);
-        }
-        self.offsets.extend(starts);
+        let new_size = checked_size(base_offset, appended.len())?;
+        self.offsets.extend(
+            memchr::memchr_iter(b'\n', appended).map(|i| (base_offset + i as u64 + 1) as u32)
+        );
         self.file_size = new_size;
         Ok(())
     }
 
-    /// UTF-16 variant of `extend` for background indexing: only even-offset
-    /// code units equal to `pattern` start a new line (same rule as
-    /// `build_aligned`). A trailing odd byte is parked in `carry` and consumed
-    /// by the next call, so chunk boundaries never split a code unit.
-    /// `base_offset` must be even (the position of the carried byte, if any).
+    /// Scan UTF-16 without concatenating whole buffers to restore a split pair.
+    /// `base_offset` is the even position of the first code unit, including a
+    /// carried byte. Until the last step `file_size` ends at a complete unit.
     pub fn extend_u16(
         &mut self,
         appended: &[u8],
@@ -93,37 +88,42 @@ impl LineIndex {
         little_endian: bool,
         carry: &mut Option<u8>,
     ) -> Result<(), CoreError> {
-        let mut buf: Vec<u8> = Vec::with_capacity(appended.len() + 1);
-        if let Some(c) = *carry {
-            buf.push(c);
+        let buffered = usize::from(carry.is_some());
+        let end = checked_size(base_offset, appended.len().saturating_add(buffered))?;
+        if appended.is_empty() {
+            return Ok(());
         }
-        buf.extend_from_slice(appended);
-        let pairs = buf.len() / 2;
-        *carry = if buf.len() % 2 == 1 {
-            Some(buf[buf.len() - 1])
-        } else {
-            None
-        };
-        let mut starts: Vec<u32> = Vec::new();
-        for i in 0..pairs {
-            let b0 = buf[i * 2];
-            let b1 = buf[i * 2 + 1];
-            let unit = if little_endian {
-                u16::from_le_bytes([b0, b1])
-            } else {
-                u16::from_be_bytes([b0, b1])
-            };
-            if unit == pattern {
-                let next = base_offset + ((i + 1) * 2) as u64;
-                if next > u32::MAX as u64 {
-                    return Err(CoreError::TooLarge);
-                }
-                starts.push(next as u32);
+        let pair = if little_endian { pattern.to_le_bytes() } else { pattern.to_be_bytes() };
+        if let Some(first) = carry.take() {
+            if [first, appended[0]] == pair {
+                self.offsets.push((base_offset + 2) as u32);
             }
         }
-        self.offsets.extend(starts);
-        self.file_size = base_offset + (pairs * 2) as u64;
+        let bytes = &appended[buffered..];
+        let start = base_offset + (2 * buffered) as u64;
+        // LF is rare in log text, NUL is common in UTF-16. Scan for the
+        // nonzero byte first and only inspect aligned candidate pairs.
+        let at = usize::from(pair[0] == 0);
+        for p in memchr::memchr_iter(pair[at], bytes) {
+            if p % 2 != at {
+                continue;
+            }
+            let i = p - at;
+            if bytes.get(i..i + 2) == Some(&pair[..]) {
+                self.offsets.push((start + i as u64 + 2) as u32);
+            }
+        }
+        if !bytes.len().is_multiple_of(2) {
+            *carry = bytes.last().copied();
+        }
+        self.file_size = end - u64::from(carry.is_some());
         Ok(())
+    }
+
+    /// Restore the previous tail if a later chunk failed during one poll.
+    pub(super) fn rollback_append(&mut self, lines: usize, size: u64) {
+        self.offsets.truncate(lines);
+        self.file_size = size;
     }
 
     /// Pin the indexed span to the real file size (end of background indexing;
@@ -395,6 +395,17 @@ mod extend_u16_tests {
             assert_streaming(&data, chunk, true);
             assert_streaming(&data, chunk, false);
         }
+    }
+
+    #[test]
+    fn overflow_does_not_consume_the_carried_byte_or_modify_offsets() {
+        let mut idx = LineIndex::empty();
+        let mut carry = Some(10);
+        assert!(idx.extend_u16(&[0, 0], u32::MAX as u64 - 1, 10, true, &mut carry).is_err());
+        assert_eq!(carry, Some(10));
+        assert_eq!(idx, LineIndex::empty());
+        assert!(idx.extend(b"\n", u64::MAX).is_err());
+        assert_eq!(idx, LineIndex::empty());
     }
 
     #[test]

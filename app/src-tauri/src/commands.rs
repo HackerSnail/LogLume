@@ -184,20 +184,31 @@ pub fn doc_open(
             let _ = crate::recent::record_recent(&store, &path);
         }
         // Background indexing: lock the doc per chunk so GUI `doc_chunk`
-        // requests interleave. A closed doc keeps indexing to completion
-        // (bounded, ticks ignored by the front end) — no cancel plumbing.
+        // requests interleave. A weak reference lets a closed document stop
+        // consuming disk bandwidth on the next iteration.
         let arc = state
             .get(doc_id)
             .ok_or_else(|| IpcError::new("unknown_doc", "doc vanished during open"))?;
+        let arc = Arc::downgrade(&arc);
         let channel = on_progress.clone();
         std::thread::Builder::new()
             .name(format!("doc-index-{doc_id}"))
-            .spawn(move || loop {
+            .spawn(move || while let Some(arc) = arc.upgrade() {
                 let step = {
                     let mut d = arc.lock().unwrap_or_else(|p| p.into_inner());
-                    match d.index_step(8 * 1024 * 1024) {
-                        Ok(s) => s,
-                        Err(_) => return, // unreadable mid-file: stay partial
+                    d.index_step(8 * 1024 * 1024).map_err(|e| IndexProgress {
+                        doc_id,
+                        indexed_bytes: d.indexed_bytes(),
+                        indexed_lines: d.line_count() as u64,
+                        done: false,
+                        error: Some(e.to_string()),
+                    })
+                };
+                let step = match step {
+                    Ok(step) => step,
+                    Err(failure) => {
+                        let _ = channel.send(failure);
+                        return;
                     }
                 };
                 let done = step.done;
@@ -206,6 +217,7 @@ pub fn doc_open(
                     indexed_bytes: step.indexed_bytes,
                     indexed_lines: step.indexed_lines,
                     done,
+                    error: None,
                 });
                 if done {
                     break;
@@ -251,6 +263,7 @@ pub fn doc_open(
         indexed_bytes: size,
         indexed_lines: lines,
         done: true,
+        error: None,
     });
     Ok(info)
 }
@@ -295,17 +308,19 @@ fn reload_doc(state: &AppDocs, doc_id: u64) -> Result<DocInfo, IpcError> {
 /// Reload a document after an external change (spec §4.4). Rebuilds the line
 /// index and returns the fresh `DocInfo` (mode may have changed).
 #[tauri::command]
-pub fn doc_reload(
-    state: tauri::State<'_, AppDocs>,
+pub async fn doc_reload(
+    app: AppHandle,
     doc_id: u64,
     on_progress: Channel<IndexProgress>,
 ) -> Result<DocInfo, IpcError> {
-    let info = reload_doc(&state, doc_id)?;
+    let info = tauri::async_runtime::spawn_blocking(move || reload_doc(&app.state::<AppDocs>(), doc_id))
+        .await.map_err(|e| IpcError::new("io", format!("重新加载失败：{e}")))??;
     let _ = on_progress.send(IndexProgress {
         doc_id,
         indexed_bytes: info.size,
         indexed_lines: info.total_lines.unwrap_or(0),
         done: true,
+        error: None,
     });
     Ok(info)
 }
@@ -319,39 +334,24 @@ fn tail_append(state: &AppDocs, doc_id: u64) -> Result<TailAppendJson, IpcError>
     let mut doc = arc
         .lock()
         .map_err(|_| IpcError::new("io", "document mutex poisoned"))?;
-    let total = doc.line_count() as u64;
-    let size = doc.size();
-    match doc.try_append().map_err(IpcError::from_core)? {
-        AppendOutcome::NoChange => Ok(TailAppendJson {
-            rotated: false,
-            lines_added: 0,
-            total_lines: total,
-            size,
-        }),
-        AppendOutcome::Appended {
-            lines_added,
-            total_lines,
-        } => Ok(TailAppendJson {
-            rotated: false,
-            lines_added,
-            total_lines,
-            size: doc.size(),
-        }),
-        AppendOutcome::Rotated => Ok(TailAppendJson {
-            rotated: true,
-            lines_added: 0,
-            total_lines: total,
-            size,
-        }),
-    }
+    let result = doc.try_append().map_err(IpcError::from_core)?;
+    Ok(TailAppendJson {
+        rotated: result == AppendOutcome::Rotated,
+        lines_added: match result {
+            AppendOutcome::Appended { lines_added, .. } => lines_added,
+            _ => 0,
+        },
+        total_lines: doc.line_count() as u64,
+        size: doc.size(),
+        mtime_millis: doc.mtime().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64,
+        eol: eol_str(doc.eol_style()),
+    })
 }
 
 #[tauri::command]
-pub fn doc_tail_append(
-    state: tauri::State<'_, AppDocs>,
-    doc_id: u64,
-) -> Result<TailAppendJson, IpcError> {
-    tail_append(&state, doc_id)
+pub async fn doc_tail_append(app: AppHandle, doc_id: u64) -> Result<TailAppendJson, IpcError> {
+    tauri::async_runtime::spawn_blocking(move || tail_append(&app.state::<AppDocs>(), doc_id))
+        .await.map_err(|e| IpcError::new("io", format!("追加读取失败：{e}")))?
 }
 
 /// Decode `[line_start, line_start+line_count)` and stream it to the front end.
@@ -560,7 +560,7 @@ pub fn search_cancel(state: tauri::State<'_, AppDocs>, request_id: u64) -> Resul
 /// front end re-renders text decoded under the new label. This is a genuine
 /// re-decode, not a save-time relabel — the reported `encoding` is the truth.
 #[tauri::command]
-pub fn doc_set_encoding(
+pub async fn doc_set_encoding(
     state: tauri::State<'_, AppDocs>,
     doc_id: u64,
     encoding: String,
@@ -573,14 +573,43 @@ pub fn doc_set_encoding(
     let doc_arc = state
         .get(doc_id)
         .ok_or_else(|| IpcError::new("unknown_doc", format!("no document {doc_id}")))?;
-    let mut doc = doc_arc
-        .lock()
-        .map_err(|_| IpcError::new("io", "document mutex poisoned"))?;
-    doc.set_encoding(label);
+    if line_count > MAX_CHUNK_LINES {
+        return Err(IpcError::new("invalid_argument", "读取行数超过单次上限"));
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        recode_document(&doc_arc, doc_id, label, line_start, line_count, on_data)
+    }).await.map_err(|e| IpcError::new("io", format!("切换编码失败：{e}")))?
+}
 
-    let chunk = doc
-        .chunk_at(line_start as usize, line_count as usize)
-        .map_err(IpcError::from_core)?;
+fn recode_document(
+    doc_arc: &Mutex<DocFile>,
+    doc_id: u64,
+    label: EncodingLabel,
+    line_start: u32,
+    line_count: u32,
+    on_data: Channel<ChunkPayload>,
+) -> Result<DocInfo, IpcError> {
+    let mut doc = doc_arc.lock().unwrap_or_else(|p| p.into_inner());
+    // Re-index large files outside the shared lock. Scroll requests can still
+    // read the old encoding until the complete replacement is ready.
+    if !doc.index_done() || (doc.size() > EDIT_THRESHOLD && doc.needs_reindex(label)) {
+        let path = doc.path().to_owned();
+        let before = doc.disk_meta();
+        let original = doc.encoding();
+        drop(doc);
+        let new_doc = DocFile::open_with_encoding(&path, SIZE_LIMIT, label).map_err(IpcError::from_core)?;
+        doc = doc_arc.lock().unwrap_or_else(|p| p.into_inner());
+        if new_doc.disk_meta() != before || doc.disk_meta() != before
+            || doc.path() != path || doc.encoding() != original
+        {
+            return Err(IpcError::new("io", "切换编码期间文件已变动，请重新加载后重试"));
+        }
+        *doc = new_doc;
+    } else {
+        doc.set_encoding(label).map_err(IpcError::from_core)?;
+    }
+    let first = (line_start as usize).min(doc.line_count() - 1);
+    let chunk = doc.chunk_at(first, line_count as usize).map_err(IpcError::from_core)?;
     on_data
         .send(ChunkPayload {
             start_line: chunk.start_line as u64,

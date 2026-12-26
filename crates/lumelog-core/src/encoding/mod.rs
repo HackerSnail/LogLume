@@ -43,22 +43,24 @@ impl EncodingLabel {
         }
     }
 
-    /// Parse a display label. `GB2312` maps to `Gbk` (spec §5.1).
+    /// Accept display labels and common CLI/code-page aliases. UTF-16 always
+    /// needs an explicit byte order when there is no detection step.
     pub fn from_label(s: &str) -> Option<EncodingLabel> {
-        match s {
-            "UTF-8" => Some(EncodingLabel::Utf8),
-            "UTF-8 BOM" => Some(EncodingLabel::Utf8Bom),
-            "UTF-16 LE" => Some(EncodingLabel::Utf16Le),
-            "UTF-16 BE" => Some(EncodingLabel::Utf16Be),
-            "GBK" | "GB2312" | "GB_2312-80" => Some(EncodingLabel::Gbk),
-            "GB18030" => Some(EncodingLabel::Gb18030),
-            "BIG5" => Some(EncodingLabel::Big5),
-            "Shift-JIS" | "SHIFT_JIS" | "CP932" => Some(EncodingLabel::ShiftJis),
-            "ISO-8859-1" | "windows-1252" | "WINDOWS-1252" => Some(EncodingLabel::Iso88591),
-            "EUC-JP" | "EUCJP" => Some(EncodingLabel::EucJp),
-            "EUC-KR" | "EUCKR" => Some(EncodingLabel::EucKr),
-            "KOI8-R" | "KOI8R" => Some(EncodingLabel::Koi8R),
-            "KOI8-U" | "KOI8U" => Some(EncodingLabel::Koi8U),
+        let key = s.trim().to_ascii_uppercase().replace(['-', '_', ' '], "");
+        match key.as_str() {
+            "UTF8" => Some(Self::Utf8),
+            "UTF8BOM" | "UTF8SIG" => Some(Self::Utf8Bom),
+            "UTF16LE" | "CP1200" => Some(Self::Utf16Le),
+            "UTF16BE" | "CP1201" => Some(Self::Utf16Be),
+            "GBK" | "GB2312" | "GB231280" | "CP936" | "WINDOWS936" => Some(Self::Gbk),
+            "GB18030" => Some(Self::Gb18030),
+            "BIG5" | "CP950" => Some(Self::Big5),
+            "SHIFTJIS" | "SJIS" | "CP932" => Some(Self::ShiftJis),
+            "ISO88591" | "WINDOWS1252" | "CP1252" => Some(Self::Iso88591),
+            "EUCJP" => Some(Self::EucJp),
+            "EUCKR" => Some(Self::EucKr),
+            "KOI8R" => Some(Self::Koi8R),
+            "KOI8U" => Some(Self::Koi8U),
             _ => None,
         }
     }
@@ -608,6 +610,13 @@ mod tests {
     #[test]
     fn from_label_accepts_new_labels_and_aliases() {
         for (name, label) in [
+            ("  utf8  ", EncodingLabel::Utf8),
+            ("utf-8-sig", EncodingLabel::Utf8Bom),
+            ("utf16le", EncodingLabel::Utf16Le),
+            ("utf_16_be", EncodingLabel::Utf16Be),
+            ("cp936", EncodingLabel::Gbk),
+            ("gb_2312-80", EncodingLabel::Gbk),
+            ("sjis", EncodingLabel::ShiftJis),
             ("EUC-JP", EncodingLabel::EucJp),
             ("EUCJP", EncodingLabel::EucJp),
             ("EUC-KR", EncodingLabel::EucKr),

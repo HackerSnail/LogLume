@@ -40,6 +40,24 @@ fn lumelog() -> Command {
 }
 
 #[test]
+fn explicit_utf16_alias_uses_code_unit_boundaries_and_original_eol() {
+    let p = std::env::temp_dir().join(format!("lumelog-utf16-switch-{}.log", std::process::id()));
+    let text = "上车上海上报\r\n上行\r\n末行";
+    for (label, alias) in [(EncodingLabel::Utf16Le, "utf16le"), (EncodingLabel::Utf16Be, "utf_16_be")] {
+        let bytes = encode_all(label, text).bytes;
+        fs::write(&p, &bytes[2..]).unwrap();
+        let out = lumelog().args(["open", "--file", p.to_str().unwrap(), "--encoding", alias, "--tail", "2"])
+            .output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let result = String::from_utf8(out.stdout).unwrap();
+        assert!(result.contains("\"lines\":3"), "{result}");
+        assert!(result.contains("\"eol\":\"crlf\""), "{result}");
+        assert!(result.ends_with("上行\n末行\n"), "{result}");
+    }
+    fs::remove_file(p).ok();
+}
+
+#[test]
 fn open_prints_summary_json() {
     let bytes = ensure_sample();
     let out = lumelog()

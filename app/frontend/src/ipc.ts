@@ -35,6 +35,7 @@ export interface IndexProgress {
   /** Lines visible in the (partial) index at tick time (Plan 37). */
   indexedLines: number;
   done: boolean;
+  error?: string;
 }
 
 /** A single search hit (Rust `MatchJson`). */
@@ -498,23 +499,21 @@ export async function loadAllText(
 }
 
 /**
- * Re-declare a document's encoding and re-read `[0, totalLines)` in one shell
- * round-trip. The Rust `doc_set_encoding` clears the core cache, re-reads the
- * first block (delivered over `onData`, its `startLine` is 0), and returns the
- * updated `DocInfo` whose `encoding` is the now-authoritative label (spec §8).
+ * Re-decode with a fresh line index when required. Callers that only need
+ * the new metadata skip the preview, which can be very large for long lines.
  */
 export function docSetEncoding(
   docId: number,
   encoding: string,
-  totalLines: number,
-  onData: (c: ChunkPayload) => void,
+  totalLines = 0,
+  onData: (c: ChunkPayload) => void = () => {},
 ): Promise<DocInfo> {
   const { ch, settle } = oneShotChannel<ChunkPayload>(onData);
   const pending = call<DocInfo>("doc_set_encoding", {
     docId,
     encoding,
     lineStart: 0,
-    lineCount: Math.max(1, Math.min(20000, totalLines)),
+    lineCount: Math.max(0, Math.min(20000, totalLines)),
     onData: ch,
   });
   return settle(pending).then(() => pending);
@@ -1386,6 +1385,8 @@ export interface TailAppend {
   linesAdded: number;
   totalLines: number;
   size: number;
+  eol: string;
+  mtimeMillis: number;
 }
 
 /** Incrementally pick up bytes appended to an open document. */

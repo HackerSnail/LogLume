@@ -209,7 +209,8 @@ const followStates = new Map<number, { on: boolean; paused: boolean }>();
 let followResumeEl: HTMLButtonElement | null = null;
 let followResumeOwner: number | null = null;
 const tailToast = new Map<number, { pending: number; at: number }>();
-const tailSeenSize = new Map<number, number>();
+const indexing = new Set<number>();
+const pendingTail = new Set<number>();
 // Keymap: raw config overrides + the merged view used for dispatch/palette hints.
 let keymapOverrides: Record<string, string> = {};
 let keymapState = mergeBindings({});
@@ -2830,10 +2831,19 @@ async function openPath(path: string, opts?: { quiet?: boolean }): Promise<boole
   if (busy) return false;
   setBusy(true);
   try {
-    const info = await docOpen(path, onIndexProgress);
+    // A small number of very long lines can finish indexing before the open
+    // response gets back. Replay the latest early tick after mounting the list.
+    let mounted = false;
+    let early: IndexProgress | undefined;
+    const info = await docOpen(path, (progress) => {
+      if (mounted) onIndexProgress(progress);
+      else early = progress;
+    });
     // The shell owns the ≤200MB split (spec §4.3/A1) via `DocInfo.mode`.
     if (info.mode === "readonly") mountList(info, path);
     else await mountDoc(info, path);
+    mounted = true;
+    if (early) onIndexProgress(early);
     void refreshWatchStatus(); // a new directory may have failed to watch
     void refreshRecent(); // the shell recorded the open; palette list follows
     saveSession();
@@ -2877,23 +2887,36 @@ function applyFormatter(kind: "json" | "json-min" | "xml" | "sql"): void {
 let lastIndexRefresh = 0;
 function onIndexProgress(p: IndexProgress): void {
   const ds = docStates.get(p.docId);
-  if (!ds) return;
+  if (!ds || !indexing.has(p.docId)) return;
+  const previous = indexed.get(p.docId) ?? 0;
   indexed.set(p.docId, p.indexedLines);
   const list = lists.get(p.docId);
   if (!list) return;
-  if (p.done) {
+  if (p.done || p.error) {
+    indexing.delete(p.docId);
     ds.totalLines = p.indexedLines;
     if (p.docId === tabs.active()?.info.docId) {
       status.setReadonly(p.indexedLines);
       updateInspector(p.docId);
     }
-    list.refresh();
+    list.refreshTail(previous);
+    const follow = followStates.get(p.docId);
+    if (follow?.on && !follow.paused) list.scrollToBottom();
+    if (p.error) {
+      toastMsg("索引中断，已保留可读部分。请重新加载文件。");
+      tabs.setExternalFlag(p.docId, true);
+    }
+    if (pendingTail.delete(p.docId)) {
+      if (p.error) void reloadDocFromDisk(p.docId, ds.path);
+      else void handleReadonlyAppend(p.docId, ds.path);
+    }
     return;
   }
+  ds.totalLines = Math.max(ds.totalLines, p.indexedLines);
   const now = Date.now();
   if (p.docId === tabs.active()?.info.docId && now - lastIndexRefresh >= 120) {
     lastIndexRefresh = now;
-    list.refresh();
+    list.refreshTail(previous);
   }
 }
 
@@ -3794,6 +3817,8 @@ async function reloadDocFromDisk(docId: number, path: string): Promise<void> {
     ds.invalid = 0;
     ds.size = info.size;
     ds.mtime = info.mtimeMillis;
+    indexing.delete(docId);
+    pendingTail.delete(docId);
     indexed.set(docId, ds.totalLines);
     if (hNow) {
       const { text, invalidCount } = await loadAllText(docId, ds.totalLines);
@@ -3809,14 +3834,13 @@ async function reloadDocFromDisk(docId: number, path: string): Promise<void> {
       hNow.view.scrollDOM.scrollTop = scroll;
       tabs.refreshDirty(docId);
     } else if (listNow) {
-      listNow.invalidate();
+      listNow.invalidate(false);
       listNow.setView(null, false, false);
       queryHits.delete(docId);
       queryCursor.delete(docId);
       lastQuery.delete(docId);
-      listNow.refresh();
       const st = followStates.get(docId);
-      if (st?.on) listNow.scrollToBottom();
+      if (st?.on && !st.paused) listNow.scrollToBottom();
       else listNow.setScrollTop(scroll);
     }
     syncStatus(docId);
@@ -3921,7 +3945,7 @@ function mountList(info: DocInfo, path: string): void {
     onScrollTop: (top, maxScroll) => onListScroll(info.docId, top, maxScroll),
   });
   followStates.set(info.docId, { on: false, paused: false });
-  tailSeenSize.set(info.docId, info.size);
+  if (info.totalLines === null) indexing.add(info.docId);
   lists.set(info.docId, list);
   tabs.add({ docId: info.docId, path }, list);
   syncStatus(info.docId);
@@ -4088,39 +4112,55 @@ async function changeEncoding(label: string): Promise<void> {
   }
   setBusy(true);
   try {
-    // Re-decode shell-side (clears the chunk cache); the returned encoding is truth.
-    const updated = await docSetEncoding(docId, label, ds.totalLines, () => {});
-    if (handle) {
-      const { text, invalidCount } = await loadAllText(docId, ds.totalLines);
-      handle.replaceText(text);
-      // Refresh the persistent ⚠ for the NEW encoding (spec §5.4): the whole
-      // point is a wrong-encoding file stays discoverable *right after* a
-      // switch. The read-only path does the same via invalidate→refetch→
-      // onInvalidCount; the edit path loads here, so update it here too.
-      ds.invalid = invalidCount;
-      status.setInvalidCount(invalidCount);
-    } else if (list) {
-      list.invalidate(); // drop stale-decoded windows; refetch on next paint
-      // cu16 ranges + the kept-row set were computed against the OLD decoding, so
-      // a filter/highlight result is meaningless now — drop it (review #4).
-      list.setView(null, false, false);
-      queryHits.delete(docId);
-      queryCursor.delete(docId);
-      lastQuery.delete(docId);
-      toastMsg("编码已变更，请重新应用查询");
+    const before = handle?.view.state.doc;
+    const updated = await docSetEncoding(docId, label);
+    if (docStates.get(docId) !== ds) return;
+    const total = updated.totalLines ?? updated.lineCountEstimate;
+    const content = handle ? await loadAllText(docId, total) : null;
+    if (docStates.get(docId) !== ds) return;
+    if (handle && handle.view.state.doc !== before) {
+      // A background re-index must never overwrite edits made while it ran.
+      await docSetEncoding(docId, ds.encoding);
+      if (docId === tabs.active()?.info.docId) status.setEncoding(ds.encoding);
+      toastMsg("切换期间文档有新改动，已保留编辑内容并取消切换");
+      return;
     }
     ds.encoding = updated.encoding;
     ds.eol = updated.eol || ds.eol;
-    status.setEncoding(updated.encoding);
-    updateInspector(docId); // inspector shows the new encoding / ⚠ detail
-    if (handle) {
+    ds.totalLines = total;
+    ds.invalid = content?.invalidCount ?? 0;
+    indexing.delete(docId);
+    indexed.set(docId, total);
+    if (handle && content) {
+      const selection = handle.view.state.selection.main;
+      const scroll = handle.view.scrollDOM.scrollTop;
+      handle.replaceText(content.text);
+      handle.setEol(ds.eol);
+      handle.markSaved();
+      const len = handle.view.state.doc.length;
+      handle.view.dispatch({ selection: {
+        anchor: Math.min(selection.anchor, len), head: Math.min(selection.head, len),
+      } });
+      handle.view.scrollDOM.scrollTop = scroll;
       tabs.refreshDirty(docId);
-      // The dirty text was discarded by the re-decode; any shadow is stale.
       cancelRecovery(docId, ds.path);
+    } else if (list) {
+      list.invalidate(false);
+      list.setView(null, false, false);
+      if (queryHits.has(docId)) toastMsg("编码已变更，请重新应用查询");
+      queryHits.delete(docId);
+      queryCursor.delete(docId);
+      lastQuery.delete(docId);
     }
+    if (docId === tabs.active()?.info.docId) {
+      syncStatus(docId);
+      updateInspector(docId);
+    }
+    refreshSidebar();
+    if (pendingTail.delete(docId)) void handleReadonlyAppend(docId, ds.path);
   } catch (err) {
     reportError(err);
-    status.setEncoding(ds.encoding);
+    if (docId === tabs.active()?.info.docId) status.setEncoding(ds.encoding);
   } finally {
     setBusy(false);
   }
@@ -4154,7 +4194,8 @@ async function handleClose(docId: number): Promise<boolean> {
   hideExtBar(docId);
   followStates.delete(docId);
   tailToast.delete(docId);
-  tailSeenSize.delete(docId);
+  indexing.delete(docId);
+  pendingTail.delete(docId);
   if (followResumeOwner === docId) hideFollowResume();
   tabs.remove(docId);
   docStates.delete(docId);
@@ -4175,7 +4216,7 @@ async function handleClose(docId: number): Promise<boolean> {
 
 function syncStatus(docId: number): void {
   const ds = docStates.get(docId);
-  if (!ds) return;
+  if (!ds || docId !== tabs.active()?.info.docId) return;
   status.setEncoding(ds.encoding);
   status.setEol(ds.eol);
   status.setInvalidCount(ds.invalid); // §5.4 — per-doc, restored on tab switch
@@ -4186,7 +4227,6 @@ function syncStatus(docId: number): void {
   else status.setReadonly(ds.totalLines);
   // Follow UI belongs to the ACTIVE doc only (syncStatus also runs for
   // background reloads); a hidden tab may be followed but its chip stays hidden.
-  if (docId !== tabs.active()?.info.docId) return;
   if (handle) {
     status.setFollowAvailable(false);
     hideFollowResume();
@@ -4257,37 +4297,35 @@ function hideFollowResume(): void {
 
 /** Read-only external change: extend in place, falling back to a full reload. */
 async function handleReadonlyAppend(docId: number, path: string): Promise<void> {
+  if (indexing.has(docId)) {
+    pendingTail.add(docId);
+    return;
+  }
   try {
     const r = await docTailAppend(docId);
     const ds = docStates.get(docId);
     const list = lists.get(docId);
-    if (!ds || !list) return; // closed while polling
-    const prevSize = tailSeenSize.get(docId);
-    tailSeenSize.set(docId, r.size);
+    if (!ds || !list || ds.path !== path) return;
     if (r.rotated) {
       await reloadDocFromDisk(docId, path);
-      if (followStates.get(docId)?.on) lists.get(docId)?.scrollToBottom();
       return;
     }
-    if (r.linesAdded === 0) {
-      // A half-written tail (no LF yet): no new line, but the last line grew.
-      if (prevSize !== undefined && r.size > prevSize) {
-        list.invalidate();
-        list.refresh();
-        const st = followStates.get(docId);
-        if (st?.on && !st.paused) list.scrollToBottom();
-      }
-      return;
-    }
+    if (r.size <= ds.size) return;
+    const previous = ds.totalLines;
+    ds.size = r.size;
+    ds.mtime = r.mtimeMillis;
+    ds.eol = r.eol;
     ds.totalLines = r.totalLines;
     indexed.set(docId, r.totalLines);
-    list.refresh();
+    list.refreshTail(previous);
     const st = followStates.get(docId);
     if (st?.on && !st.paused) list.scrollToBottom();
     if (docId === tabs.active()?.info.docId) {
       status.setReadonly(r.totalLines);
+      status.setEol(r.eol);
       updateInspector(docId);
     }
+    if (!r.linesAdded) return;
     const t = tailToast.get(docId) ?? { pending: 0, at: 0 };
     t.pending += r.linesAdded;
     const now = Date.now();

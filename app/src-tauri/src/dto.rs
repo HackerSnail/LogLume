@@ -53,6 +53,8 @@ pub struct IndexProgress {
     /// Lines visible in the (partial) index at tick time.
     pub indexed_lines: u64,
     pub done: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 /// One Find-in-Files hit (Plan 44); `path` is relative to the scan root.
@@ -414,6 +416,8 @@ pub struct TailAppendJson {
     pub lines_added: u64,
     pub total_lines: u64,
     pub size: u64,
+    pub mtime_millis: u64,
+    pub eol: String,
 }
 
 /// Result of a BLF parse run (`can_parse_blf`, Roadmap: BLF).

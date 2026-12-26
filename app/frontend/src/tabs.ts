@@ -95,7 +95,7 @@ export class TabStrip {
     this.order.push(info.docId);
     this.strip.append(el);
     // The view lives in the host, hidden until activated.
-    view.root.style.display = "none";
+    view.root.hidden = true;
     this.host.append(view.root);
     this.activate(info.docId);
   }
@@ -106,9 +106,10 @@ export class TabStrip {
     for (const [id, entry] of this.entries) {
       const on = id === docId;
       entry.el.classList.toggle("active", on);
-      entry.view.root.style.display = on ? "" : "none";
+      entry.view.root.hidden = !on;
     }
     this.activeId = docId;
+    target.el.scrollIntoView?.({ block: "nearest", inline: "nearest" });
     target.view.focus();
     this.cb.onActivate?.(docId);
   }
