@@ -169,11 +169,23 @@ pub struct DecodedImage {
 /// EXIF orientation is applied here (not in the engines) so every engine and
 /// every coordinate mapping works on the same pixel grid (spec §4.1).
 pub fn decode_image(path: &Path) -> Result<DecodedImage, OcrError> {
-    let reader = image::ImageReader::open(path)
+    let mut reader = image::ImageReader::open(path)
+        .and_then(|r| r.with_guessed_format())
         .map_err(|e| OcrError::decode(format!("打不开图片：{}", e)))?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(32_768);
+    limits.max_image_height = Some(32_768);
+    limits.max_alloc = Some(256 * 1024 * 1024);
+    reader.limits(limits);
     let mut decoder = reader
         .into_decoder()
         .map_err(|e| OcrError::decode(format!("无法识别图片格式：{}", e)))?;
+    let (w, h) = decoder.dimensions();
+    if w == 0 || h == 0 || u64::from(w) * u64::from(h) > 32 * 1024 * 1024 {
+        return Err(OcrError::decode(
+            "图片尺寸过大或为空，请裁剪到 3355 万像素以内",
+        ));
+    }
     // EXIF orientation first (the decoder is consumed by the decode below).
     let orientation = decoder.orientation().ok();
     let mut img = image::DynamicImage::from_decoder(decoder)
@@ -181,12 +193,19 @@ pub fn decode_image(path: &Path) -> Result<DecodedImage, OcrError> {
     if let Some(o) = orientation {
         img.apply_orientation(o);
     }
-    let rgba = img.to_rgba8();
+    let rgba = img.into_rgba8();
     let (width, height) = rgba.dimensions();
-    // BGRA8 is what both the Windows OCR engine and ONNX Runtime want.
-    let mut bgra = Vec::with_capacity((width as usize) * (height as usize) * 4);
-    for px in rgba.pixels() {
-        bgra.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
+    // Composite transparent pixels against paper, then reuse the allocation.
+    let mut bgra = rgba.into_raw();
+    for px in bgra.as_chunks_mut::<4>().0 {
+        let a = u32::from(px[3]);
+        if a != 255 {
+            for c in &mut px[..3] {
+                *c = ((u32::from(*c) * a + 255 * (255 - a) + 127) / 255) as u8;
+            }
+            px[3] = 255;
+        }
+        px.swap(0, 2);
     }
     Ok(DecodedImage {
         width,
@@ -208,7 +227,13 @@ pub fn recognize(
     let image = decode_image(path)?;
 
     progress("选择识别引擎", 15);
-    let (words, bounds, engine, language) = run_engine(&image, opts, progress)?;
+    let (words, mut bounds, engine, language) = run_engine(&image, opts, progress)?;
+    if bounds.is_none() && engine != "onnx" && !words.is_empty() {
+        let (strips, rows) = columns::table_layout(&image, &columns::ColumnOptions::default());
+        if strips.len() >= 2 && rows.len() >= 2 {
+            bounds = Some(columns::column_bounds(&strips));
+        }
+    }
 
     progress("还原行列结构", 85);
     // In table mode the columns are known from the pixels — the gap based
@@ -262,21 +287,28 @@ fn run_engine(
             Ok((w, bounds, "onnx".to_string(), lang))
         }
         EngineChoice::Auto => {
-            // System engine first when it speaks the wanted language.
-            if let Ok((w, lang)) = system_engine(image, opts.language, progress) {
-                return Ok((w, None, system_engine_name(), lang));
+            let system = system_engine(image, opts.language, progress);
+            if system.as_ref().is_ok_and(|(words, _)| !words.is_empty()) {
+                let (words, lang) = system?;
+                return Ok((words, None, system_engine_name(), lang));
             }
-            // Then the component (the guaranteed path).
-            if let Ok((w, bounds, lang)) = onnx::recognize(image, opts.language, progress) {
-                return Ok((w, bounds, "onnx".to_string(), lang));
-            }
-            // Then the system engine with whatever language it does have.
-            let fallback = OcrOptions {
-                engine: EngineChoice::System,
-                language: LanguageChoice::Auto,
+            let offline = match onnx::recognize(image, opts.language, progress) {
+                Ok((w, bounds, lang)) => return Ok((w, bounds, "onnx".to_string(), lang)),
+                Err(e) => e,
             };
-            let (w, lang) = system_engine(image, fallback.language, progress)?;
-            Ok((w, None, system_engine_name(), lang))
+            let os = match system {
+                Ok((w, lang)) => return Ok((w, None, system_engine_name(), lang)),
+                Err(e) => e,
+            };
+            if opts.language != LanguageChoice::Auto {
+                if let Ok((w, lang)) = system_engine(image, LanguageChoice::Auto, progress) {
+                    return Ok((w, None, system_engine_name(), lang));
+                }
+            }
+            Err(OcrError::new(
+                "no_engine",
+                format!("{}。离线组件：{}", os.message, offline.message),
+            ))
         }
     }
 }
@@ -325,7 +357,7 @@ fn system_engine(
 /// Languages the platform engine can be asked for, in preference order.
 pub fn language_candidates(language: LanguageChoice) -> Vec<&'static str> {
     match language {
-        LanguageChoice::ZhHans => vec!["zh-Hans", "zh-CN", "en-US"],
+        LanguageChoice::ZhHans => vec!["zh-Hans", "zh-CN"],
         LanguageChoice::English => vec!["en-US"],
         LanguageChoice::Auto => vec!["zh-Hans", "zh-CN", "en-US"],
     }
@@ -388,6 +420,29 @@ mod tests {
         assert_eq!(t.rows.len(), 2);
         assert!(t.text.contains("1200"));
         assert!(t.tsv.contains("ID\tValue"));
+    }
+
+    #[test]
+    fn every_picker_format_decodes_and_transparency_has_a_white_background() {
+        let dir = tempfile::tempdir().unwrap();
+        let rgb = image::RgbImage::from_pixel(8, 4, image::Rgb([12, 34, 56]));
+        for ext in ["png", "jpg", "jpeg", "bmp", "webp", "tif", "tiff"] {
+            let path = dir.path().join(format!("sample.{ext}"));
+            rgb.save(&path).unwrap();
+            let image = decode_image(&path).unwrap();
+            assert_eq!((image.width, image.height), (8, 4));
+            assert_eq!(image.bgra.len(), 128);
+        }
+        let mut pixels = image::RgbaImage::from_pixel(2, 1, image::Rgba([0, 0, 0, 0]));
+        pixels.put_pixel(1, 0, image::Rgba([1, 2, 3, 255]));
+        let path = dir.path().join("transparent.bmp");
+        pixels
+            .save_with_format(&path, image::ImageFormat::Png)
+            .unwrap();
+        assert_eq!(
+            decode_image(&path).unwrap().bgra,
+            [255, 255, 255, 255, 3, 2, 1, 255]
+        );
     }
 
     #[test]

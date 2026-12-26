@@ -38,7 +38,7 @@ tauri-plugin-single-instance = "2"
 # AI assist: OpenAI-compatible HTTP client (streaming chunks parsed by hand).
 reqwest = { version = "0.13", default-features = false, features = ["json", "native-tls"] }
 # OCR (spec §8): image decode + component integrity checks.
-image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "webp", "tiff"] }
 sha2 = "0.10"
 ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
 # ONNX Runtime via the offline component package: `load-dynamic` keeps the

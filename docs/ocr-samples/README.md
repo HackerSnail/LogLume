@@ -27,6 +27,14 @@
 - **识别错误**：真值保留了引擎的误识（`BatteryV01tage`、`Brakepressure`）——本语料
   验的是列还原，不是识别质量；识别质量由 §9.4 的门槛单独度量。
 
+## 实际图片识别回归
+
+`cargo run --locked -p lumelog-app --example ocr_samples -- system` 使用本机系统引擎。已安装签名离线组件时，把 `LUMELOG_OCR_COMPONENT` 设为该组件版本目录，再运行 `cargo run --locked -p lumelog-app --example ocr_samples -- onnx`。命令末尾可追加文件名前缀，例如 `can-tool`。
+
+该工具直接读取 PNG，打印识别表、列数、行数、耗时和完全一致的单元格数量。样图内容比真值多一行窗口标题，在行数恰好多一行时跳过首行。表头也计入，空格、标点和大小写均须一致。此结果与直接输入词框的列还原单测分别统计。
+
+Windows 本次回归共 8 图 300 格。离线 PP-ONNX 从 193 格提高到 290 格，Windows 系统引擎从 95 格提高到 180 格。识别结果受模型、语言包和输入清晰度影响。仍需核对 `O` 与 `0`、字节间空格和生僻文字，不能据此推断生产现场准确率。
+
 ## 重新生成
 
     python docs/ocr-samples/generate.py

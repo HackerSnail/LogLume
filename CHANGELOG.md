@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-27 — 修复离线 OCR 的数据列尾部和单字符漏读，补齐图片解码与回归工具
+
+**Files:** `Cargo.lock`、`app/src-tauri/Cargo.toml`、`app/src-tauri/src/ocr/{columns,mod,onnx,windows}.rs`、`app/src-tauri/examples/ocr_samples.rs`、`docs/ocr-samples/README.md`、`docs/features.md`、`CHANGELOG.md`。
+**Why:** 原检测器给大图用了缩放系数却只复制左上角，窄列漏读、长报文截断、同格重叠框重复，暗色终端还会把背景当成文字。现按完整行带、对齐列缝和墨迹范围裁格，长数据按空隙分窗，复用识别会话，恢复空格类别和置信度。Windows 读取引擎尺寸上限，放大小字并还原原图坐标。按实际图片内容识别格式，补齐选择框列出的 BMP、WebP、TIFF，透明底按白底合成，解码前限制极端尺寸。
+**验证:** `cargo run --locked -p lumelog-app --example ocr_samples -- onnx` 与 `-- system` 在 Windows 本机对 8 张仿真图 300 格逐字比对，表头计入，窗口标题排除。离线组件从 193 格到 290 格，Windows 从 95 格到 180 格。两条路径均还原 5 列，干净 CAN 样图的长报文末尾与 DLC 列已找回。仍有 O/0、空格与错字，未达到全部生产验收指标。`all_sample_tables_retain_rows_and_columns_including_dark_mode`、`detector_samples_the_far_edge_and_pads_to_a_multiple_of_32`、`long_byte_runs_use_disjoint_windows_at_spaces_and_keep_the_tail`、`every_picker_format_decodes_and_transparency_has_a_white_background` 等通过。`cargo test --locked --workspace` 499 通过、1 个手动基准忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings` 通过。未测 macOS、Linux 和现场真实截图。
+
 ## 2026-12-27 — 新建未命名文档、全部保存、退出确认与缺失文件恢复
 
 **Files:** `crates/lumelog-core/src/doc/file.rs`、`app/src-tauri/src/{commands,lib,menu,recovery}.rs`、`app/src-tauri/{capabilities/default,gen/schemas/capabilities}.json`、`app/frontend/index.html`、`app/frontend/src/{drafts,editor,ipc,keymap,main,recovery,session,tabs}.ts`、`app/frontend/src/{drafts,editor,recovery,session,tabs}.test.ts`、`app/frontend/src/styles.css`、`README.md`、`docs/features.md`、`CHANGELOG.md`。

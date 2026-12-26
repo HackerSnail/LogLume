@@ -5,9 +5,8 @@
 //! the pixels instead: the vertical ink projection of a table has empty
 //! strips between the columns, and those strips are exact.
 //!
-//! The strips are then cut out and recognized one by one — a narrow strip is
-//! a proper text line for the recognizer, and every word it returns belongs
-//! to exactly one column.
+//! Project each text band independently. An isolated heading can span a
+//! gutter and a row may contain nothing but a single digit in a column.
 
 use crate::ocr::DecodedImage;
 
@@ -18,9 +17,7 @@ pub struct ColumnOptions {
     pub min_gap_px: i32,
     /// A column gap may have ink on at most this fraction of the text rows.
     ///
-    /// Zero is the safe default: a real column gap is empty in *every* row,
-    /// while a sparse value whose glyphs shift from row to row ("00 00 00")
-    /// leaves x positions empty in most rows — those must not look like a gap.
+    /// This tolerates a heading that spans multiple columns.
     pub max_ink_rows: f32,
     /// Minimum ink coverage of a row for it to count as a horizontal rule.
     pub rule_row_coverage: f32,
@@ -105,255 +102,218 @@ pub fn binarize(image: &DecodedImage) -> Vec<bool> {
         }
     }
     let threshold = best.1 as u8;
-    gray.iter().map(|g| *g <= threshold).collect()
+    // In a terminal screenshot the white glyphs are the minority. Treating
+    // the dark background as ink used to turn the entire image into one block.
+    let dark: u64 = hist[..=threshold as usize].iter().map(|n| *n as u64).sum();
+    let inverted = dark > total / 2;
+    gray.iter().map(|g| (*g <= threshold) != inverted).collect()
 }
 
-/// Rows that are a horizontal rule (a table border) rather than text.
-///
-/// A rule is a thin band of ink spanning most of the width. A dark header
-/// bar is thick, so it stays untouched.
-fn rule_rows(ink: &[bool], w: usize, h: usize, opts: &ColumnOptions) -> Vec<bool> {
-    let mut is_rule = vec![false; h];
-    let min_ink = (opts.rule_row_coverage * w as f32) as usize;
-    for y in 0..h {
-        let count = ink[y * w..(y + 1) * w].iter().filter(|b| **b).count();
-        if count < min_ink {
+fn ranges(bits: &[bool], join: usize) -> Vec<(usize, usize)> {
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    for (i, bit) in bits.iter().enumerate() {
+        if !bit {
             continue;
         }
-        // Thin? The band must not be taller than a couple of pixels.
-        // A dense band around the row that is taller than a rule is a thick
-        // header, not a rule — so look at the neighbours as well.
-        let mut above = 0usize;
-        while above < y && row_is_dense(ink, w, h, y - above - 1, min_ink) {
-            above += 1;
-        }
-        let mut below = 0usize;
-        loop {
-            let next = y + below + 1;
-            if next >= h || !row_is_dense(ink, w, h, next, min_ink) {
-                break;
+        if let Some((_, end)) = out.last_mut() {
+            if i - *end <= join {
+                *end = i + 1;
+                continue;
             }
-            below += 1;
         }
-        if above + below < opts.rule_max_height as usize {
-            is_rule[y] = true;
-        }
+        out.push((i, i + 1));
     }
-    is_rule
+    out
 }
 
-fn row_is_dense(ink: &[bool], w: usize, h: usize, y: usize, min_ink: usize) -> bool {
-    if y >= h {
-        return false;
-    }
-    ink[y * w..(y + 1) * w].iter().filter(|b| **b).count() >= min_ink
-}
-
-/// Find the table columns by their pixel level gaps.
-///
-/// Returns the strips that contain ink; an image without table structure
-/// yields a single strip covering the whole width.
-pub fn column_strips(image: &DecodedImage, opts: &ColumnOptions) -> Vec<ColumnStrip> {
+/// Suppress thin horizontal and vertical rules. Each projection is computed
+/// once, including on uniform backgrounds and dark terminal screenshots.
+fn without_rules(image: &DecodedImage, opts: &ColumnOptions) -> Vec<bool> {
     let (w, h) = (image.width as usize, image.height as usize);
-    if w < 8 || h < 8 {
-        return vec![ColumnStrip {
-            x0: 0,
-            x1: image.width as i32,
-        }];
-    }
     let mut ink = binarize(image);
-    let rules = rule_rows(&ink, w, h, opts);
-    // Rules are not text: drop them so they cannot mask the column gaps.
-    for (y, is_rule) in rules.iter().enumerate() {
-        if *is_rule {
-            for x in 0..w {
-                ink[y * w + x] = false;
-            }
-        }
+    if w < 8 || h < 8 {
+        return ink;
     }
-
-    // The ink segments of every row: the left and right edges of a column
-    // line up across the rows, the edges of a value do not.
-    let mut segments: Vec<Vec<(usize, usize)>> = Vec::with_capacity(h);
-    for y in 0..h {
-        let row = &ink[y * w..(y + 1) * w];
-        let mut segs: Vec<(usize, usize)> = Vec::new();
-        let mut x = 0usize;
-        while x < w {
-            if row[x] {
-                let start = x;
-                while x < w && row[x] {
-                    x += 1;
+    let mut cols = vec![0usize; w];
+    let dense: Vec<_> = ink
+        .chunks_exact(w)
+        .map(|row| {
+            let mut count = 0;
+            for (x, &on) in row.iter().enumerate() {
+                if on {
+                    count += 1;
+                    cols[x] += 1;
                 }
-                segs.push((start, x));
-            } else {
-                x += 1;
             }
-        }
-        segments.push(segs);
-    }
-
-    // Per column: how many rows carry an ink *segment* there.
-    //
-    // Counting pixels would be wrong: a narrow glyph ("0") leaves wide empty
-    // stretches inside a value, and those would look like a column gap.
-    // Counting segments — one per row, however wide the segment is — keeps
-    // sparse content dense and leaves only the real gaps empty.
-    let mut rows_with_ink = vec![0u32; w];
-    let mut text_rows = 0u32;
-    for y in 0..h {
-        let row = &ink[y * w..(y + 1) * w];
-        let mut any = false;
-        let mut x = 0usize;
-        while x < w {
-            if row[x] {
-                let start = x;
-                while x < w && row[x] {
-                    x += 1;
-                }
-                for slot in rows_with_ink.iter_mut().take(x).skip(start) {
-                    *slot += 1;
-                }
-                any = true;
-            } else {
-                x += 1;
-            }
-        }
-        if any {
-            text_rows += 1;
-        }
-    }
-    if text_rows == 0 {
-        return vec![ColumnStrip {
-            x0: 0,
-            x1: image.width as i32,
-        }];
-    }
-    let allowed = ((text_rows as f32) * opts.max_ink_rows).ceil() as u32;
-
-    // Maximal x ranges with (almost) no ink at all.
-    let mut gaps: Vec<(i32, i32)> = Vec::new();
-    let mut start: Option<i32> = None;
-    for (x, count) in rows_with_ink.iter().enumerate() {
-        if *count <= allowed {
-            if start.is_none() {
-                start = Some(x as i32);
-            }
-        } else if let Some(s) = start.take() {
-            gaps.push((s, x as i32));
-        }
-    }
-    if let Some(s) = start {
-        gaps.push((s, w as i32));
-    }
-    gaps.retain(|(a, b)| b - a >= opts.min_gap_px.min(4));
-
-    // A column gap is a place where the ink *lines up*: the last block on the
-    // left ends at the same x in every row, and the first block on the right
-    // starts at the same x in every row. Inside a value the blocks shift from
-    // row to row ("00 1A 2B" vs "00 00 00 64"), so the same gap does not
-    // repeat — that is what tells a column from a wide space.
-    // At least two rows have to agree: a single row can align by accident.
-    let min_rows =
-        (((text_rows as f32) * opts.min_repeated_rows).ceil() as u32).max(2);
-    let tol = opts.align_tolerance_px.max(1);
-    let mut separators: Vec<(i32, i32)> = Vec::new();
-    for (a, b) in gaps {
-        if b - a < opts.min_gap_px {
-            continue;
-        }
-        let mut aligned = 0u32;
-        for segs in &segments {
-            // The first block right of the gap starts at the same x in every
-            // row — that is the column's left edge. (The right edge of the
-            // previous column is *not* usable: the ink of a glyph like "00"
-            // ends a few pixels further right than the ink of "64".)
-            let right = segs.iter().find(|(s, _)| *s >= b as usize);
-            let Some((rs, _)) = right else { continue };
-            if (*rs as i32 - b).abs() <= tol {
-                aligned += 1;
-            }
-        }
-        if aligned >= min_rows {
-            separators.push((a, b));
-        }
-    }
-
-    // The strips are what lies between the separators.
-    let mut strips: Vec<ColumnStrip> = Vec::new();
-    let mut cursor = 0i32;
-    for (a, b) in separators {
-        if a > cursor {
-            strips.push(ColumnStrip {
-                x0: cursor,
-                x1: a,
-            });
-        }
-        cursor = b;
-    }
-    if cursor < w as i32 {
-        strips.push(ColumnStrip {
-            x0: cursor,
-            x1: w as i32,
-        });
-    }
-    // Keep the strips that actually carry text.
-    let strips: Vec<ColumnStrip> = strips
-        .into_iter()
-        .filter(|s| {
-            let (x0, x1) = (s.x0 as usize, s.x1 as usize);
-            (0..h).any(|y| ink[y * w + x0..y * w + x1].iter().any(|b| *b))
+            count as f32 >= opts.rule_row_coverage * w as f32
         })
         .collect();
-    if strips.is_empty() {
-        vec![ColumnStrip {
-            x0: 0,
-            x1: image.width as i32,
-        }]
-    } else {
-        strips
+    let thickness = opts.rule_max_height.max(0) as usize;
+    for (y0, y1) in ranges(&dense, 0) {
+        if y1 - y0 <= thickness {
+            ink[y0 * w..y1 * w].fill(false);
+        }
+    }
+    let dense: Vec<_> = cols
+        .iter()
+        .map(|&n| n as f32 >= opts.rule_row_coverage * h as f32)
+        .collect();
+    for (x0, x1) in ranges(&dense, 0) {
+        if x1 - x0 <= thickness {
+            for row in ink.chunks_exact_mut(w) {
+                row[x0..x1].fill(false);
+            }
+        }
+    }
+    ink
+}
+
+/// A single baseline in source pixels. Runs span all glyphs, including
+/// isolated digits and the ends of long, space-separated values.
+#[derive(Debug)]
+pub(crate) struct TextBand {
+    pub y0: i32,
+    pub y1: i32,
+    pub runs: Vec<(i32, i32)>,
+}
+
+impl TextBand {
+    /// A merged heading can cross several inferred columns. Only split if
+    /// there is a real blank gutter in this row, never through a word.
+    pub fn cells(&self, bounds: &[lumelog_core::ocr::ColumnSpan]) -> Vec<&[(i32, i32)]> {
+        let mut result = Vec::new();
+        let mut start = 0;
+        let min_gap = ((self.y1 - self.y0) * 2 / 3).max(5);
+        for bound in bounds.iter().take(bounds.len().saturating_sub(1)) {
+            let i = self.runs.partition_point(|&(_, end)| end <= bound.x1);
+            if i <= start || i >= self.runs.len() {
+                continue;
+            }
+            let gap = self.runs[i].0 - self.runs[i - 1].1;
+            if self.runs[i].0 >= bound.x1 && gap >= min_gap {
+                result.push(&self.runs[start..i]);
+                start = i;
+            }
+        }
+        if start < self.runs.len() {
+            result.push(&self.runs[start..]);
+        }
+        result
     }
 }
 
-/// Paint out the horizontal rules of a table.
-///
-/// The detector reads the rules as text and misses whole cells because of
-/// them, so they are removed before the image goes to the models.
-pub fn strip_rules(image: &DecodedImage, opts: &ColumnOptions) -> DecodedImage {
-    let (w, h) = (image.width as usize, image.height as usize);
-    if w < 8 || h < 8 {
-        return DecodedImage {
-            width: image.width,
-            height: image.height,
-            bgra: image.bgra.clone(),
-        };
+/// Use the same row bands when inferring the columns and cropping cells.
+/// Counting raw scanlines lets one large heading hide a real column gap.
+pub(crate) fn table_layout(
+    image: &DecodedImage,
+    opts: &ColumnOptions,
+) -> (Vec<ColumnStrip>, Vec<TextBand>) {
+    let w = image.width as usize;
+    let full = vec![ColumnStrip {
+        x0: 0,
+        x1: w as i32,
+    }];
+    if w < 8 || image.height < 8 {
+        return (full, vec![]);
     }
-    let ink = binarize(image);
-    let rules = rule_rows(&ink, w, h, opts);
-    if !rules.iter().any(|r| *r) {
-        return DecodedImage {
-            width: image.width,
-            height: image.height,
-            bgra: image.bgra.clone(),
-        };
-    }
-    let mut bgra = image.bgra.clone();
-    for (y, is_rule) in rules.iter().enumerate() {
-        if !*is_rule {
+    let ink = without_rules(image, opts);
+    let occupied: Vec<_> = ink
+        .chunks_exact(w)
+        .map(|row| row.iter().any(|&x| x))
+        .collect();
+    let mut bands = Vec::new();
+    let mut counts = vec![0usize; w];
+    let mut projected = vec![false; w];
+    let row_ranges = ranges(&occupied, 1);
+    let has_text_height = row_ranges.iter().any(|(y0, y1)| y1 - y0 >= 3);
+    for (y0, y1) in row_ranges {
+        // Ignore isolated speckles among normal lines. When all rows are
+        // thin, still use their repeated alignment for column detection.
+        if has_text_height && y1 - y0 < 3 {
             continue;
         }
-        for x in 0..w {
-            let i = (y * w + x) * 4;
-            bgra[i] = 255;
-            bgra[i + 1] = 255;
-            bgra[i + 2] = 255;
+        projected.fill(false);
+        for row in ink[y0 * w..y1 * w].chunks_exact(w) {
+            for (present, &pixel) in projected.iter_mut().zip(row) {
+                *present |= pixel;
+            }
+        }
+        for (count, &present) in counts.iter_mut().zip(&projected) {
+            *count += usize::from(present);
+        }
+        let runs = ranges(&projected, 0)
+            .into_iter()
+            .map(|(a, b)| (a as i32, b as i32))
+            .collect();
+        bands.push(TextBand {
+            y0: y0 as i32,
+            y1: y1 as i32,
+            runs,
+        });
+    }
+    if bands.is_empty() {
+        return (full, bands);
+    }
+    let mut heights: Vec<_> = bands.iter().map(|r| r.y1 - r.y0).collect();
+    heights.sort_unstable();
+    let typical = heights[heights.len() / 2];
+    // A title above the table may span a gutter. Repeated gaps between
+    // individual bytes are narrower than a glyph height at the same scale.
+    let allowed = ((bands.len() as f32 * opts.max_ink_rows).round() as usize)
+        .min(bands.len().saturating_sub(1) / 2);
+    let needed = ((bands.len() as f32 * opts.min_repeated_rows).ceil() as usize)
+        .max(2)
+        .min(bands.len());
+    let min_gap = opts.min_gap_px.max(typical + typical / 4);
+    let tol = opts.align_tolerance_px.max(1);
+    let sparse: Vec<_> = counts.iter().map(|&n| n <= allowed).collect();
+    let mut strips = Vec::new();
+    let mut cursor = 0;
+    for (a, b) in ranges(&sparse, 0) {
+        let (a, b) = (a as i32, b as i32);
+        if b - a < min_gap || a == 0 || b == w as i32 {
+            continue;
+        }
+        let aligned = bands
+            .iter()
+            .filter(|row| {
+                let i = row.runs.partition_point(|&(_, end)| end <= b);
+                i > 0
+                    && row
+                        .runs
+                        .get(i)
+                        .is_some_and(|(start, _)| (*start - b).abs() <= tol)
+            })
+            .count();
+        if aligned >= needed {
+            strips.push(ColumnStrip { x0: cursor, x1: a });
+            cursor = b;
         }
     }
-    DecodedImage {
-        width: image.width,
-        height: image.height,
-        bgra,
+    strips.push(ColumnStrip {
+        x0: cursor,
+        x1: w as i32,
+    });
+    (strips, bands)
+}
+
+pub fn column_strips(image: &DecodedImage, opts: &ColumnOptions) -> Vec<ColumnStrip> {
+    table_layout(image, opts).0
+}
+
+/// Leave room for an unusually long header or value at the end of a
+/// left-aligned column. The next column starts at a repeated ink edge.
+pub(crate) fn column_bounds(strips: &[ColumnStrip]) -> Vec<lumelog_core::ocr::ColumnSpan> {
+    let mut bounds = Vec::with_capacity(strips.len());
+    let mut x0 = 0;
+    for (i, strip) in strips.iter().enumerate() {
+        let x1 = strips.get(i + 1).map_or(strip.x1, |next| {
+            next.x0 - ((next.x0 - strip.x1) / 2).min(12)
+        });
+        bounds.push(lumelog_core::ocr::ColumnSpan { x0, x1 });
+        x0 = x1;
     }
+    bounds
 }
 
 /// Crop the image to a column strip (the pixels stay BGRA).
@@ -409,6 +369,52 @@ mod tests {
             height: h as u32,
             bgra,
         }
+    }
+
+    #[test]
+    fn all_sample_tables_retain_rows_and_columns_including_dark_mode() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/ocr-samples");
+        for kind in ["can-tool", "monitor-panel", "scada-alarm", "terminal-table"] {
+            for quality in ["clean", "noisy"] {
+                let path = root.join(format!("{kind}-{quality}.png"));
+                let image = crate::ocr::decode_image(&path).unwrap();
+                let (strips, bands) = table_layout(&image, &ColumnOptions::default());
+                let truth = std::fs::read_to_string(path.with_extension("truth.tsv")).unwrap();
+                assert_eq!(strips.len(), 5, "{path:?}");
+                assert_eq!(bands.len(), truth.lines().count() + 1, "{path:?}");
+                let bounds = column_bounds(&strips);
+                for (i, row) in bands.iter().enumerate().skip(1) {
+                    assert_eq!(row.cells(&bounds).len(), 5, "{path:?} row {i}");
+                }
+                if kind == "can-tool" {
+                    let cells = bands[2].cells(&bounds);
+                    let data = cells[3];
+                    let width = data.last().unwrap().1 - data[0].0;
+                    assert!(
+                        width > image.width as i32 / 4,
+                        "truncated payload {width}, {path:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_heading_that_crosses_a_column_cut_is_never_split_inside_a_glyph() {
+        let row = TextBand {
+            y0: 10,
+            y1: 22,
+            runs: vec![(0, 4), (7, 21), (23, 28), (55, 60)],
+        };
+        let bounds = column_bounds(&[
+            ColumnStrip { x0: 0, x1: 10 },
+            ColumnStrip { x0: 24, x1: 30 },
+            ColumnStrip { x0: 55, x1: 80 },
+        ]);
+        let cells = row.cells(&bounds);
+        assert_eq!(cells.len(), 2);
+        assert_eq!(cells[0], &row.runs[..3]);
+        assert_eq!(cells[1], &[(55, 60)]);
     }
 
     #[test]
@@ -484,7 +490,11 @@ mod tests {
         let strips = column_strips(&image, &ColumnOptions::default());
         assert_eq!(strips.len(), 2, "strips: {:?}", strips);
         // The column gap is at x≈140, the shifting inner gap must not split it.
-        assert!(strips[1].x0 >= 130 && strips[1].x0 <= 150, "right column starts at {}", strips[1].x0);
+        assert!(
+            strips[1].x0 >= 130 && strips[1].x0 <= 150,
+            "right column starts at {}",
+            strips[1].x0
+        );
     }
 
     #[test]

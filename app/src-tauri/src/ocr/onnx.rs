@@ -11,7 +11,7 @@
 //! No direction classifier (the input is always upright) and no separate
 //! English model (the `ch` model covers Chinese, English and digits).
 
-use crate::ocr::columns::{column_strips, crop_strip, strip_rules, ColumnOptions};
+use crate::ocr::columns::{column_bounds, table_layout, ColumnOptions, TextBand};
 use crate::ocr::component;
 use crate::ocr::{DecodedImage, LanguageChoice, OcrError, Progress};
 use lumelog_core::ocr::{ColumnSpan, WordBox};
@@ -23,10 +23,9 @@ const DET_THRESHOLD: f32 = 0.3;
 const DET_UNCLIP_RATIO: f32 = 1.5;
 /// Recognition input height; the width follows the box aspect ratio.
 const REC_HEIGHT: usize = 48;
-const REC_MAX_WIDTH: usize = 320;
-/// The recognizer's maximum width/height ratio (320 / 48). A wider line would
-/// be squeezed into 320 px and the CTC time steps would no longer resolve
-/// single characters — so long lines are split into chunks of this ratio.
+// The component accepts dynamic widths. Keep a full cell together whenever
+// possible, with a bounded input for exceptionally long lines.
+const REC_MAX_WIDTH: usize = 1024;
 const REC_MAX_ASPECT: f32 = REC_MAX_WIDTH as f32 / REC_HEIGHT as f32;
 /// Overlap between two chunks, so a word cut at a seam still appears whole in
 /// the next chunk (the duplicated characters are dropped afterwards).
@@ -57,9 +56,8 @@ pub fn recognize(
     progress: Progress<'_>,
 ) -> Result<OcrWords, OcrError> {
     progress("查找 OCR 组件包", 10);
-    let comp = component::locate(component::COMPONENT_VERSION).map_err(|e| {
-        OcrError::new("component_missing", format!("{}", e))
-    })?;
+    let comp = component::locate(component::COMPONENT_VERSION)
+        .map_err(|e| OcrError::new("component_missing", format!("{}", e)))?;
 
     progress("加载 ONNX Runtime", 20);
     let runtime = comp.runtime_path();
@@ -79,49 +77,33 @@ pub fn recognize(
         .ok_or_else(|| OcrError::new("component_invalid", "组件包缺少字符字典"))?;
     let chars = read_dict(&dict)?;
 
-    // Table mode: the columns are found in the pixels (exact) and every
-    // column is recognized on its own, so a word can never be split across
-    // two columns. Without table structure the whole image is one strip.
     progress("检测表格列", 30);
-    let opts = ColumnOptions::default();
-    // Table rules confuse the detector (it reads them as text and then misses
-    // whole cells), so they are painted out before anything else.
-    let cleaned = strip_rules(image, &opts);
-    let strips = column_strips(&cleaned, &opts);
-
-    if strips.len() >= 2 {
-        // Each column is a narrow image: the recognizer gets a proper text
-        // line per cell, and the whole line text stays intact.
-        let mut words: Vec<WordBox> = Vec::new();
-        let mut bounds: Vec<ColumnSpan> = Vec::new();
-        for strip in &strips {
-            progress("切分文本行", 35);
-            let piece = crop_strip(&cleaned, strip);
-            // The rows come from the pixels: the text detector cuts long lines
-            // of space separated values short and would lose their tail.
-            let boxes = detect(env, &det, &piece)?;
-            progress("识别文字", 60);
-            for (text, y, h) in recognize_lines(env, &rec, &chars, &piece, &boxes)? {
-                words.push(WordBox {
-                    text,
-                    x: strip.x0,
-                    y,
-                    w: strip.width(),
-                    h,
-                    conf: None,
-                });
-            }
-            bounds.push(ColumnSpan {
-                x0: strip.x0,
-                x1: strip.x1,
-            });
+    let (strips, rows) = table_layout(image, &ColumnOptions::default());
+    let mut recognizer = load_model(env, &rec)?;
+    if strips.len() >= 2 && rows.len() >= 2 {
+        let bounds = column_bounds(&strips);
+        let words = recognize_table(&mut recognizer, &chars, image, &rows, &bounds, progress)?;
+        if !words.is_empty() {
+            return Ok((words, Some(bounds), "zh+en".to_string()));
         }
-        return Ok((words, Some(bounds), "onnx".to_string()));
     }
 
+    progress("检测文字", 40);
     let boxes = detect(env, &det, image)?;
-    let words = recognize_boxes(env, &rec, &chars, image, &boxes)?;
-    Ok((words, None, "onnx".to_string()))
+    progress("识别文字", 60);
+    let words = recognize_boxes(&mut recognizer, &chars, image, &boxes)?;
+    Ok((words, None, "zh+en".to_string()))
+}
+
+fn load_model(
+    env: &ort::environment::Environment,
+    model: &Path,
+) -> Result<ort::session::Session, OcrError> {
+    let mut builder = ort::session::Session::builder(env)
+        .map_err(|e| OcrError::new("component_invalid", format!("创建推理会话失败：{}", e)))?;
+    builder
+        .commit_from_file(model)
+        .map_err(|e| OcrError::new("component_invalid", format!("加载识别模型失败：{}", e)))
 }
 
 /// The ONNX Runtime environment, created once per process.
@@ -147,7 +129,16 @@ fn environment(runtime: &Path) -> Result<&'static ort::environment::Environment,
 fn read_dict(path: &std::path::Path) -> Result<Vec<char>, OcrError> {
     let raw = std::fs::read_to_string(path)
         .map_err(|e| OcrError::new("component_invalid", format!("读取字符字典失败：{}", e)))?;
-    Ok(raw.lines().map(|l| l.chars().next().unwrap_or(' ')).collect())
+    let mut chars: Vec<_> = raw
+        .lines()
+        .map(|l| l.chars().next().unwrap_or(' '))
+        .collect();
+    // The mobile recognizer's trailing space class is absent from the text
+    // dictionary. Without it all word and byte separators were discarded.
+    if !chars.contains(&' ') {
+        chars.push(' ');
+    }
+    Ok(chars)
 }
 
 /// Detection stage: run the model and turn the probability map into boxes.
@@ -156,12 +147,7 @@ fn detect(
     model: &std::path::Path,
     image: &DecodedImage,
 ) -> Result<Vec<TextBox>, OcrError> {
-    let mut builder = ort::session::Session::builder(env)
-        .map_err(|e| OcrError::new("component_invalid", format!("创建推理会话失败：{}", e)))?;
-    let mut session = builder
-        .commit_from_file(model)
-        .map_err(|e| OcrError::new("component_invalid", format!("加载检测模型失败：{}", e)))?;
-
+    let mut session = load_model(env, model)?;
     let (data, nw, nh, scale) = preprocess_det(image);
     let tensor = ort::value::Tensor::from_array((vec![1usize, 3, nh, nw], data))
         .map_err(|e| OcrError::engine(format!("构造检测输入失败：{}", e)))?;
@@ -172,8 +158,16 @@ fn detect(
     let (shape, prob) = outputs[0]
         .try_extract_tensor::<f32>()
         .map_err(|e| OcrError::engine(format!("读取检测输出失败：{}", e)))?;
-    let (h, w) = (shape[shape.len() - 2] as usize, shape[shape.len() - 1] as usize);
-    let boxes = boxes_from_prob(prob, w, h, DET_THRESHOLD, scale);
+    let (h, w) = (
+        shape[shape.len() - 2] as usize,
+        shape[shape.len() - 1] as usize,
+    );
+    let mut boxes = boxes_from_prob(prob, w, h, DET_THRESHOLD, scale);
+    for b in &mut boxes {
+        b.w = b.w.min(image.width as i32 - b.x);
+        b.h = b.h.min(image.height as i32 - b.y);
+    }
+    boxes.retain(|b| b.w > 0 && b.h > 0);
     Ok(boxes)
 }
 
@@ -181,25 +175,26 @@ fn detect(
 /// rounded to a multiple of 32. Returns (pixels, width, height, scale).
 fn preprocess_det(image: &DecodedImage) -> (Vec<f32>, usize, usize, f32) {
     let (w, h) = (image.width as usize, image.height as usize);
-    let target = 960usize;
-    let scale = if w.max(h) > target {
-        target as f32 / w.max(h) as f32
-    } else {
-        1.0
-    };
-    let nw = (((w as f32 * scale) / 32.0).round() as usize).max(32) * 32;
-    let nh = (((h as f32 * scale) / 32.0).round() as usize).max(32) * 32;
-    let (rw, rh) = (nw.min(w.max(1)), nh.min(h.max(1)));
+    let scale = (960.0 / w.max(h) as f32).min(1.0);
+    let rw = ((w as f32 * scale).round() as usize).max(1);
+    let rh = ((h as f32 * scale).round() as usize).max(1);
+    let nw = rw.div_ceil(32) * 32;
+    let nh = rh.div_ceil(32) * 32;
     let mut data = vec![0f32; 3 * nw * nh];
     for y in 0..rh {
         for x in 0..rw {
-            let src = (y * w + x) * 4;
-            let p = &image.bgra[src..src + 4];
-            let (b, g, r) = (p[0] as f32, p[1] as f32, p[2] as f32);
+            // Resample across the entire image, then pad the right/bottom.
+            let sx = ((2 * x + 1) * w / (2 * rw)).min(w - 1);
+            let sy = ((2 * y + 1) * h / (2 * rh)).min(h - 1);
+            let src = (sy * w + sx) * 4;
             let idx = y * nw + x;
-            data[idx] = r / 255.0;
-            data[nw * nh + idx] = g / 255.0;
-            data[2 * nw * nh + idx] = b / 255.0;
+            for (channel, (mean, sd)) in [(0.485, 0.229), (0.456, 0.224), (0.406, 0.225)]
+                .iter()
+                .enumerate()
+            {
+                let value = image.bgra[src + 2 - channel] as f32 / 255.0;
+                data[channel * nw * nh + idx] = (value - mean) / sd;
+            }
         }
     }
     (data, nw, nh, scale)
@@ -209,13 +204,7 @@ fn preprocess_det(image: &DecodedImage) -> (Vec<f32>, usize, usize, f32) {
 ///
 /// Connected components of the thresholded map give the boxes; a component
 /// smaller than the minimum size is noise (spec §9.3's noise-box case).
-fn boxes_from_prob(
-    prob: &[f32],
-    w: usize,
-    h: usize,
-    threshold: f32,
-    scale: f32,
-) -> Vec<TextBox> {
+fn boxes_from_prob(prob: &[f32], w: usize, h: usize, threshold: f32, scale: f32) -> Vec<TextBox> {
     let mut mask = vec![false; w * h];
     for (i, p) in prob.iter().enumerate().take(w * h) {
         mask[i] = *p >= threshold;
@@ -264,14 +253,14 @@ fn boxes_from_prob(
             continue;
         }
         // Unclip: grow the box a bit, then scale back to image pixels.
-        let grow_x = ((bw as f32) * (DET_UNCLIP_RATIO - 1.0) / 2.0).round() as i32;
+        let grow_x = ((bw.min(bh * 2) as f32) * (DET_UNCLIP_RATIO - 1.0) / 2.0).round() as i32;
         let grow_y = ((bh as f32) * (DET_UNCLIP_RATIO - 1.0) / 2.0).round() as i32;
         let inv = if scale > 0.0 { 1.0 / scale } else { 1.0 };
         boxes.push(TextBox {
             x: ((min_x as i32 - grow_x).max(0) as f32 * inv).round() as i32,
             y: ((min_y as i32 - grow_y).max(0) as f32 * inv).round() as i32,
-            w: ((bw as i32 + 2 * grow_x) as f32 * inv).round() as i32,
-            h: ((bh as i32 + 2 * grow_y) as f32 * inv).round() as i32,
+            w: ((bw as i32 + grow_x + grow_x.min(min_x as i32)) as f32 * inv).round() as i32,
+            h: ((bh as i32 + grow_y + grow_y.min(min_y as i32)) as f32 * inv).round() as i32,
             score: sum / count as f32,
         });
     }
@@ -279,100 +268,158 @@ fn boxes_from_prob(
     boxes
 }
 
-/// Recognition stage for table mode: one text line per detected box.
-///
-/// The whole line text is returned as-is (no character level positioning) —
-/// the column is already known from the pixels, so the recognizer only has to
-/// read the text.
-fn recognize_lines(
-    env: &ort::environment::Environment,
-    model: &std::path::Path,
-    chars: &[char],
-    image: &DecodedImage,
-    boxes: &[TextBox],
-) -> Result<Vec<(String, i32, i32)>, OcrError> {
-    let mut builder = ort::session::Session::builder(env)
-        .map_err(|e| OcrError::new("component_invalid", format!("创建推理会话失败：{}", e)))?;
-    let mut session = builder
-        .commit_from_file(model)
-        .map_err(|e| OcrError::new("component_invalid", format!("加载识别模型失败：{}", e)))?;
-    let mut lines = Vec::new();
-    for b in boxes {
-        // A cell wider than the recognizer's aspect ratio is read in chunks,
-        // otherwise the text would be squeezed and characters would be lost.
-        let max_w = ((b.h as f32) * REC_MAX_ASPECT).round() as i32;
-        if max_w < 16 {
-            continue;
-        }
-        let step = (max_w - CHUNK_OVERLAP_PX).max(16);
-        let mut chunk_x = b.x;
-        let mut text_all = String::new();
-        let mut chunk_index = 0usize;
-        // Characters covered by the previous chunk's overlap would be read
-        // twice; drop them from every chunk but the first.
-        let overlap_chars = (CHUNK_OVERLAP_PX as f32 / (b.h as f32 * 0.55)).round() as usize;
-        while chunk_x < b.x + b.w {
-            let chunk_w = max_w.min(b.x + b.w - chunk_x);
-            if chunk_w <= 0 {
-                break;
-            }
-            let chunk = TextBox {
-                x: chunk_x,
-                y: b.y,
-                w: chunk_w,
-                h: b.h,
-                score: b.score,
-            };
-            let (crop, rw) = crop_resize(image, &chunk);
-            let tensor = ort::value::Tensor::from_array((vec![1usize, 3, REC_HEIGHT, rw], crop))
-                .map_err(|e| OcrError::engine(format!("构造识别输入失败：{}", e)))?;
-            let outputs = session
-                .run(ort::inputs!["x" => tensor])
-                .map_err(|e| OcrError::engine(format!("识别推理失败：{}", e)))?;
-            let (shape, data) = outputs[0]
-                .try_extract_tensor::<f32>()
-                .map_err(|e| OcrError::engine(format!("读取识别输出失败：{}", e)))?;
-            let steps = shape[shape.len() - 2] as usize;
-            let classes = shape[shape.len() - 1] as usize;
-            let (text, _conf, _peaks) = ctc_decode_with_peaks(data, steps, classes, chars);
-            let trimmed = text.trim();
-            let text: String = if chunk_index == 0 {
-                trimmed.to_string()
-            } else {
-                trimmed.chars().skip(overlap_chars).collect::<String>()
-            };
-            text_all.push_str(&text);
-            chunk_index += 1;
-            chunk_x += step;
-        }
-        let text = text_all.trim().to_string();
-        if text.is_empty() {
-            continue;
-        }
-        lines.push((text, b.y, b.h));
-    }
-    Ok(lines)
+struct Recognition {
+    text: String,
+    confidence: f32,
+    peaks: Vec<CharPeak>,
+    steps: usize,
 }
 
-/// Recognition stage: crop each box, run the model, decode the CTC output.
+fn read_region(
+    session: &mut ort::session::Session,
+    chars: &[char],
+    image: &DecodedImage,
+    region: &TextBox,
+) -> Result<Recognition, OcrError> {
+    let (crop, rw) = crop_resize(image, region);
+    let tensor = ort::value::Tensor::from_array((vec![1usize, 3, REC_HEIGHT, rw], crop))
+        .map_err(|e| OcrError::engine(format!("构造识别输入失败：{}", e)))?;
+    let outputs = session
+        .run(ort::inputs!["x" => tensor])
+        .map_err(|e| OcrError::engine(format!("识别推理失败：{}", e)))?;
+    let (shape, data) = outputs[0]
+        .try_extract_tensor::<f32>()
+        .map_err(|e| OcrError::engine(format!("读取识别输出失败：{}", e)))?;
+    let steps = shape[shape.len() - 2] as usize;
+    let classes = shape[shape.len() - 1] as usize;
+    let (text, confidence, peaks) = ctc_decode_with_peaks(data, steps, classes, chars);
+    Ok(Recognition {
+        text,
+        confidence,
+        peaks,
+        steps,
+    })
+}
+
+/// Avoid squeezing a long cell, such as a complete CAN FD payload, into
+/// too few recognition steps. Prefer an unambiguous space near each seam.
+fn segments(mut runs: &[(i32, i32)], limit: i32) -> Vec<&[(i32, i32)]> {
+    let mut pieces = Vec::new();
+    while !runs.is_empty() {
+        let max_x = runs[0].0 + limit;
+        let fit = runs.partition_point(|&(_, end)| end <= max_x).max(1);
+        let cut = if fit < runs.len() {
+            let middle = runs[0].0 + limit / 2;
+            (1..=fit)
+                .rev()
+                .take_while(|&i| runs[i - 1].1 >= middle)
+                .find(|&i| runs[i].0 - runs[i - 1].1 >= 3)
+                .unwrap_or(fit)
+        } else {
+            fit
+        };
+        let (left, right) = runs.split_at(cut);
+        pieces.push(left);
+        runs = right;
+    }
+    pieces
+}
+
+/// Each row/column intersection is recognized exactly once. Horizontal ink
+/// extent comes from the whole cell, even for values missed by the detector.
+fn recognize_table(
+    session: &mut ort::session::Session,
+    chars: &[char],
+    image: &DecodedImage,
+    rows: &[TextBand],
+    bounds: &[ColumnSpan],
+    progress: Progress<'_>,
+) -> Result<Vec<WordBox>, OcrError> {
+    let mut words = Vec::new();
+    let mut last = 0;
+    for (r, row) in rows.iter().enumerate() {
+        let pct = 35 + (r * 49 / rows.len()) as u8;
+        if pct != last {
+            progress("识别表格", pct);
+            last = pct;
+        }
+        let height = row.y1 - row.y0;
+        let pad = (height / 4).max(2);
+        let top = if r > 0 {
+            (row.y0 + rows[r - 1].y1) / 2
+        } else {
+            0
+        };
+        let bottom = rows
+            .get(r + 1)
+            .map_or(image.height as i32, |next| (row.y1 + next.y0) / 2);
+        let y = (row.y0 - pad).max(top);
+        let h = (row.y1 + pad).min(bottom) - y;
+        let limit = ((h as f32 * REC_MAX_ASPECT) as i32 - 2 * pad).max(16);
+        for runs in row
+            .cells(bounds)
+            .into_iter()
+            .flat_map(|cell| segments(cell, limit))
+        {
+            let x0 = runs[0].0;
+            let x1 = runs[runs.len() - 1].1;
+            let x = (x0 - pad).max(0);
+            let w = (x1 + pad).min(image.width as i32) - x;
+            let region = TextBox {
+                x,
+                y,
+                w,
+                h,
+                score: 1.0,
+            };
+            let result = read_region(session, chars, image, &region)?;
+            let text = restore_spaces(result.text.trim(), runs, height);
+            if !text.is_empty() {
+                words.push(WordBox {
+                    text,
+                    x: x0,
+                    y: row.y0,
+                    w: x1 - x0,
+                    h: height,
+                    conf: Some(result.confidence),
+                });
+            }
+        }
+    }
+    Ok(words)
+}
+
+/// Restore a missed separator only when each ASCII symbol maps to a single
+/// distinct ink run. Never infer or replace a character from its appearance.
+fn restore_spaces(text: &str, runs: &[(i32, i32)], height: i32) -> String {
+    if !text.is_ascii() || text.bytes().filter(|b| !b.is_ascii_whitespace()).count() != runs.len() {
+        return text.to_owned();
+    }
+    let mut out = String::new();
+    let mut i = 0;
+    let threshold = ((height * 2 + 4) / 5).max(4);
+    for ch in text.chars() {
+        if !ch.is_ascii_whitespace() {
+            if i > 0 && !out.ends_with(' ') && runs[i].0 - runs[i - 1].1 >= threshold {
+                out.push(' ');
+            }
+            i += 1;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Recognition stage for non-tabular images.
 fn recognize_boxes(
-    env: &ort::environment::Environment,
-    model: &std::path::Path,
+    session: &mut ort::session::Session,
     chars: &[char],
     image: &DecodedImage,
     boxes: &[TextBox],
 ) -> Result<Vec<WordBox>, OcrError> {
-    let mut builder = ort::session::Session::builder(env)
-        .map_err(|e| OcrError::new("component_invalid", format!("创建推理会话失败：{}", e)))?;
-    let mut session = builder
-        .commit_from_file(model)
-        .map_err(|e| OcrError::new("component_invalid", format!("加载识别模型失败：{}", e)))?;
-
     let mut words: Vec<WordBox> = Vec::new();
     for b in boxes {
-        // A table row is one very wide "line" for the detector; the recognizer
-        // can only take 48×320, so the line is cut into chunks of the model's
-        // aspect ratio and every chunk is recognized on its own.
+        // Bound the input for a long continuous line.
         let max_w = ((b.h as f32) * REC_MAX_ASPECT).round() as i32;
         if max_w < 16 {
             continue;
@@ -392,19 +439,13 @@ fn recognize_boxes(
                 h: b.h,
                 score: b.score,
             };
-            let (crop, rw) = crop_resize(image, &chunk);
-            let tensor = ort::value::Tensor::from_array((vec![1usize, 3, REC_HEIGHT, rw], crop))
-                .map_err(|e| OcrError::engine(format!("构造识别输入失败：{}", e)))?;
-            let outputs = session
-                .run(ort::inputs!["x" => tensor])
-                .map_err(|e| OcrError::engine(format!("识别推理失败：{}", e)))?;
-            let (shape, data) = outputs[0]
-                .try_extract_tensor::<f32>()
-                .map_err(|e| OcrError::engine(format!("读取识别输出失败：{}", e)))?;
-            let steps = shape[shape.len() - 2] as usize;
-            let classes = shape[shape.len() - 1] as usize;
-            let (text, _conf, peaks) = ctc_decode_with_peaks(data, steps, classes, chars);
+            let Recognition {
+                text, peaks, steps, ..
+            } = read_region(session, chars, image, &chunk)?;
             if text.trim().is_empty() {
+                if chunk_x + chunk_w >= b.x + b.w {
+                    break;
+                }
                 chunk_x += step;
                 continue;
             }
@@ -414,6 +455,9 @@ fn recognize_boxes(
             // is what the column reconstruction needs.
             let px_per_step = chunk_w as f32 / steps as f32;
             for (i, peak) in peaks.iter().enumerate() {
+                if peak.ch.is_whitespace() {
+                    continue;
+                }
                 let cx = (peak.step as f32 + 0.5) * px_per_step;
                 // A glyph is never wider than the room to the next one: taking
                 // the smaller of the estimate and the actual peak distance
@@ -444,6 +488,9 @@ fn recognize_boxes(
                 });
             }
             covered_to = chunk_x + chunk_w;
+            if covered_to >= b.x + b.w {
+                break;
+            }
             chunk_x += step;
         }
     }
@@ -463,16 +510,29 @@ fn crop_resize(image: &DecodedImage, b: &TextBox) -> (Vec<f32>, usize) {
     let ratio = cw as f32 / ch as f32;
     let rw = ((REC_HEIGHT as f32 * ratio) as usize).clamp(16, REC_MAX_WIDTH);
     let mut data = vec![0f32; 3 * REC_HEIGHT * rw];
+    // Nearest-neighbour keeps distinct strokes in dense text (for example
+    // hex byte pairs). Interpolate short glyphs, which lack that context.
+    let dense = cw >= 3 * ch;
+    let axis = |i: usize, input: usize, output: usize| {
+        if dense {
+            let pos = i * input / output;
+            return (pos, pos, 0.0);
+        }
+        let f =
+            ((i as f32 + 0.5) * input as f32 / output as f32 - 0.5).clamp(0.0, (input - 1) as f32);
+        let lo = f as usize;
+        (lo, (lo + 1).min(input - 1), f - lo as f32)
+    };
     for y in 0..REC_HEIGHT {
-        let sy = (y0 + (y * ch) / REC_HEIGHT).min(ih.saturating_sub(1));
+        let (a, b, t) = axis(y, ch, REC_HEIGHT);
         for x in 0..rw {
-            let sx = (x0 + (x * cw) / rw).min(iw.saturating_sub(1));
-            let src = (sy * iw + sx) * 4;
-            let p = &image.bgra[src..src + 4];
-            let idx = y * rw + x;
-            data[idx] = p[2] as f32 / 255.0;
-            data[REC_HEIGHT * rw + idx] = p[1] as f32 / 255.0;
-            data[2 * REC_HEIGHT * rw + idx] = p[0] as f32 / 255.0;
+            let (l, r, s) = axis(x, cw, rw);
+            for c in 0..3 {
+                let at = |col, row| image.bgra[((y0 + row) * iw + x0 + col) * 4 + c] as f32;
+                let top = at(l, a) * (1.0 - s) + at(r, a) * s;
+                let bottom = at(l, b) * (1.0 - s) + at(r, b) * s;
+                data[(c * REC_HEIGHT + y) * rw + x] = (top * (1.0 - t) + bottom * t) / 127.5 - 1.0;
+            }
         }
     }
     (data, rw)
@@ -533,7 +593,12 @@ pub fn ctc_decode_with_peaks(
             }
             prev = best;
             peak_conf = best_v;
-        } else if best != blank && best_v > peak_conf {
+        } else if best != blank && best_v > peak_conf && best <= chars.len() {
+            if let Some(peak) = peaks.last_mut() {
+                peak.step = s;
+                peak.conf = best_v;
+                conf_sum += best_v - peak_conf;
+            }
             peak_conf = best_v;
         }
     }
@@ -560,12 +625,7 @@ fn char_width(ch: char, line_height: i32) -> i32 {
 
 /// Greedy CTC decode: per step take the best class, collapse repeats, drop
 /// blanks. Returns the text and the mean confidence of the kept steps.
-pub fn ctc_decode(
-    logits: &[f32],
-    steps: usize,
-    classes: usize,
-    chars: &[char],
-) -> (String, f32) {
+pub fn ctc_decode(logits: &[f32], steps: usize, classes: usize, chars: &[char]) -> (String, f32) {
     let blank = 0usize;
     let mut text = String::new();
     let mut prev = usize::MAX;
@@ -601,6 +661,71 @@ pub fn ctc_decode(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_byte_runs_use_disjoint_windows_at_spaces_and_keep_the_tail() {
+        let mut runs = Vec::new();
+        for i in 0..64 {
+            runs.push((i * 24, i * 24 + 8));
+            runs.push((i * 24 + 9, i * 24 + 17));
+        }
+        let windows = segments(&runs, 260);
+        assert!(windows.len() > 1);
+        assert!(windows.iter().all(|w| w.len() % 2 == 0));
+        assert_eq!(windows.concat(), runs);
+        assert_eq!(segments(&[(0, 300)], 50).len(), 1);
+    }
+
+    #[test]
+    fn detector_samples_the_far_edge_and_pads_to_a_multiple_of_32() {
+        let mut image = DecodedImage {
+            width: 1920,
+            height: 1080,
+            bgra: vec![0; 1920 * 1080 * 4],
+        };
+        for px in image
+            .bgra
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .rev()
+            .take(1920 * 3)
+        {
+            px[2] = 255;
+        }
+        let (pixels, w, h, scale) = preprocess_det(&image);
+        assert_eq!((w, h, scale), (960, 544, 0.5));
+        assert!(
+            pixels[539 * w + 959] > 1.0,
+            "bottom-right pixel was cropped out"
+        );
+        assert_eq!(pixels[540 * w], 0.0);
+        let tiny = DecodedImage {
+            width: 33,
+            height: 19,
+            bgra: vec![0; 33 * 19 * 4],
+        };
+        let (_, w, h, _) = preprocess_det(&tiny);
+        assert_eq!((w, h), (64, 32));
+    }
+
+    #[test]
+    fn spaces_require_unambiguous_visible_gaps_without_changing_letters() {
+        let ink = [(0, 5), (6, 11), (20, 25), (26, 31)];
+        assert_eq!(restore_spaces("O1C8", &ink, 14), "O1 C8");
+        assert_eq!(restore_spaces("O1 C8", &ink, 14), "O1 C8");
+        assert_eq!(restore_spaces("O1C", &ink, 14), "O1C");
+        assert_eq!(restore_spaces("停止", &ink, 14), "停止");
+    }
+
+    #[test]
+    fn repeated_ctc_steps_use_the_strongest_glyph_position_and_confidence() {
+        let (text, conf, peaks) = ctc_decode_with_peaks(&[0.3, 0.7, 0.02, 0.98], 2, 2, &['2']);
+        assert_eq!(text, "2");
+        assert_eq!(peaks.len(), 1);
+        assert_eq!(peaks[0].step, 1);
+        assert!((conf - 0.98).abs() < 1e-5);
+    }
 
     #[test]
     fn ctc_decodes_and_collapses_repeats() {
