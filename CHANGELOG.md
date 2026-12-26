@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-26 — 保留 UTF-16 原始 BOM 状态，保存与导出共同检查写入目标
+
+**Files:** `crates/lumelog-core/{Cargo.toml,src/doc/{file,mod,output,save}.rs}`、`Cargo.lock`、`app/src-tauri/src/export_file.rs`、`docs/features.md`、`CHANGELOG.md`。
+**Why:** 无 BOM 的设备文件用原编码保存会多出两个字节。旧保存路径还会截断碰巧同名的临时文件，遇到同大小同时间的替换可能静默覆盖。新增同目录独占临时文件，核对原始身份、首尾样本、权限与元数据，提交时重查目标。拒绝只读，Unix 保留访问及执行位。Windows 下对已打开目标使用兼容读取句柄的原子替换。硬链接另存为检查冲突，原文件继续保留。
+**验证:** `save_keeps_the_original_utf16_bom_choice`、`same_size_and_timestamp_cannot_hide_replacement_or_rewrite` 均先失败后通过。测试覆盖硬链接、并发改写或新建、同名临时文件、只读与导出取消。`cargo test --locked --workspace` 486 通过、1 个手动基准忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings` 通过。Windows CLI 实际连续保存 LE、BE × 有无 BOM 共 8 次，逐字节核对中文、表情和 CRLF，零临时文件残留。Unix 权限测试已添加，本机 WSL 因虚拟化不可用未能运行。首尾采样无法识别同时保留元数据和两端内容的原地中段改写。
+
 ## 2026-12-26 — 超长日志和表格可滚到末行，Ctrl+G 支持相对行数、百分比和行列
 
 **Files:** `app/frontend/src/{virtualscroll,virtualscroll.test,jump,jump.test,listview,listview-dom.test,canpanel,canpanel.test,parserpanel,parserpanel.test,main}.ts`、`styles.css`、`README.md`、`docs/features.md` 和 `CHANGELOG.md`。

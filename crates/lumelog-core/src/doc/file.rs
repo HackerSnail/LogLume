@@ -25,6 +25,7 @@ pub struct DocFile {
     path: PathBuf,
     index: LineIndex,
     label: EncodingLabel,
+    bom_len: usize,
     eol_style: EolStyle,
     mtime: SystemTime,
     size: u64,
@@ -99,6 +100,7 @@ impl DocFile {
             path: path.to_path_buf(),
             index: LineIndex::empty(),
             label,
+            bom_len: encoding::leading_bom_len(label, &head),
             eol_style,
             mtime,
             size,
@@ -149,6 +151,19 @@ impl DocFile {
     }
     pub fn encoding(&self) -> EncodingLabel {
         self.label
+    }
+    /// Actual file prefix length. UTF-16 logs can be supplied without a BOM.
+    pub fn bom_len(&self) -> usize {
+        self.bom_len
+    }
+    pub(crate) fn matches_source(
+        &self,
+        handle: &same_file::Handle,
+        head: u64,
+        tail: Option<u64>,
+    ) -> std::io::Result<bool> {
+        Ok(self.head_sig == head && self.tail_sig == tail
+            && &same_file::Handle::from_file(self.file.try_clone()?)? == handle)
     }
     /// Dominant line-ending style detected on open (spec §4.4).
     pub fn eol_style(&self) -> EolStyle {
@@ -233,6 +248,7 @@ impl DocFile {
         if self.head_len < 512 {
             self.eol_style = detect_eol(&encoding::decode_all(self.label, &head).text);
         }
+        self.bom_len = encoding::leading_bom_len(self.label, &head);
         self.head_len = head.len();
         self.head_sig = head_sig(&head);
         self.tail_sig = tail_sig;
@@ -300,6 +316,7 @@ impl DocFile {
             self.u16_carry = carry;
         }
         self.eol_style = detect_eol(&encoding::decode_all(label, &head).text);
+        self.bom_len = encoding::leading_bom_len(label, &head);
         self.label = label;
         self.cache.clear();
         self.cache_bytes = 0;
@@ -467,7 +484,7 @@ pub fn validate_open_path(path: &Path, size_limit: u64) -> Result<(), OpenReject
 }
 
 /// FNV-1a64 over the first up-to-512 bytes (rotation fingerprint).
-fn head_sig(head: &[u8]) -> u64 {
+pub(super) fn head_sig(head: &[u8]) -> u64 {
     let n = head.len().min(512);
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for &b in &head[..n] {

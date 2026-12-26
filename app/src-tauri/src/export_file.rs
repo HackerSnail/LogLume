@@ -2,11 +2,11 @@
 //! stay readable for the entire scan, including when selected via a hard link.
 //! Incomplete results may create a file, but can never replace an existing one.
 use crate::dto::IpcError;
-use same_file::Handle;
+use lumelog_core::doc::OutputTarget;
+#[cfg(test)]
 use std::fs;
 use std::io::{self, BufWriter};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 use tempfile::NamedTempFile;
 
 pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
@@ -20,47 +20,10 @@ fn io_error(e: io::Error) -> IpcError {
     IpcError::new("io", format!("保存导出文件失败：{e}"))
 }
 
-#[derive(Debug, PartialEq)]
-struct Existing {
-    handle: Handle,
-    len: u64,
-    modified: SystemTime,
-}
-
-impl Existing {
-    fn inspect(path: &Path) -> Result<Option<Self>, IpcError> {
-        match path.symlink_metadata() {
-            Ok(meta) if !meta.is_file() => {
-                return Err(IpcError::new("io", "导出目标须为普通文件，请选择其他路径"));
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(io_error(e)),
-            _ => {}
-        }
-        // Check writability without truncating, and keep the identity of the
-        // original destination until we are ready to replace it.
-        let file = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(path)
-            .map_err(io_error)?;
-        let meta = file.metadata().map_err(io_error)?;
-        if meta.permissions().readonly() {
-            return Err(IpcError::new("io", "导出目标为只读文件"));
-        }
-        Ok(Some(Self {
-            handle: Handle::from_file(file).map_err(io_error)?,
-            len: meta.len(),
-            modified: meta.modified().map_err(io_error)?,
-        }))
-    }
-}
-
 #[derive(Debug)]
 pub(crate) struct ExportFile {
     pub writer: BufWriter<NamedTempFile>,
-    target: PathBuf,
-    existing: Option<Existing>,
+    target: OutputTarget,
 }
 
 impl ExportFile {
@@ -74,19 +37,11 @@ impl ExportFile {
                 "导出文件不能是源文件，请选择其他路径",
             ));
         }
-        let existing = Existing::inspect(target)?;
-        let dir = target
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        let file = tempfile::Builder::new()
-            .prefix(".loglume-")
-            .tempfile_in(dir)
-            .map_err(io_error)?;
+        let target = OutputTarget::prepare(target).map_err(io_error)?;
+        let file = target.stage().map_err(io_error)?;
         Ok(Self {
             writer: BufWriter::new(file),
-            target: target.to_owned(),
-            existing,
+            target,
         })
     }
 
@@ -107,48 +62,23 @@ impl ExportFile {
 
     /// Flush before publishing. Nothing is committed by Drop, even on panic.
     pub fn finish(self, partial: bool) -> Result<Option<String>, IpcError> {
-        let Self {
-            writer,
-            target,
-            existing,
-        } = self;
+        let Self { writer, target } = self;
         let file = writer.into_inner().map_err(|e| io_error(e.into_error()))?;
-        file.as_file().sync_all().map_err(io_error)?;
-        if partial && existing.is_some() {
-            let path = save_partial(file, &target)?;
+        if partial && target.disk_meta().is_some() {
+            file.as_file().sync_all().map_err(io_error)?;
+            let path = save_partial(file, target.path())?;
             return Ok(Some(format!(
                 "保留原文件，部分结果另存为 {}",
                 path.display()
             )));
         }
-        if let Some(previous) = existing {
-            if Existing::inspect(&target)?.as_ref() != Some(&previous) {
-                return Err(IpcError::new(
-                    "conflict",
-                    "导出期间目标文件已变动，未覆盖，请重新选择路径",
-                ));
+        target.publish(file).map_err(|err| {
+            if err.kind() == io::ErrorKind::AlreadyExists {
+                IpcError::new("conflict", "导出期间目标文件已变动，未覆盖，请重新选择路径")
+            } else {
+                io_error(err)
             }
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let mode = previous
-                    .handle
-                    .as_file()
-                    .metadata()
-                    .map_err(io_error)?
-                    .permissions()
-                    .mode();
-                file.as_file()
-                    .set_permissions(fs::Permissions::from_mode(mode & 0o777))
-                    .map_err(io_error)?;
-            }
-            drop(previous);
-            file.persist(&target).map_err(|e| io_error(e.error))?;
-        } else {
-            // Do not overwrite a file another export created while we scanned.
-            file.persist_noclobber(&target)
-                .map_err(|e| io_error(e.error))?;
-        }
+        })?;
         Ok(None)
     }
 }

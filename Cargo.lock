@@ -2771,6 +2771,7 @@ dependencies = [
  "proptest",
  "regex",
  "same-file",
+ "tempfile",
  "thiserror 2.0.21",
 ]
 

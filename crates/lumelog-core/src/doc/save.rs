@@ -13,10 +13,12 @@
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+#[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::SystemTime;
 
 use crate::doc::file::DocFile;
+use crate::doc::OutputTarget;
 use crate::encoding::{encode_all, EncodingLabel};
 use crate::error::CoreError;
 
@@ -157,8 +159,14 @@ pub fn save_text(
     // Write through symlinks and land the temp file in the real target's
     // directory (rename must stay on the same volume to be atomic).
     let real_target = fs::canonicalize(&target).unwrap_or_else(|_| target.clone());
-    let current = disk_state(&real_target);
-    let conflict = overwriting_original && current != Some(disk_meta);
+    // A hard link names the same original bytes, but atomic replacement
+    // detaches that alias. Check its baseline without retargeting the source.
+    let shares_original = overwriting_original
+        || same_file::is_same_file(doc.path(), &real_target).unwrap_or(false);
+    let output = OutputTarget::prepare(&real_target).map_err(map_write_error)?;
+    let current = output.disk_meta();
+    let conflict = shares_original
+        && (current != Some(disk_meta) || !output.matches_source(doc)?);
 
     // Encode *before* the conflict gate so a conflict response can also report
     // the unmappable consequence of forcing. `encode_all` is pure (no disk side
@@ -184,7 +192,29 @@ pub fn save_text(
         return Err(CoreError::Unmappable(enc.replace_count));
     }
 
-    atomic_write(&real_target, &enc.bytes)?;
+    // A UTF-16 conversion defaults to a BOM. An existing UTF-16 stream may
+    // intentionally have none, so preserve its actual representation.
+    let skip = if matches!(opts.encoding, EncodingLabel::Utf16Le | EncodingLabel::Utf16Be)
+        && opts.encoding == doc.encoding() && doc.bom_len() == 0
+    {
+        2
+    } else {
+        0
+    };
+    let mut file = output.stage().map_err(map_write_error)?;
+    file.write_all(&enc.bytes[skip..]).map_err(map_write_error)?;
+    if let Err(err) = output.publish(file) {
+        if err.kind() == std::io::ErrorKind::AlreadyExists {
+            return Err(CoreError::Conflict {
+                disk: disk_state(&real_target).unwrap_or((0, SystemTime::UNIX_EPOCH)),
+                unmappable: enc.replace_count,
+            });
+        }
+        if is_locked(&real_target, &err) {
+            return Err(CoreError::Locked);
+        }
+        return Err(map_write_error(err));
+    }
 
     // Rebind the doc only when we replaced the very file it reads. A Save-As
     // must not repoint `doc`'s size/mtime/index at a different file (that would
@@ -200,75 +230,16 @@ pub fn save_text(
     })
 }
 
-/// Write `bytes` to a sibling temp file, fsync it, then atomically rename over
-/// `target`. A rename blocked by another process holding `target` open (the
-/// Windows sharing-violation case) maps to [`CoreError::Locked`]; the UI then
-/// offers "save elsewhere" (spec §4.4). The temp file is removed on any failure.
-fn atomic_write(target: &Path, bytes: &[u8]) -> Result<(), CoreError> {
-    let tmp = temp_path(target);
-    // Everything up to the rename touches only the temp file: if any step fails
-    // we remove it, so the target is never left half-written or the directory
-    // littered (spec §4.4 atomicity).
-    if let Err(e) = write_stage(&tmp, bytes) {
-        let _ = fs::remove_file(&tmp);
-        return Err(e);
+fn map_write_error(err: std::io::Error) -> CoreError {
+    #[cfg(windows)]
+    if err.raw_os_error() == Some(32) {
+        return CoreError::Locked;
     }
-    match fs::rename(&tmp, target) {
-        Ok(()) => {
-            // Durability of the rename itself: on unix the directory entry needs
-            // an fsync too, or a crash can lose (or zero-length) the swap.
-            sync_dir(target.parent());
-            Ok(())
-        }
-        Err(e) => {
-            let _ = fs::remove_file(&tmp);
-            if is_locked(target, &e) {
-                return Err(CoreError::Locked);
-            }
-            if is_permission_denied(&e) {
-                return Err(CoreError::PermissionDenied);
-            }
-            Err(CoreError::Io(e))
-        }
+    if err.kind() == std::io::ErrorKind::PermissionDenied {
+        CoreError::PermissionDenied
+    } else {
+        CoreError::Io(err)
     }
-}
-
-/// Write `bytes` to `tmp` and fsync it. Split out so `atomic_write` can clean
-/// the temp file on any failure before the rename commits.
-fn write_stage(tmp: &Path, bytes: &[u8]) -> Result<(), CoreError> {
-    let mut f = fs::File::create(tmp)?;
-    f.write_all(bytes)?;
-    f.flush()?;
-    f.sync_all()?;
-    Ok(())
-}
-
-/// fsync a directory so a rename/create is durable on unix. No-op elsewhere
-/// (Windows flushes metadata through the rename).
-fn sync_dir(dir: Option<&Path>) {
-    #[cfg(unix)]
-    if let Some(d) = dir {
-        if let Ok(f) = fs::File::open(d) {
-            let _ = f.sync_all();
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = dir;
-    }
-}
-
-fn temp_path(target: &Path) -> PathBuf {
-    let stem = target
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "doc".to_string());
-    // Uniquify with pid + a per-process counter: two files in the same directory
-    // that share a stem (`a.txt` and `a.md`), or two tabs saving concurrently,
-    // must not fight over one `.{stem}.lumelogtmp` and clobber each other.
-    static SEQ: AtomicUsize = AtomicUsize::new(0);
-    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-    target.with_file_name(format!(".{stem}.{}.{}.lumelogtmp", std::process::id(), seq))
 }
 
 /// Whether a failed rename means "the destination is held by another process",
@@ -294,11 +265,7 @@ fn is_locked(target: &Path, e: &std::io::Error) -> bool {
     }
 }
 
-/// Whether a failed write is an access/permission problem rather than a lock.
-fn is_permission_denied(e: &std::io::Error) -> bool {
-    e.kind() == std::io::ErrorKind::PermissionDenied || matches!(e.raw_os_error(), Some(5))
-}
-
+#[cfg(windows)]
 /// True when the target carries the Windows read-only attribute (or otherwise
 /// reports read-only permissions). Missing metadata is treated as "not
 /// read-only" so a vanished target keeps the lock-or-io classification.
@@ -531,7 +498,6 @@ mod tests {
         fs::remove_file(&p).ok();
     }
 
-    #[cfg(windows)]
     #[test]
     fn readonly_target_reports_permission_not_lock() {
         // E23: a read-only target makes the rename fail with ERROR_ACCESS_DENIED
@@ -540,7 +506,8 @@ mod tests {
         let p = write_tmp(b"seed\n");
         let mut doc = DocFile::open(&p, 1 << 20).unwrap();
         let meta = doc.disk_meta();
-        let mut perms = fs::metadata(&p).unwrap().permissions();
+        let original = fs::metadata(&p).unwrap().permissions();
+        let mut perms = original.clone();
         perms.set_readonly(true);
         fs::set_permissions(&p, perms).unwrap();
 
@@ -559,11 +526,60 @@ mod tests {
         assert_eq!(fs::read(&p).unwrap(), before, "target left untouched");
 
         // Remove the attribute again so cleanup can delete the file.
-        let mut perms = fs::metadata(&p).unwrap().permissions();
-        #[allow(clippy::permissions_set_readonly_false)]
-        perms.set_readonly(false);
-        fs::set_permissions(&p, perms).unwrap();
+        fs::set_permissions(&p, original).unwrap();
         fs::remove_file(&p).ok();
+    }
+
+    #[test]
+    fn save_keeps_the_original_utf16_bom_choice() {
+        for label in [EncodingLabel::Utf16Le, EncodingLabel::Utf16Be] {
+            for skip in [2, 0] {
+                let bytes = encode_all(label, "新消息\n").bytes;
+                let p = write_tmp(&bytes[skip..]);
+                let mut doc = DocFile::open_with_encoding(&p, 1 << 20, label).unwrap();
+                for text in ["第一条\n", "下一条🚚\n"] {
+                    let meta = doc.disk_meta();
+                    save_text(&mut doc, text, &opts(None, label, EolStyle::Lf), meta).unwrap();
+                    assert_eq!(fs::read(&p).unwrap(), &encode_all(label, text).bytes[skip..]);
+                    assert_eq!(doc.chunk_at(0, 1).unwrap().text, text);
+                }
+                fs::remove_file(&p).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn same_size_and_timestamp_cannot_hide_replacement_or_rewrite() {
+        for replace in [true, false] {
+            let p = write_tmp(b"original");
+            let mut doc = DocFile::open(&p, 1024).unwrap();
+            let meta = doc.disk_meta();
+            if replace {
+                fs::rename(&p, p.with_extension("old")).unwrap();
+            }
+            fs::write(&p, b"external").unwrap();
+            fs::File::options().write(true).open(&p).unwrap().set_modified(meta.1).unwrap();
+            assert_eq!(disk_state(&p), Some(meta));
+            let result = save_text(&mut doc, "my edits", &opts(None, EncodingLabel::Utf8, EolStyle::Lf), meta);
+            assert!(matches!(result, Err(CoreError::Conflict { .. })), "{result:?}");
+            assert_eq!(fs::read(&p).unwrap(), b"external");
+            fs::remove_file(&p).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn inplace_save_preserves_private_and_executable_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let p = write_tmp(b"original");
+        for mode in [0o600, 0o750] {
+            fs::set_permissions(&p, fs::Permissions::from_mode(mode)).unwrap();
+            let mut doc = DocFile::open(&p, 1024).unwrap();
+            let meta = doc.disk_meta();
+            save_text(&mut doc, "updated", &opts(None, EncodingLabel::Utf8, EolStyle::Lf), meta).unwrap();
+            assert_eq!(fs::metadata(&p).unwrap().permissions().mode() & 0o777, mode);
+        }
+        fs::remove_file(&p).unwrap();
     }
 
     #[test]
@@ -593,6 +609,26 @@ mod tests {
         assert!(res.is_err(), "writing into a missing directory must fail");
         assert!(!missing.exists(), "no target file created");
         fs::remove_file(&p).ok();
+    }
+
+    #[test]
+    fn hard_link_save_as_checks_the_source_baseline_before_detaching() {
+        let p = write_tmp(b"before");
+        let alias = p.with_extension("alias");
+        fs::hard_link(&p, &alias).unwrap();
+        let mut doc = DocFile::open(&p, 1024).unwrap();
+        let meta = doc.disk_meta();
+        fs::write(&p, "changed").unwrap();
+        let mut options = opts(Some(alias.clone()), EncodingLabel::Utf8, EolStyle::Lf);
+        assert!(matches!(save_text(&mut doc, "mine", &options, meta), Err(CoreError::Conflict { .. })));
+        assert_eq!(fs::read(&alias).unwrap(), b"changed");
+        options.overwrite_policy = OverwritePolicy::Force;
+        save_text(&mut doc, "mine", &options, meta).unwrap();
+        assert_eq!(fs::read(&alias).unwrap(), b"mine");
+        assert_eq!(fs::read(&p).unwrap(), b"changed");
+        assert_eq!(doc.disk_meta(), meta);
+        fs::remove_file(&p).unwrap();
+        fs::remove_file(&alias).unwrap();
     }
 
     #[test]

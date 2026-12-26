@@ -12,6 +12,7 @@ regex = { workspace = true }
 thiserror = { workspace = true }
 chrono = { workspace = true }
 same-file = "1"
+tempfile = "3"
 
 [dev-dependencies]
 criterion = { version = "0.5", features = ["html_reports"] }
