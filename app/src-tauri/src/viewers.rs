@@ -57,8 +57,18 @@ pub(crate) struct ViewerSession {
     /// renders; xlsx keeps None).
     docx_lines: Option<Vec<String>>,
     docx_truncated: bool,
-    /// pdf only: source path for the byte command and on-demand extraction.
-    pub(crate) pdf_path: Option<PathBuf>,
+    /// Protect the original file from being selected as an export destination.
+    source: PathBuf,
+}
+
+impl ViewerSession {
+    pub(crate) fn pdf_path(&self) -> Result<&Path, IpcError> {
+        if self.kind == ViewerKind::Pdf {
+            Ok(&self.source)
+        } else {
+            Err(IpcError::new("invalid_argument", "非 PDF 会话"))
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -159,7 +169,7 @@ impl ViewerSessions {
             sheets,
             docx_lines: None,
             docx_truncated: false,
-            pdf_path: None,
+            source: path.to_path_buf(),
         })
     }
 
@@ -171,7 +181,7 @@ impl ViewerSessions {
             sheets: vec!["正文".into()],
             docx_lines: Some(lines.0),
             docx_truncated: lines.1,
-            pdf_path: None,
+            source: path.to_path_buf(),
         })
     }
 
@@ -186,7 +196,7 @@ impl ViewerSessions {
             sheets: vec!["幻灯片".into()],
             docx_lines: Some(lines.0),
             docx_truncated: lines.1,
-            pdf_path: None,
+            source: path.to_path_buf(),
         })
     }
 
@@ -200,7 +210,7 @@ impl ViewerSessions {
             sheets: vec!["正文".into()],
             docx_lines: None,
             docx_truncated: false,
-            pdf_path: Some(path.to_path_buf()),
+            source: path.to_path_buf(),
         })
     }
 
@@ -211,10 +221,7 @@ impl ViewerSessions {
         if session.docx_lines.is_some() {
             return Ok(());
         }
-        let path = session
-            .pdf_path
-            .clone()
-            .ok_or_else(|| IpcError::new("invalid_argument", "非 PDF 会话".to_string()))?;
+        let path = session.pdf_path()?;
         let shown = path.display().to_string();
         let extracted = match std::panic::catch_unwind(|| pdf_extract::extract_text(&shown)) {
             Ok(Ok(text)) => text,
@@ -360,45 +367,22 @@ impl ViewerSessions {
             .sessions
             .get_mut(&id)
             .ok_or_else(|| IpcError::new("unknown_request", format!("no viewer session {id}")))?;
-        let tmp = target.with_file_name(format!(
-            ".{}.tmp-{}-{}",
-            target
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("viewer-out"),
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
-        ));
-        let result = if session.kind == ViewerKind::Pdf {
+        let mut output = crate::export_file::ExportFile::create(&session.source, target)?;
+        if session.kind == ViewerKind::Pdf {
             Self::ensure_pdf_lines(session)?;
-            export_lines_txt(session, &tmp)
-        } else if session.docx_lines.is_some() {
-            export_lines_txt(session, &tmp)
-        } else {
-            export_xlsx_csv(session, sheet_index, &tmp)
-        };
-        match result {
-            Ok(written) => {
-                std::fs::rename(&tmp, target)
-                    .map_err(|e| IpcError::new("io", format!("保存导出失败：{e}")))?;
-                Ok(ViewerExportStats { written })
-            }
-            Err(e) => {
-                let _ = std::fs::remove_file(&tmp);
-                Err(e)
-            }
         }
+        let written = if session.docx_lines.is_some() {
+            export_lines_txt(session, &mut output.writer)?
+        } else {
+            export_xlsx_csv(session, sheet_index, &mut output.writer)?
+        };
+        output.finish(false)?;
+        Ok(ViewerExportStats { written })
     }
 }
 
-fn export_lines_txt(session: &ViewerSession, tmp: &Path) -> Result<u64, IpcError> {
+fn export_lines_txt(session: &ViewerSession, out: &mut impl Write) -> Result<u64, IpcError> {
     let lines = session.docx_lines.as_ref().expect("text lines");
-    let mut out = std::io::BufWriter::new(
-        File::create(tmp).map_err(|e| IpcError::new("io", format!("创建导出文件失败：{e}")))?,
-    );
     for (i, text) in lines.iter().enumerate() {
         if i > 0 {
             out.write_all(b"\n")
@@ -413,7 +397,7 @@ fn export_lines_txt(session: &ViewerSession, tmp: &Path) -> Result<u64, IpcError
 fn export_xlsx_csv(
     session: &mut ViewerSession,
     sheet_index: usize,
-    tmp: &Path,
+    out: &mut impl Write,
 ) -> Result<u64, IpcError> {
     let wb = session.workbook.as_mut().expect("xlsx workbook");
     let name = session
@@ -424,9 +408,6 @@ fn export_xlsx_csv(
     let range = wb
         .worksheet_range(&name)
         .map_err(|e| IpcError::new("io", format!("读取工作表失败：{e}")))?;
-    let mut out = std::io::BufWriter::new(
-        File::create(tmp).map_err(|e| IpcError::new("io", format!("创建导出文件失败：{e}")))?,
-    );
     // UTF-8 BOM so Excel opens the file as UTF-8 without an import wizard.
     out.write_all(&[0xEF, 0xBB, 0xBF])
         .map_err(|e| IpcError::new("io", format!("写入导出失败：{e}")))?;
@@ -439,7 +420,7 @@ fn export_xlsx_csv(
         let line = cells
             .iter()
             .map(|c| {
-                if c.contains(',') || c.contains('"') || c.contains('\n') {
+                if c.contains([',', '"', '\n', '\r']) {
                     format!("\"{}\"", c.replace('"', "\"\""))
                 } else {
                     c.clone()
@@ -735,6 +716,19 @@ mod tests {
     }
 
     #[test]
+    fn viewer_export_never_replaces_its_own_workbook() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source.xlsx");
+        write_xlsx(&source);
+        let original = std::fs::read(&source).unwrap();
+        let mut sessions = ViewerSessions::default();
+        let info = sessions.open(&source).unwrap();
+        let err = sessions.export(info.id, 0, &source).unwrap_err();
+        assert_eq!(err.code, "invalid_argument");
+        assert_eq!(std::fs::read(&source).unwrap(), original);
+    }
+
+    #[test]
     fn xlsx_open_rows_and_formatting() {
         let dir = temp_dir("xlsx");
         let p = dir.join("book.xlsx");
@@ -865,7 +859,7 @@ mod tests {
         assert!(!info.truncated);
         // Rendering is frontend work: open must NOT have extracted text yet —
         // a PDF with a broken text layer still renders.
-        assert!(sessions.get(info.id).unwrap().pdf_path.is_some());
+        assert!(sessions.get(info.id).unwrap().pdf_path().is_ok());
 
         let page = sessions.rows(info.id, 0, 0, 1000).unwrap();
         let joined = page

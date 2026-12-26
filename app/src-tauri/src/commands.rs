@@ -4,9 +4,11 @@
 //! non-blocking indexing model is exercised by the large-file UI in Task 10.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::io::{BufWriter, Write};
+#[cfg(test)]
+use std::io::Write;
+use crate::export_file::{same_path, ExportFile};
 use std::time::UNIX_EPOCH;
 
 use lumelog_can::BlfSource;
@@ -791,6 +793,7 @@ pub struct DocLines {
     total: usize,
     start: usize,
     buf: std::vec::IntoIter<Line>,
+    pub(crate) read_failed: Arc<AtomicBool>,
 }
 
 impl DocLines {
@@ -805,6 +808,7 @@ impl DocLines {
             total,
             start: 0,
             buf: Vec::new().into_iter(),
+            read_failed: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -826,6 +830,7 @@ impl DocLines {
                 self.buf = chunk_to_lines(c.start_line, &c.text).into_iter();
             }
             Err(_) => {
+                self.read_failed.store(true, Ordering::Relaxed);
                 self.start = self.total;
                 self.buf = Vec::new().into_iter();
             }
@@ -1227,10 +1232,17 @@ pub fn filter_cancel(state: tauri::State<'_, AppDocs>, request_id: u64) -> Resul
     }
 }
 
-/// Open the export target so a bad path rejects the command synchronously
-/// (never spin up a worker that streams progress into a file we can't create).
-fn open_export_target(path: &str) -> Result<std::fs::File, IpcError> {
-    std::fs::File::create(path).map_err(|e| IpcError::new("io", e.to_string()))
+/// Fail before launching a worker if a path aliases its source or the
+/// document's index would silently limit the export to an initial prefix.
+fn open_export_target(doc: &Mutex<DocFile>, path: &str) -> Result<ExportFile, IpcError> {
+    let source = {
+        let doc = doc.lock().unwrap_or_else(|p| p.into_inner());
+        if !doc.index_done() {
+            return Err(IpcError::new("indexing", "索引尚未完成，请稍后再导出"));
+        }
+        doc.path().to_path_buf()
+    };
+    ExportFile::create(&source, Path::new(path))
 }
 
 /// Export the lines a filter/timeline/line-range selects, as raw source bytes
@@ -1271,22 +1283,22 @@ pub fn export_lines(
     let time_core = time.as_ref().map(|t| t.to_core());
     let lf = LineFilter::build(specs, case_sensitive, time_core, line_range)
         .map_err(|e| fail(IpcError::from_core(e)))?;
-    let file = open_export_target(&target_path).map_err(fail)?;
+    let mut output = open_export_target(&doc_arc, &target_path).map_err(fail)?;
     tauri::async_runtime::spawn_blocking(move || {
         // Export holds the doc lock for the WHOLE run (coarser than filter_run /
         // can_parse, which lock per chunk via DocLines): the main thread stays
         // free and `export_cancel` — via the separate cancel registry — still stops
-        // it promptly; partial bytes remain on `errored`/`cancelled`. Concurrent
-        // reads of the SAME doc block until the export finishes.
+        // it promptly. Reads of the same doc block until the export finishes.
         let mut doc = doc_arc.lock().unwrap_or_else(|p| p.into_inner());
-        let mut writer = BufWriter::new(file);
         let mut prog = |written: u64| {
             let _ = on_progress.send(ExportProgress { written });
         };
-        let stats =
-            export::run(&mut doc, &lf, &mut writer, &mut prog, &|| cancel.load(Ordering::Relaxed));
-        let _ = writer.flush();
-        let _ = on_done.send(stats.into());
+        let mut stats: ExportStatsJson = export::run(
+            &mut doc, &lf, &mut output.writer, &mut prog, &|| cancel.load(Ordering::Relaxed),
+        ).into();
+        drop(doc);
+        stats.output_message = output.complete(stats.cancelled, &mut stats.errored);
+        let _ = on_done.send(stats);
         app.state::<AppDocs>().end_search(req_id);
     });
     Ok(req_id)
@@ -1334,10 +1346,9 @@ fn run_can_export(
     };
     validate_source_kind_regex(&source_kind, &regex).map_err(fail)?;
     let db_arc = dbc_id.and_then(|i| state.get_dbc(i));
-    let file = open_export_target(&target_path).map_err(fail)?;
+    let mut output = open_export_target(&doc_arc, &target_path).map_err(fail)?;
     let kind = source_kind.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let mut writer = BufWriter::new(file);
         let mut prog = |written: u64| {
             let _ = on_progress.send(CanExportProgress { written });
         };
@@ -1347,13 +1358,14 @@ fn run_can_export(
             &kind,
             &regex,
             &filter,
-            &mut writer,
+            &mut output.writer,
             &mut prog,
             &|| cancel.load(Ordering::Relaxed),
             wide,
         );
-        let _ = writer.flush();
-        let _ = on_done.send(stats.into());
+        let mut stats: CanExportStatsJson = stats.into();
+        stats.output_message = output.complete(stats.cancelled, &mut stats.errored);
+        let _ = on_done.send(stats);
         app.state::<AppDocs>().end_search(req_id);
     });
     Ok(req_id)
@@ -1439,10 +1451,9 @@ fn run_blf_export(
     };
     let src = BlfSource::open(Path::new(&path)).map_err(|e| fail(IpcError::from_can(e)))?;
     let db_arc = dbc_id.and_then(|i| state.get_dbc(i));
-    let file = open_export_target(&target_path).map_err(fail)?;
+    let mut output = ExportFile::create(Path::new(&path), Path::new(&target_path)).map_err(fail)?;
     tauri::async_runtime::spawn_blocking(move || {
         let mut src = src;
-        let mut writer = BufWriter::new(file);
         let mut prog = |written: u64| {
             let _ = on_progress.send(CanExportProgress { written });
         };
@@ -1450,7 +1461,7 @@ fn run_blf_export(
             &mut src,
             db_arc.as_deref(),
             &filter,
-            &mut writer,
+            &mut output.writer,
             &mut prog,
             &|| cancel.load(Ordering::Relaxed),
             wide,
@@ -1458,8 +1469,9 @@ fn run_blf_export(
         if src.take_error().is_some() {
             stats.errored = true; // corrupt source after some rows were written
         }
-        let _ = writer.flush();
-        let _ = on_done.send(stats.into());
+        let mut stats: CanExportStatsJson = stats.into();
+        stats.output_message = output.complete(stats.cancelled, &mut stats.errored);
+        let _ = on_done.send(stats);
         app.state::<AppDocs>().end_search(req_id);
     });
     Ok(req_id)
@@ -1823,6 +1835,7 @@ pub fn mf4_export_csv(
             )
         }))
         .unwrap_or(Mf4ExportStats {
+            output_message: None,
             written: 0,
             cancelled: false,
             errored: true,
@@ -1870,14 +1883,6 @@ pub fn mf4_series(
 }
 
 // ---- scripts (Roadmap-3) ---------------------------------------------------
-
-/// True when both paths point at the same file (canonicalize when possible).
-pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
-    match (a.canonicalize(), b.canonicalize()) {
-        (Ok(x), Ok(y)) => x == y,
-        _ => a == b,
-    }
-}
 
 #[tauri::command]
 pub fn script_list(app: AppHandle) -> Result<Vec<crate::script::ScriptEntry>, IpcError> {
@@ -2115,10 +2120,7 @@ pub fn viewer_pdf_bytes(
     let session = sessions
         .get(id)
         .ok_or_else(|| IpcError::new("unknown_request", format!("no viewer session {id}")))?;
-    let path = session
-        .pdf_path
-        .as_ref()
-        .ok_or_else(|| IpcError::new("invalid_argument", "非 PDF 会话".to_string()))?;
+    let path = session.pdf_path()?;
     let bytes = std::fs::read(path).map_err(|e| IpcError::new("io", format!("读取 PDF 失败：{e}")))?;
     Ok(tauri::ipc::Response::new(bytes))
 }
@@ -2133,6 +2135,9 @@ mod script_cmd_tests {
         let a = dir.path().join("a.log");
         std::fs::write(&a, b"x").unwrap();
         assert!(same_path(&a, &a));
+        let alias = dir.path().join("alias.log");
+        std::fs::hard_link(&a, &alias).unwrap();
+        assert!(same_path(&a, &alias));
         assert!(!same_path(&a, &dir.path().join("b.log")));
     }
 }
@@ -2297,16 +2302,27 @@ mod export_cmd_tests {
     #[test]
     fn open_export_target_bad_path_is_io() {
         // An empty path cannot be created on any OS -> `io`, synchronously.
-        let err = open_export_target("").unwrap_err();
+        let err = ExportFile::create(Path::new("source.log"), Path::new("")).unwrap_err();
         assert_eq!(err.code, "io");
     }
 
     #[test]
     fn open_export_target_creates_file() {
-        let p = std::env::temp_dir().join(format!("lumelog_exp_ok_{}.log", std::process::id()));
-        let f = open_export_target(p.to_str().unwrap());
-        assert!(f.is_ok(), "valid temp path creates the target");
-        std::fs::remove_file(&p).ok();
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source.log");
+        std::fs::write(&source, "original").unwrap();
+        let p = dir.path().join("out.log");
+        let doc = Mutex::new(DocFile::open_deferred(&source, 100).unwrap());
+        assert_eq!(open_export_target(&doc, p.to_str().unwrap()).unwrap_err().code, "indexing");
+        doc.lock().unwrap().index_step(100).unwrap();
+        let err = open_export_target(&doc, source.to_str().unwrap()).unwrap_err();
+        assert_eq!(err.code, "invalid_argument");
+        assert_eq!(std::fs::read_to_string(source).unwrap(), "original");
+        let mut f = open_export_target(&doc, p.to_str().unwrap()).unwrap();
+        assert!(!p.exists());
+        f.writer.write_all(b"finished").unwrap();
+        f.finish(false).unwrap();
+        assert_eq!(std::fs::read_to_string(p).unwrap(), "finished");
     }
 
     #[test]

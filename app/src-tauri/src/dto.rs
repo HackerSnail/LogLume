@@ -389,6 +389,8 @@ pub struct CanExportStatsJson {
     pub scanned: u64,
     pub cancelled: bool,
     pub errored: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_message: Option<String>,
 }
 
 impl From<CanExportStats> for CanExportStatsJson {
@@ -398,6 +400,7 @@ impl From<CanExportStats> for CanExportStatsJson {
             scanned: s.scanned,
             cancelled: s.cancelled,
             errored: s.errored,
+            output_message: None,
         }
     }
 }
@@ -553,6 +556,8 @@ pub struct ExportStatsJson {
     pub scanned: u64,
     pub cancelled: bool,
     pub errored: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_message: Option<String>,
 }
 
 impl From<CoreExportStats> for ExportStatsJson {
@@ -562,6 +567,7 @@ impl From<CoreExportStats> for ExportStatsJson {
             scanned: s.scanned,
             cancelled: s.cancelled,
             errored: s.errored,
+            output_message: None,
         }
     }
 }
@@ -843,8 +849,10 @@ mod timeline_export_dto_tests {
             scanned: 2,
             cancelled: true,
             errored: false,
+            output_message: Some("部分结果".into()),
         })
         .unwrap();
+        assert_eq!(v["outputMessage"], "部分结果");
         assert_eq!(v.get("written").unwrap(), 1);
         assert_eq!(v.get("scanned").unwrap(), 2);
         assert_eq!(v.get("cancelled").unwrap(), true);

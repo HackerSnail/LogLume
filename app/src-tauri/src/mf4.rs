@@ -7,8 +7,7 @@
 //! and windowed, so no call here materialises a whole signal.
 
 use std::collections::HashMap;
-use std::fs::File;
-use std::io::{BufWriter, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -798,6 +797,8 @@ pub struct Mf4ExportProgress {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Mf4ExportStats {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_message: Option<String>,
     pub written: u64,
     pub cancelled: bool,
     pub errored: bool,
@@ -868,7 +869,7 @@ fn csv_header(columns: &[(Mf4ChannelJson, Channel)], has_axis: bool) -> String {
 
 /// Stream the selected channels in the window to `target` as CSV. Batches of~500
 /// rows are rendered through the same cell mapping as the table, so export and UI
-/// cannot drift. Cancelling or failing still leaves a readable prefix (tmp→rename).
+/// cannot drift. Cancellation keeps the prefix without replacing existing data.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn export_csv(
     sessions: &Mf4Sessions,
@@ -881,6 +882,7 @@ pub(crate) fn export_csv(
     cancel: Arc<dyn Fn() -> bool + Send + Sync>,
 ) -> Mf4ExportStats {
     let mut stats = Mf4ExportStats {
+        output_message: None,
         written: 0,
         cancelled: false,
         errored: false,
@@ -922,31 +924,19 @@ pub(crate) fn export_csv(
     // shared (Arc), so `records`/`summary` are not blocked by the export.
     let file_arc = Arc::clone(&guard.file);
     let _lock_kept = &guard;
-    let tmp = target.with_file_name(format!(
-        ".{}.tmp-{}-{}",
-        target
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("mf4-out"),
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
-    ));
-    let file = match File::create(&tmp) {
-        Ok(f) => f,
-        Err(_) => {
+    let mut output = match crate::export_file::ExportFile::create(&guard.path, target) {
+        Ok(file) => file,
+        Err(e) => {
             stats.errored = true;
+            stats.output_message = Some(e.message);
             return stats;
         }
     };
-    let mut writer = BufWriter::new(file);
+    let writer = &mut output.writer;
     if writer
         .write_all(csv_header(&picked, master.is_some()).as_bytes())
         .is_err()
     {
-        let _ = std::fs::remove_file(&tmp);
         stats.errored = true;
         return stats;
     }
@@ -1068,19 +1058,8 @@ pub(crate) fn export_csv(
     }
     drop(write_batch);
     stats.written = written;
-    if writer.flush().is_err() {
-        io_failed = true;
-    }
-    if io_failed {
-        let _ = std::fs::remove_file(&tmp);
-        stats.errored = true;
-        return stats;
-    }
-    if std::fs::rename(&tmp, target).is_err() {
-        let _ = std::fs::remove_file(&tmp);
-        stats.errored = true;
-        return stats;
-    }
+    stats.errored = io_failed;
+    stats.output_message = output.complete(stats.cancelled, &mut stats.errored);
     on_progress(stats.written);
     stats
 }
@@ -1197,6 +1176,14 @@ mod tests {
             cancel_target.exists(),
             "cancelled run keeps the header prefix"
         );
+        std::fs::write(&cancel_target, b"previous").unwrap();
+        let cancelled = export_csv(
+            &sessions, info.id, &[speed], None, None, &cancel_target, &mut none, Arc::new(|| true),
+        );
+        assert!(cancelled.cancelled && !cancelled.errored);
+        assert!(cancelled.output_message.unwrap().contains("cancel.partial.csv"));
+        assert_eq!(std::fs::read(&cancel_target).unwrap(), b"previous");
+        assert!(dir.join("cancel.partial.csv").exists());
         std::fs::remove_dir_all(&dir).ok();
     }
 

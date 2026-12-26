@@ -18,6 +18,7 @@ export interface ScriptProgressLite {
   written: number;
 }
 export interface ScriptStatsLite {
+  outputMessage?: string;
   scanned: number;
   written: number;
   dropped: number;
@@ -269,6 +270,7 @@ export function openScriptModal(opts: ScriptModalOpts): void {
             if (s.cancelled) bits.push("已取消");
             if (s.truncatedConsole) bits.push("控制台已截断");
             setStatus(bits.join(" · "));
+            if (s.outputMessage) appendConsole({ level: "info", text: s.outputMessage });
             if (s.error) appendConsole({ level: "error", text: s.error });
           },
         });

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   IPC_ERROR_CODES,
+  IpcError,
   ipcErrorZh,
   dbcImport,
   canParse,
@@ -96,6 +97,13 @@ describe("ipc error → Chinese text (spec §9)", () => {
   it("detail is substituted into the message template", () => {
     expect(ipcErrorZh("too_large", "5 > 4 bytes")).toContain("5 > 4 bytes");
     expect(ipcErrorZh("unmappable", "3")).toContain("3");
+  });
+
+  it("retains Chinese export guard instructions and localizes raw file errors", () => {
+    const message = "导出文件不能是源文件，请选择其他路径";
+    expect(new IpcError({ code: "invalid_argument", message }).zh).toBe(message);
+    expect(new IpcError({ code: "io", message: "open failed" }).zh).toBe("读写文件时发生错误");
+    expect(ipcErrorZh("indexing")).toContain("索引");
   });
 
   it("unknown code falls back without throwing", () => {

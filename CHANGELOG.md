@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-26 — 防止桌面导出覆盖源文件或用半截结果替换旧文件
+
+**Files:** `app/src-tauri/{Cargo.toml,src/{export_file,commands,can_export,dto,lib,mf4,script,viewers}.rs}`、`Cargo.lock`、`crates/lumelog-core/src/export.rs`、`app/frontend/src/{ipc,ipc.test,main,script-ui}.ts`、`docs/features.md`、`CHANGELOG.md`。
+**Why:** 实测 XLSX 可把自己覆盖成 CSV，脚本异常会替换已有输出，硬链接可绕过路径检查。日志、CAN/BLF、MF4、查看器和脚本共用同目录临时文件，拒绝同源和非普通文件，核对目标身份、长度、修改时间，检查缓冲刷写、同步和落盘结果。取消或脚本异常时已存在的目标不动，另存带编号的 .partial 副本并显示路径。索引未完成、源文件截断和读写失败不再报告成功。
+**验证:** `same_path_compares_canonicalized`、`viewer_export_never_replaces_its_own_workbook`、`aborted_script_does_not_replace_existing_result` 先失败后通过。新增目标并发变动、临时文件清理、重名和缓存后短读等测试。`cargo test --locked --workspace` 471 通过、1 个手动基准忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings` 和前端 `npm run build`、`npm test`（341 例）通过。Windows Tauri 实际调用 IPC，25 万帧日志原路径和硬链接上的行、CSV、JSONL 导出均被拒绝，取消 CSV 后原日志及旧结果逐字节未变，另存的 897 行数据与统计相符，无暂存文件遗留。未实测断电、磁盘满与 Unix 权限。
+
 ## 2026-12-26 — 报文面板可读性、周期统计、字节差异和筛选导出
 
 **Files:** `app/frontend/src/{canpanel,canseries,canfilter,canfields,ipc,main}.ts`、`styles.css` 和 `{canpanel,canseries,canfilter}.test.ts`，`app/src-tauri/src/{dto,can_export}.rs`，`README.md`、`docs/features.md`、`CHANGELOG.md`。

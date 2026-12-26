@@ -85,14 +85,14 @@ pub fn run<W: Write>(
                 }
             };
             match doc.read_window(s, (e - s) as usize) {
-                Ok(bytes) => {
+                Ok(bytes) if bytes.len() == (e - s) as usize => {
                     if writer.write_all(&bytes).is_err() {
                         errored = true;
                         break 'outer;
                     }
                     written += 1;
                 }
-                Err(_) => {
+                Ok(_) | Err(_) => {
                     errored = true;
                     break 'outer;
                 }
@@ -167,6 +167,20 @@ mod tests {
         let _ = run(&mut doc, &keep_all(), &mut out, &mut |_| {}, &|| false);
         assert_eq!(out, bytes, "GBK bytes copied verbatim (no transcoding)");
         std::fs::remove_file(&p).ok();
+    }
+
+    #[test]
+    fn export_rejects_a_short_read_even_when_decoded_text_is_cached() {
+        let p = temp_file(b"abc\ndef\n");
+        let mut doc = DocFile::open(&p, 1 << 20).unwrap();
+        let _ = doc.chunk_at(0, doc.line_count()).unwrap();
+        std::fs::write(&p, b"ab").unwrap();
+        let mut out = Vec::new();
+        let stats = run(&mut doc, &keep_all(), &mut out, &mut |_| {}, &|| false);
+        assert!(stats.errored);
+        assert_eq!(stats.written, 0);
+        assert!(out.is_empty());
+        std::fs::remove_file(p).ok();
     }
 
     #[test]

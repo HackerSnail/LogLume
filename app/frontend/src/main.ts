@@ -1692,9 +1692,7 @@ async function exportMf4Csv(
       onDone: (s) => {
         mf4ExportReq = null;
         mf4View?.setExporting(false);
-        mf4View?.setStatus(
-          s.errored ? "导出失败" : s.cancelled ? "已取消导出" : `已导出 ${s.written} 行`,
-        );
+        mf4View?.setStatus(exportResult(s, "行"));
         mf4View?.setBusy(false);
       },
     });
@@ -2598,6 +2596,18 @@ function updateCanExportUi(busy: boolean): void {
   if (canExportCancelBtn) canExportCancelBtn.style.display = busy ? "" : "none";
 }
 
+function exportResult(
+  s: { written: number; errored: boolean; cancelled: boolean; outputMessage?: string },
+  unit: "行" | "帧", path?: string,
+): string {
+  if (s.errored) return s.outputMessage ?? "导出失败，未保存结果";
+  if (s.cancelled) {
+    const note = s.outputMessage ?? `已保留 ${s.written} ${unit}`;
+    return "已取消，" + note;
+  }
+  return `已导出 ${s.written} ${unit}` + (path ? " → " + basenameOf(path) : "");
+}
+
 /** Export the active view's CAN frames (document re-decode or BLF, spec §7.5). */
 async function onCanExport(format: "csv" | "jsonl"): Promise<void> {
   const blf = blfView;
@@ -2635,12 +2645,11 @@ async function onCanExport(format: "csv" | "jsonl"): Promise<void> {
   };
   const onDone = (s: CanExportStats): void => {
     updateCanExportUi(false);
-    const msg = s.errored
-      ? `导出中断（已写 ${s.written} 帧）`
-      : s.cancelled
-        ? `已取消，导出 ${s.written} 帧`
-        : `已导出 ${s.written} 帧 → ${basenameOf(path)}`;
-    if (canExportStatus) canExportStatus.textContent = msg;
+    const msg = exportResult(s, "帧", path);
+    if (canExportStatus) {
+      canExportStatus.textContent = msg;
+      canExportStatus.title = msg;
+    }
     toastMsg(msg);
   };
   try {
@@ -4728,13 +4737,7 @@ async function exportQuery(
         statusEl.textContent = `导出中… ${p.written} 行`;
       },
       onDone: (s) => {
-        finish(
-          s.errored
-            ? `导出中断（已写 ${s.written} 行）`
-            : s.cancelled
-              ? `已取消，导出 ${s.written} 行`
-              : `导出 ${s.written} 行`,
-        );
+        finish(exportResult(s, "行", targetPath));
       },
     });
     if (!queryBusy) queryReqId = null;

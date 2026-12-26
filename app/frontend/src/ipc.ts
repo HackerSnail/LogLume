@@ -182,6 +182,7 @@ export type IpcErrorCode =
   | "unknown_doc"
   | "unknown_request"
   | "invalid_argument"
+  | "indexing"
   | "dbc_syntax"
   | "bad_regex"
   | "regex_compile"
@@ -233,6 +234,7 @@ const IPC_ERROR_ZH: Record<IpcErrorCode, string> = {
   unknown_doc: "文档已关闭或不存在",
   unknown_request: "该搜索请求已结束或不存在",
   invalid_argument: "参数无效",
+  indexing: "文档索引尚未完成，请稍后重试",
   dbc_syntax: "DBC 解析出错%s",
   bad_regex: "解析正则无效（需含命名组 id/data）%s",
   regex_compile: "正则编译失败%s",
@@ -299,7 +301,11 @@ export class IpcError extends Error {
     super(payload.message);
     this.name = "IpcError";
     this.payload = payload;
-    this.zh = ipcErrorZh(payload.code, payload.detail);
+    // Surface actionable messages from file dialogs and export guards. Keep
+    // the localized fallback for raw OS errors and all structured codes.
+    const specific = (payload.code === "invalid_argument" || payload.code === "io") &&
+      /^[\u4e00-\u9fff]/.test(payload.message);
+    this.zh = specific ? payload.message : ipcErrorZh(payload.code, payload.detail);
   }
 }
 
@@ -647,6 +653,7 @@ export interface TimeSpec {
 
 /** Terminal `exportLines` tally (Rust `ExportStatsJson`). */
 export interface ExportStats {
+  outputMessage?: string;
   written: number;
   scanned: number;
   cancelled: boolean;
@@ -749,6 +756,7 @@ export function exportCancel(requestId: number): Promise<void> {
 
 /** Terminal `exportCsv`/`exportJsonl` tally (Rust `CanExportStatsJson`). */
 export interface CanExportStats {
+  outputMessage?: string;
   written: number;
   scanned: number;
   cancelled: boolean;
@@ -890,6 +898,7 @@ export interface Mf4Summary {
 }
 
 export interface Mf4ExportStats {
+  outputMessage?: string;
   written: number;
   cancelled: boolean;
   errored: boolean;
@@ -1211,6 +1220,7 @@ export interface ScriptProgress {
 }
 
 export interface ScriptStats {
+  outputMessage?: string;
   scanned: number;
   written: number;
   dropped: number;

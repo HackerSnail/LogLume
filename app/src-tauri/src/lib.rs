@@ -7,6 +7,7 @@ mod ai;
 mod can_export;
 mod commands;
 mod dto;
+mod export_file;
 mod gitinfo;
 mod keymap;
 mod launch;

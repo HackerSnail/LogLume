@@ -238,6 +238,7 @@ pub fn export_can<W: Write>(
     wide: bool,
 ) -> CanExportStats {
     let lines = DocLines::new(doc_arc.clone());
+    let read_failed = lines.read_failed.clone();
     let mut src = match build_frame_source(kind, regex, lines) {
         Ok(s) => s,
         Err(_) => {
@@ -249,7 +250,9 @@ pub fn export_can<W: Write>(
             }
         }
     };
-    export_frames(&mut *src, dbc, filter, writer, on_progress, cancel, wide)
+    let mut stats = export_frames(&mut *src, dbc, filter, writer, on_progress, cancel, wide);
+    stats.errored |= read_failed.load(std::sync::atomic::Ordering::Relaxed);
+    stats
 }
 
 /// True iff `fj` satisfies every active axis of `f` (AND), matching
@@ -563,6 +566,15 @@ mod tests {
         (f, Arc::new(Mutex::new(d)))
     }
     const CANDUMP: &str = "can0 100#DEADBEEF\ncan0 101#CAFEBEEF\n";
+
+    #[test]
+    fn truncated_can_source_is_not_reported_as_a_successful_export() {
+        let (file, arc) = doc_arc(CANDUMP);
+        file.as_file().set_len(1).unwrap();
+        let stats = export_can(&arc, None, "candump", &None, &f(), &mut Vec::new(), &mut |_| {}, &|| false, false);
+        assert!(stats.errored);
+        assert_eq!(stats.written, 0);
+    }
 
     #[test]
     fn export_jsonl_writes_valid_frame_lines() {

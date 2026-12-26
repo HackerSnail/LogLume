@@ -4,12 +4,11 @@
 //! (list/read/write/delete), name validation and the bounded console buffer.
 
 use std::cell::RefCell;
-use std::fs::File;
-use std::io::{BufWriter, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use lumelog_core::doc::DocFile;
 use rquickjs::function::Func;
@@ -59,6 +58,8 @@ pub struct ScriptStats {
     pub written: u64,
     pub dropped: u64,
     pub cancelled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_message: Option<String>,
     pub truncated_console: bool,
     pub error: Option<String>,
 }
@@ -266,8 +267,8 @@ pub(crate) fn catch_message(ctx: &rquickjs::Ctx<'_>, err: rquickjs::Error) -> St
 }
 
 /// Run `code` over the document's lines. Output is UTF-8 + `\n`; a successful
-/// (or script-error) run renames the tmp file over `target`, so the caller sees
-/// exactly the emitted prefix.
+/// run replaces the target. A cancelled or failed script keeps its emitted
+/// prefix in a separate file if the original target already exists.
 #[allow(clippy::too_many_arguments)] // doc/code/target/callbacks/cancel
 pub fn run_script(
     doc: Arc<Mutex<DocFile>>,
@@ -278,39 +279,29 @@ pub fn run_script(
     cancel: Arc<dyn Fn() -> bool + Send + Sync>,
 ) -> ScriptStats {
     let mut stats = ScriptStats::default();
-    let tmp = target.with_file_name(format!(
-        ".{}.tmp-{}-{}",
-        target
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("script-out"),
-        std::process::id(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
-    ));
-    let file = match File::create(&tmp) {
-        Ok(f) => f,
+    let source = {
+        let guard = doc.lock().unwrap_or_else(|p| p.into_inner());
+        if !guard.index_done() {
+            stats.error = Some("索引尚未完成，请稍后再运行脚本".into());
+            return stats;
+        }
+        guard.path().to_path_buf()
+    };
+    let mut output = match crate::export_file::ExportFile::create(&source, target) {
+        Ok(file) => file,
         Err(e) => {
-            stats.error = Some(format!("创建输出文件失败：{e}"));
+            stats.error = Some(e.message);
             return stats;
         }
     };
-    let mut writer = BufWriter::new(file);
-    let source_path = doc
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .path()
-        .to_string_lossy()
-        .into_owned();
+    let writer = &mut output.writer;
+    let source_path = source.to_string_lossy().into_owned();
     let mut lines = DocLines::new(doc);
 
     let rt = match Runtime::new() {
         Ok(rt) => rt,
         Err(e) => {
             stats.error = Some(format!("创建 JS 运行时失败：{e}"));
-            let _ = std::fs::remove_file(&tmp);
             return stats;
         }
     };
@@ -334,7 +325,6 @@ pub fn run_script(
         Ok(c) => c,
         Err(e) => {
             stats.error = Some(format!("创建 JS 上下文失败：{e}"));
-            let _ = std::fs::remove_file(&tmp);
             return stats;
         }
     };
@@ -469,7 +459,6 @@ pub fn run_script(
             RunStop::Js(msg) => script_error = Some(msg),
             RunStop::Cancelled => cancelled = true,
             RunStop::Io(msg) => {
-                let _ = std::fs::remove_file(&tmp);
                 stats.cancelled = cancelled;
                 stats.error = Some(msg);
                 return stats;
@@ -477,18 +466,15 @@ pub fn run_script(
         }
     }
     stats.cancelled = cancelled;
-    if let Err(e) = writer.flush() {
-        let _ = std::fs::remove_file(&tmp);
-        stats.cancelled = cancelled;
-        stats.error = Some(format!("写入输出文件失败：{e}"));
-        return stats;
-    }
-    if let Err(e) = std::fs::rename(&tmp, target) {
-        let _ = std::fs::remove_file(&tmp);
-        stats.error = Some(format!("保存输出失败：{e}"));
+    if lines.read_failed.load(std::sync::atomic::Ordering::Relaxed) {
+        stats.error = Some("源文件读取中断，未保存脚本结果".into());
         return stats;
     }
     stats.error = script_error;
+    match output.finish(cancelled || stats.error.is_some()) {
+        Ok(message) => stats.output_message = message,
+        Err(e) => stats.error = Some(e.message),
+    }
     stats
 }
 
@@ -548,6 +534,24 @@ mod run_tests {
         );
         assert_eq!(out, "1:a\n2:b\n3:c\n");
         assert_eq!(stats.written, 3);
+    }
+
+    #[test]
+    fn aborted_script_does_not_replace_existing_result() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("input.txt");
+        let target = dir.path().join("output.txt");
+        std::fs::write(&source, "a\nb\nc\n").unwrap();
+        std::fs::write(&target, "previous").unwrap();
+        let doc = Arc::new(Mutex::new(DocFile::open(&source, 1 << 20).unwrap()));
+        let stats = run_script(
+            doc,
+            "function onLine(line) { if (line === 'b') throw new Error('stop'); return line; }",
+            &target, &mut |_| {}, &mut |_| {}, Arc::new(|| false),
+        );
+        assert!(stats.error.is_some());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "previous");
+        assert_eq!(std::fs::read_to_string(dir.path().join("output.partial.txt")).unwrap(), "a\n");
     }
 
     #[test]
@@ -705,6 +709,7 @@ mod store_tests {
             dropped: 1,
             cancelled: false,
             truncated_console: true,
+            output_message: None,
             error: None,
         })
         .unwrap();

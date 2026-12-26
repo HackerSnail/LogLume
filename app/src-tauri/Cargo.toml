@@ -19,6 +19,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.8"
 notify = "6"
+same-file = "1"
+tempfile = "3"
 rquickjs = "0.14"
 # MF4 reader (Roadmap-4): mmap only, no rayon/arrow/parquet surface.
 falcon_mdf = { version = "0.7", default-features = false, features = ["mmap"] }
@@ -64,5 +66,4 @@ windows = { version = "0.62", features = [
 
 [dev-dependencies]
 rust_xlsxwriter = "0.102.0"
-tempfile = "3"
 wasm-encoder = "0.262.0"
