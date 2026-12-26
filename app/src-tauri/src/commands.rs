@@ -64,7 +64,9 @@ pub fn app_ping() -> &'static str {
 /// Progress tick of a running OCR job (spec §7: the work happens off the UI
 /// thread and reports what it is doing).
 #[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct OcrProgressJson {
+    pub request_id: u64,
     /// Stage name, e.g. "检测文本区域".
     pub stage: String,
     /// Percentage 0..=100.
@@ -89,6 +91,7 @@ pub async fn doc_new(app: AppHandle, text: String) -> Result<DocInfo, IpcError> 
 /// front end opens the result as a new tab.
 #[tauri::command]
 pub async fn ocr_image(
+    app: AppHandle,
     path: String,
     engine: String,
     language: String,
@@ -121,18 +124,28 @@ pub async fn ocr_image(
         }
     };
     let opts = crate::ocr::OcrOptions { engine, language };
+    let (request_id, cancel) = app.state::<AppDocs>().begin_search();
     let handle = tauri::async_runtime::spawn_blocking(move || {
+        let mut last = 0;
         let mut progress = |stage: &str, pct: u8| {
-            let _ = on_progress.send(OcrProgressJson {
-                stage: stage.to_string(),
-                pct,
-            });
+            if cancel.load(Ordering::Relaxed) {
+                return Err(crate::ocr::OcrError {
+                    kind: "cancelled".into(), message: "已取消识别".into(),
+                });
+            }
+            if last != pct {
+                last = pct;
+                let _ = on_progress.send(OcrProgressJson {
+                    request_id, stage: stage.to_string(), pct,
+                });
+            }
+            Ok(())
         };
         crate::ocr::recognize(Path::new(&path), &opts, &mut progress)
     });
-    let result = handle
-        .await
-        .map_err(|e| IpcError::new("ocr_failed", format!("识别任务异常：{}", e)))?;
+    let result = handle.await;
+    app.state::<AppDocs>().end_search(request_id);
+    let result = result.map_err(|e| IpcError::new("ocr_failed", format!("识别任务异常：{}", e)))?;
     result.map_err(|e| IpcError::new(&e.kind, e.message))
 }
 

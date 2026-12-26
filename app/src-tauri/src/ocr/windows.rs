@@ -24,13 +24,13 @@ pub fn recognize(
 ) -> Result<(Vec<WordBox>, String), OcrError> {
     let (engine, tag) = pick_engine(language)?;
 
-    progress("准备位图", 25);
+    progress("准备位图", 25)?;
     let maximum = OcrEngine::MaxImageDimension().unwrap_or(4096);
     let resized = prepare_bitmap(image, maximum);
     let input = resized.as_ref().unwrap_or(image);
     let bitmap = software_bitmap(input)?;
 
-    progress("识别中", 45);
+    progress("识别中", 45)?;
     let operation = engine
         .RecognizeAsync(&bitmap)
         .map_err(|e| OcrError::engine(format!("识别启动失败：{}", e)))?;

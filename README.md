@@ -32,6 +32,7 @@ VS Code 功能全，但启动和内存开销大，打开 GB 级日志容易把�
 * **超大日志**：分块解码 + LRU 缓存 + 后台流式行索引，虚拟列表只取当前窗口；大于 200MB 自动进入只读，不会把整个文件读进内存。超长日志、报文和插件表格可用滚动条或 `End` 到达最后一行，滚轮仍按原行高移动。CHANGELOG 里记过一次 CLI 基准：971,234,620 字节 / 16,777,217 行合成日志，release 构建含行索引约 590 ms。UI 首屏走流式索引，和这个 CLI 口径不是一回事。
 * **工控编码**：UTF-8 / UTF-16、GBK / GB18030 / Big5 / Shift-JIS、EUC-JP / KR、KOI8-R / U 自动识别与切换，编码和行尾在保存、导出时保持一致。设备与 ECU 导出的老编码日志不用先转码。
 * **CAN 与测量数据**：DBC 导入与信号解码，candump / ASC / 正则 / CAN FD / BLF 报文源，MF4（MDF4）测量数据的表格与波形视图，报文过滤及 CSV / JSONL 导出。
+* **本地图片转文字**可从工控工具或命令面板打开。点击原图定位识别格，核对低置信度和类型异常，勾选行列后复制，或新建 TSV、CSV、对齐文本和普通文本文档。
 * **检索与导出**：行过滤与高亮、时序筛选、目录级「在文件中查找」、替换预览、筛选片段导出、CSV / TSV 分隔表格视图。
 * **编辑体验**：CodeMirror 6 语法高亮（数十种语言）、正则查找替换、行操作与格式化、书签、宏录制与自定义快捷键、命令面板（`Ctrl+Shift+P`）。
 * **Git 与扩展能力**：Git 状态 / 提交 / 分支 / 远端 / 冲突面板、QuickJS 逐行脚本、WASM 解析插件。
@@ -83,6 +84,12 @@ cargo test --workspace
 ```
 
 桌面安装包用 Tauri CLI 的 `tauri build` 从仓库根目录执行。
+
+### 从截图提取数据
+
+用 `Ctrl+Shift+P` 搜索“图片转文字”，选择 PNG、JPEG、BMP、WebP 或 TIFF。默认先用系统引擎。已安装签名离线组件时，可以在预览中切换到 PP-ONNX 重新识别。图片留在本机。
+
+例如从 CAN 报文截图取信号名与数据，先点“清空列”，再勾选对应的两列。如果顶部是窗口标题和表头，将起始行设为 3。点击“下一处疑点”核对原图，红色代表格式异常，黄色代表较低置信度。可以直接改值或还原此格。选择 TSV 后点击“复制”可粘贴到电子表格，`Ctrl+Enter` 会把结果放入可编辑的新文档，`Ctrl+S` 再指定文件名。识别无法保证准确，尤其要核对 `O/0`、`I/1` 与十六进制数据长度。
 
 ### 在命令行排查日志
 
@@ -169,6 +176,7 @@ The full feature list is in [docs/features.md](docs/features.md), design notes i
 * **Huge logs**: chunked decoding, an LRU cache and a background streaming line index feed a virtualized list that renders only the current window. Files above 200 MB switch to read-only instead of being loaded into memory. The scrollbar and `End` reach the last row of long logs, CAN frames and parser tables even beyond browser layout limits. One CLI benchmark recorded in CHANGELOG: 971,234,620 bytes / 16,777,217 lines of synthetic log, about 590 ms in a release build including index construction. The UI uses streaming indexing for first paint, so the two numbers measure different paths.
 * **Industrial encodings**: auto-detect and switch between UTF-8 / UTF-16, GBK / GB18030 / Big5 / Shift-JIS, EUC-JP / KR and KOI8-R / U. Encoding and line endings survive save and export, so logs from devices and ECUs need no pre-conversion.
 * **CAN and measurement data**: DBC import and signal decoding; candump / ASC / regex / CAN FD / BLF message sources; MF4 (MDF4) tables and waveform views; message filtering and CSV / JSONL export.
+* **Offline OCR** lets you review recognized cells alongside the source image, flag suspicious numeric values, and extract selected rows and columns as TSV, CSV or text.
 * **Search and export**: line filtering and highlighting, time-range filtering, directory-level Find in Files, replace preview, filtered-snippet export, and CSV / TSV delimited table views.
 * **Editing**: CodeMirror 6 highlighting for dozens of languages, regex find & replace, line operations and formatters, bookmarks, macro recording with custom shortcuts, and a command palette (`Ctrl+Shift+P`).
 * **Git and extensions**: Git status / commit / branch / remote / conflict panels, QuickJS per-line scripts, and WASM parser plugins.

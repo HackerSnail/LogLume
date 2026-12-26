@@ -616,6 +616,7 @@ function industrialRows(): MenuRow[] {
       run: () => toggleParserDock(),
     },
     { label: "重载解析插件", run: () => void loadParserPlugins(true) },
+    { label: "图片转文字…", hint: "本地 OCR", run: () => void openImageOcr() },
     "sep",
     { label: "全部命令…", hint: "Ctrl+Shift+P", run: () => openPalette() },
   ];
@@ -1297,7 +1298,7 @@ function installContextMenus(): void {
   contextMenusInstalled = true;
   document.addEventListener("contextmenu", (e) => {
     const target = e.target;
-    if (!(target instanceof Element)) return;
+    if (!(target instanceof Element) || target.closest(".ocr-review")) return;
     closeAppMenu();
     if (target.closest(".cm-editor")) {
       e.preventDefault();
@@ -2822,36 +2823,41 @@ async function openFile(): Promise<void> {
   else if (Array.isArray(picked)) await openPaths(picked);
 }
 
-/**
- * 图片转文字（本地 OCR，spec §8）：选一张图片 → 识别 → 还原行列 → 落一个新标签页。
- * 识别在后台线程跑，结果先放在未保存的可编辑标签中。
- */
+/** The review loads on demand. Recognition never blocks regular file I/O. */
+let ocrReview: import("./ocrreview").OcrReview | undefined;
+let pickingImage = false;
+
 async function openImageOcr(): Promise<void> {
-  const picked = await open({
-    multiple: false,
-    filters: [
-      { name: "图片", extensions: ["png", "jpg", "jpeg", "bmp", "webp", "tif", "tiff"] },
-    ],
-  });
-  if (typeof picked !== "string") return;
-  const toast = document.getElementById("toast");
-  setBusy(true);
+  if (ocrReview || pickingImage) return;
+  pickingImage = true;
   try {
-    const outcome = await ocrImage(picked, "auto", "auto", (p) => {
-      if (!toast) return;
-      toast.textContent = `图片转文字：${p.stage} ${p.pct}%`;
-      toast.classList.add("visible");
+    const picked = await open({
+      multiple: false,
+      filters: [
+        { name: "图片", extensions: ["png", "jpg", "jpeg", "bmp", "webp", "tif", "tiff"] },
+      ],
     });
-    setBusy(false);
-    const name = basenameOf(picked).replace(/\.[^.]+$/, "") + "-OCR.tsv";
-    if (!(await newDraft(outcome.table.text, name))) return;
-    const cols = outcome.table.column_count;
-    const rows = outcome.table.rows.length;
-    toastMsg(`识别完成（${outcome.engine} · ${outcome.language}）：${cols} 列 × ${rows} 行`);
+    if (typeof picked !== "string") return;
+    const { showOcrReview } = await import("./ocrreview");
+    const name = basenameOf(picked);
+    const stem = name.replace(/\.[^.]+$/, "") || "图片";
+    ocrReview = showOcrReview({
+      name,
+      recognize: (engine, language, tick, signal) => ocrImage(picked, engine, language, tick, signal),
+      extract: (text, ext) => newDraft(text, `${stem}-OCR.${ext}`),
+      copy: (text) => navigator.clipboard.writeText(text),
+      confirmDiscard: (question) => ask(question, {
+        title: "图片转文字", kind: "warning", okLabel: "继续", cancelLabel: "取消",
+      }),
+      onClose: () => {
+        ocrReview = undefined;
+        tabs.active()?.view.focus();
+      },
+    });
   } catch (err) {
     reportError(err);
   } finally {
-    setBusy(false);
+    pickingImage = false;
   }
 }
 
@@ -4436,8 +4442,17 @@ async function requestCloseDocuments(ids: number[], exiting = false): Promise<bo
 function registerCloseGuard(): void {
   if (!("__TAURI_INTERNALS__" in window)) return;
   void getCurrentWindow().onCloseRequested(async (event) => {
-    const ids = tabs.list().map((t) => t.docId);
-    if (!await requestCloseDocuments(ids, true)) event.preventDefault();
+    try {
+      if (ocrReview && !await ocrReview.requestClose()) {
+        event.preventDefault();
+        return;
+      }
+      const ids = tabs.list().map((t) => t.docId);
+      if (!await requestCloseDocuments(ids, true)) event.preventDefault();
+    } catch (err) {
+      event.preventDefault();
+      reportError(err);
+    }
   }).catch(reportError);
 }
 
@@ -5900,7 +5915,7 @@ function registerShortcuts(): void {
   // CodeMirror maps Mod-g to "next match". Handle the configured go-to
   // gesture first, otherwise it changes the selection before the dialog opens.
   window.addEventListener("keydown", (e) => {
-    if (keymapModalOpen || scriptModalOpen || aiModalOpen || document.querySelector(".modal-3way") || isIMEEvent(e)) return;
+    if (keymapModalOpen || scriptModalOpen || aiModalOpen || ocrReview || document.querySelector(".modal-3way") || isIMEEvent(e)) return;
     const accel = eventToAccel(e);
     if (!accel || keymapState.accelToAction[accel] !== "jump") return;
     e.preventDefault();
@@ -5908,7 +5923,7 @@ function registerShortcuts(): void {
     openJumpPrompt();
   }, true);
   window.addEventListener("keydown", (e) => {
-    if (keymapModalOpen || scriptModalOpen || aiModalOpen || document.querySelector(".modal-3way") || isIMEEvent(e)) return;
+    if (keymapModalOpen || scriptModalOpen || aiModalOpen || ocrReview || document.querySelector(".modal-3way") || isIMEEvent(e)) return;
     if (e.key === "F3") {
       // Only the read-only list view cycles query hits; in an editor let
       // CodeMirror's own searchKeymap handle F3 (avoids a double response).
@@ -5967,7 +5982,7 @@ void listen<string[]>("second-instance-open", (e) => {
 void listen<string>("menu://action", (e) => runMenuAction(e.payload));
 
 function runMenuAction(raw: string): void {
-  if (document.querySelector(".modal-3way")) return;
+  if (document.querySelector(".modal-3way") || (ocrReview && raw !== "menu:quit")) return;
   const id = raw.replace(/^menu:/, "");
   const def = ACTION_DEFS.find((d) => d.id === id);
   if (def) {

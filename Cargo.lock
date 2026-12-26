@@ -2735,6 +2735,7 @@ dependencies = [
 name = "lumelog-app"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "calamine",
  "ed25519-dalek",
  "falcon_mdf",

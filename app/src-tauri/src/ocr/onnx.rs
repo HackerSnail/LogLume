@@ -55,11 +55,11 @@ pub fn recognize(
     _language: LanguageChoice,
     progress: Progress<'_>,
 ) -> Result<OcrWords, OcrError> {
-    progress("查找 OCR 组件包", 10);
+    progress("查找 OCR 组件包", 18)?;
     let comp = component::locate(component::COMPONENT_VERSION)
         .map_err(|e| OcrError::new("component_missing", format!("{}", e)))?;
 
-    progress("加载 ONNX Runtime", 20);
+    progress("加载 ONNX Runtime", 20)?;
     let runtime = comp.runtime_path();
     let env = environment(&runtime)?;
 
@@ -77,7 +77,7 @@ pub fn recognize(
         .ok_or_else(|| OcrError::new("component_invalid", "组件包缺少字符字典"))?;
     let chars = read_dict(&dict)?;
 
-    progress("检测表格列", 30);
+    progress("检测表格列", 30)?;
     let (strips, rows) = table_layout(image, &ColumnOptions::default());
     let mut recognizer = load_model(env, &rec)?;
     if strips.len() >= 2 && rows.len() >= 2 {
@@ -88,10 +88,10 @@ pub fn recognize(
         }
     }
 
-    progress("检测文字", 40);
+    progress("检测文字", 40)?;
     let boxes = detect(env, &det, image)?;
-    progress("识别文字", 60);
-    let words = recognize_boxes(&mut recognizer, &chars, image, &boxes)?;
+    progress("识别文字", 60)?;
+    let words = recognize_boxes(&mut recognizer, &chars, image, &boxes, progress)?;
     Ok((words, None, "zh+en".to_string()))
 }
 
@@ -336,13 +336,9 @@ fn recognize_table(
     progress: Progress<'_>,
 ) -> Result<Vec<WordBox>, OcrError> {
     let mut words = Vec::new();
-    let mut last = 0;
     for (r, row) in rows.iter().enumerate() {
         let pct = 35 + (r * 49 / rows.len()) as u8;
-        if pct != last {
-            progress("识别表格", pct);
-            last = pct;
-        }
+        progress("识别表格", pct)?;
         let height = row.y1 - row.y0;
         let pad = (height / 4).max(2);
         let top = if r > 0 {
@@ -416,9 +412,11 @@ fn recognize_boxes(
     chars: &[char],
     image: &DecodedImage,
     boxes: &[TextBox],
+    progress: Progress<'_>,
 ) -> Result<Vec<WordBox>, OcrError> {
     let mut words: Vec<WordBox> = Vec::new();
-    for b in boxes {
+    for (i, b) in boxes.iter().enumerate() {
+        progress("识别文字", 60 + (i * 24 / boxes.len()) as u8)?;
         // Bound the input for a long continuous line.
         let max_w = ((b.h as f32) * REC_MAX_ASPECT).round() as i32;
         if max_w < 16 {

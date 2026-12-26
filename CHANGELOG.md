@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-27 — 图片转文字支持原图校对、选列取行、引擎切换和多格式提取
+
+**Files:** `Cargo.lock`、`app/src-tauri/Cargo.toml`、`app/src-tauri/examples/ocr_samples.rs`、`app/src-tauri/src/commands.rs`、`app/src-tauri/src/ocr/{mod,onnx,windows}.rs`、`app/frontend/src/{ipc,ipc-doc.test,main,ocrgrid,ocrgrid.test,ocrreview,ocrreview.test}.ts`、`app/frontend/src/ocrreview.css`、`README.md`、`docs/features.md`、`CHANGELOG.md`。
+**Why:** 原来识别完只能接收整份文本，漏读和混淆很难逐行核对。现按需加载校对窗口，显示同次解码的缩略图、原始词框和表格，支持双向定位、缩放、分栏、逐格修改还原、行列勾选、起始行、疑点跳转与按疑点筛行。类型检查和可调置信度阈值只提示，不自动改写。支持 TSV、CSV、普通和对齐文本，结果可复制或进入新草稿。重试失败或取消保留原结果，关闭或重新识别有改动时先确认。复用任务注册表协作取消，识别引擎内部的单次调用需等返回。
+**验证:** Windows 独立 WebView2 选用测试路径和确认应答，真实 Windows OCR、离线组件和保存 IPC。CAN 样图 10 行 5 列，点击原图和疑点跳到 D5、D10，校正两处 O/0 后取名称与数据共 8 行 2 列，剪贴板替身接收的 TSV 和真实保存的 185 字节文件均与目标列真值一致。取消重试、损坏图片重试保住手工输入。浅色、深色、Dracula 及 1200×840、936×688、784×600、540×530 布局检查通过。`ocrgrid.test.ts`、`ocrreview.test.ts`、`ipc-doc.test.ts`、`preview_has_correct_colours_and_is_capped_at_1920_pixels` 等通过。前端 `npm run build`、`npm test`（384 例）和 `cargo clippy --locked --workspace --all-targets -- -D warnings` 通过，`cargo test --locked --workspace` 501 通过、1 个手动基准忽略。未实测系统剪贴板、macOS 及 Linux 桌面。
+
 ## 2026-12-27 — 修复离线 OCR 的数据列尾部和单字符漏读，补齐图片解码与回归工具
 
 **Files:** `Cargo.lock`、`app/src-tauri/Cargo.toml`、`app/src-tauri/src/ocr/{columns,mod,onnx,windows}.rs`、`app/src-tauri/examples/ocr_samples.rs`、`docs/ocr-samples/README.md`、`docs/features.md`、`CHANGELOG.md`。

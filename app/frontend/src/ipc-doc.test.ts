@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { loadAllText, loadWindow, type ChunkPayload } from "./ipc";
+import { loadAllText, loadWindow, ocrImage, type ChunkPayload, type OcrProgress } from "./ipc";
 
 const ipc = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({
@@ -10,6 +10,41 @@ vi.mock("@tauri-apps/api/core", () => ({
 afterEach(() => {
   ipc.invoke.mockReset();
   vi.useRealTimers();
+});
+
+describe("OCR job cancellation", () => {
+  it("forwards a cancel before the first job id once, even with late progress", async () => {
+    const controller = new AbortController();
+    const progress = vi.fn();
+    let tick!: (p: OcrProgress) => void;
+    let done!: () => void;
+    ipc.invoke.mockImplementation((cmd, args) => {
+      if (cmd !== "ocr_image") return Promise.resolve();
+      tick = args.onProgress.onmessage;
+      return new Promise<void>((resolve) => { done = resolve; });
+    });
+    const pending = ocrImage("test.png", "onnx", "auto", progress, controller.signal);
+    controller.abort();
+    tick({ requestId: 14, stage: "start", pct: 5 });
+    tick({ requestId: 14, stage: "next", pct: 10 });
+    expect(ipc.invoke).toHaveBeenCalledWith("search_cancel", { requestId: 14 });
+    expect(ipc.invoke).toHaveBeenCalledTimes(2);
+    expect(progress).not.toHaveBeenCalled();
+    done();
+    await pending;
+  });
+
+  it("removes the abort listener when the job completes", async () => {
+    const controller = new AbortController();
+    const progress = vi.fn();
+    ipc.invoke.mockImplementation(async (_cmd, args) => {
+      args.onProgress.onmessage({ requestId: 2, stage: "done", pct: 100 });
+    });
+    await ocrImage("test.png", "system", "auto", progress, controller.signal);
+    controller.abort();
+    expect(progress).toHaveBeenCalledOnce();
+    expect(ipc.invoke).toHaveBeenCalledOnce();
+  });
 });
 
 describe("document IPC payloads", () => {

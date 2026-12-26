@@ -341,6 +341,7 @@ export function revealInFolder(path: string): Promise<void> {
 
 /** Progress tick of a running OCR job. */
 export interface OcrProgress {
+  requestId: number;
   stage: string;
   pct: number;
 }
@@ -358,6 +359,7 @@ export interface OcrWord {
 /** The reconstructed table of an OCR run. */
 export interface OcrTable {
   rows: string[][];
+  word_indices: number[][][];
   column_count: number;
   text: string;
   tsv: string;
@@ -369,6 +371,7 @@ export interface OcrOutcome {
   language: string;
   image_width: number;
   image_height: number;
+  preview: string;
   words: OcrWord[];
   table: OcrTable;
 }
@@ -382,10 +385,25 @@ export function ocrImage(
   engine: "auto" | "system" | "onnx",
   language: "auto" | "zh" | "en",
   onProgress: (p: OcrProgress) => void,
+  signal?: AbortSignal,
 ): Promise<OcrOutcome> {
   const ch = new Channel<OcrProgress>();
-  ch.onmessage = onProgress;
-  return call<OcrOutcome>("ocr_image", { path, engine, language, onProgress: ch });
+  let requestId: number | undefined;
+  let sent = false;
+  const cancel = () => {
+    if (!sent && requestId !== undefined) {
+      sent = true;
+      void searchCancel(requestId).catch(() => {});
+    }
+  };
+  ch.onmessage = (progress) => {
+    requestId = progress.requestId;
+    if (signal?.aborted) cancel();
+    else onProgress(progress);
+  };
+  signal?.addEventListener("abort", cancel);
+  return call<OcrOutcome>("ocr_image", { path, engine, language, onProgress: ch })
+    .finally(() => signal?.removeEventListener("abort", cancel));
 }
 
 /** Create an anonymous document. The first save always supplies a path. */

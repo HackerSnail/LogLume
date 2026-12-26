@@ -37,7 +37,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for path in inputs {
         let truth = std::fs::read_to_string(path.with_extension("truth.tsv"))?;
         let start = Instant::now();
-        let result = recognize(&path, &options, &mut |_, _| {})?;
+        let result = recognize(&path, &options, &mut |_, _| Ok(()))?;
         let table = &result.table;
         let skip = usize::from(table.rows.len() == truth.lines().count() + 1);
         let (mut exact, mut total) = (0, 0);

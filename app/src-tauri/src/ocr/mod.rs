@@ -8,7 +8,8 @@
 //! Nothing here calls a network service: the engines are either the OS built-in
 //! one or the PP-ONNX models from the offline component package.
 
-use image::ImageDecoder;
+use base64::prelude::{Engine, BASE64_STANDARD};
+use image::{ImageDecoder, ImageEncoder};
 use lumelog_core::ocr::{grid_from_words, ColumnSpan, Grid, GridOptions, WordBox};
 use serde::Serialize;
 use std::path::Path;
@@ -102,6 +103,8 @@ impl Default for OcrOptions {
 pub struct OcrTable {
     /// Rows of cell texts, top to bottom.
     pub rows: Vec<Vec<String>>,
+    /// Original word indices grouped by cell for the review overlay.
+    pub word_indices: Vec<Vec<Vec<usize>>>,
     /// Number of detected columns.
     pub column_count: usize,
     /// Space padded table — the text that goes into the new tab.
@@ -117,6 +120,11 @@ impl OcrTable {
                 .rows
                 .iter()
                 .map(|row| row.iter().map(|c| c.text.clone()).collect())
+                .collect(),
+            word_indices: g
+                .rows
+                .iter()
+                .map(|row| row.iter().map(|cell| cell.words.clone()).collect())
                 .collect(),
             column_count: g.column_count(),
             text: g.to_aligned_text(),
@@ -135,6 +143,8 @@ pub struct OcrOutcome {
     /// Decoded image size in pixels.
     pub image_width: u32,
     pub image_height: u32,
+    /// EXIF-correct preview, generated from the exact OCR input.
+    pub preview: String,
     /// Word boxes in image pixel coordinates.
     pub words: Vec<WordBoxDto>,
     /// The reconstructed table.
@@ -214,8 +224,38 @@ pub fn decode_image(path: &Path) -> Result<DecodedImage, OcrError> {
     })
 }
 
+/// Bound preview size without giving the webview general filesystem access.
+fn preview_data(image: &DecodedImage) -> Result<String, OcrError> {
+    let w = image.width;
+    let h = image.height;
+    let edge = w.max(h);
+    let source = image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(w, h, image.bgra.as_slice())
+        .ok_or_else(|| OcrError::decode("预览像素不完整"))?;
+    let smaller;
+    let (pixels, width, height) = if edge > 1920 {
+        let width = (w * 1920 / edge).max(1);
+        let height = (h * 1920 / edge).max(1);
+        smaller = image::imageops::thumbnail(&source, width, height);
+        (smaller.as_raw().as_slice(), width, height)
+    } else {
+        (image.bgra.as_slice(), w, h)
+    };
+    let mut rgb = Vec::with_capacity(width as usize * height as usize * 3);
+    for &[b, g, r, _] in pixels.as_chunks::<4>().0 {
+        rgb.extend_from_slice(&[r, g, b]);
+    }
+    let mut bytes = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut bytes)
+        .write_image(&rgb, width, height, image::ExtendedColorType::Rgb8)
+        .map_err(|e| OcrError::decode(format!("无法生成预览图：{e}")))?;
+    Ok(format!(
+        "data:image/png;base64,{}",
+        BASE64_STANDARD.encode(bytes)
+    ))
+}
+
 /// Progress callback: stage name and a 0..100 percentage.
-pub type Progress<'a> = &'a mut dyn FnMut(&str, u8);
+pub type Progress<'a> = &'a mut dyn FnMut(&str, u8) -> Result<(), OcrError>;
 
 /// Recognize an image and rebuild its table.
 pub fn recognize(
@@ -223,10 +263,10 @@ pub fn recognize(
     opts: &OcrOptions,
     progress: Progress<'_>,
 ) -> Result<OcrOutcome, OcrError> {
-    progress("解码图片", 5);
+    progress("解码图片", 5)?;
     let image = decode_image(path)?;
 
-    progress("选择识别引擎", 15);
+    progress("选择识别引擎", 15)?;
     let (words, mut bounds, engine, language) = run_engine(&image, opts, progress)?;
     if bounds.is_none() && engine != "onnx" && !words.is_empty() {
         let (strips, rows) = columns::table_layout(&image, &columns::ColumnOptions::default());
@@ -235,7 +275,7 @@ pub fn recognize(
         }
     }
 
-    progress("还原行列结构", 85);
+    progress("还原行列结构", 85)?;
     // In table mode the columns are known from the pixels — the gap based
     // detection would only cut them apart again.
     let grid = grid_from_words(
@@ -246,13 +286,16 @@ pub fn recognize(
         },
     );
     let table = OcrTable::from_grid(&grid);
-    progress("完成", 100);
+    progress("生成预览", 92)?;
+    let preview = preview_data(&image)?;
+    progress("完成", 100)?;
 
     Ok(OcrOutcome {
         engine,
         language,
         image_width: image.width,
         image_height: image.height,
+        preview,
         words: words
             .into_iter()
             .map(|w| WordBoxDto {
@@ -292,8 +335,10 @@ fn run_engine(
                 let (words, lang) = system?;
                 return Ok((words, None, system_engine_name(), lang));
             }
+            progress("检查离线组件", 18)?;
             let offline = match onnx::recognize(image, opts.language, progress) {
                 Ok((w, bounds, lang)) => return Ok((w, bounds, "onnx".to_string(), lang)),
+                Err(e) if e.kind == "cancelled" => return Err(e),
                 Err(e) => e,
             };
             let os = match system {
@@ -418,6 +463,10 @@ mod tests {
         let t = OcrTable::from_grid(&g);
         assert_eq!(t.column_count, 2);
         assert_eq!(t.rows.len(), 2);
+        assert_eq!(
+            t.word_indices,
+            vec![vec![vec![0], vec![1]], vec![vec![2], vec![3]]]
+        );
         assert!(t.text.contains("1200"));
         assert!(t.tsv.contains("ID\tValue"));
     }
@@ -443,6 +492,33 @@ mod tests {
             decode_image(&path).unwrap().bgra,
             [255, 255, 255, 255, 3, 2, 1, 255]
         );
+    }
+
+    #[test]
+    fn preview_has_correct_colours_and_is_capped_at_1920_pixels() {
+        let image = DecodedImage {
+            width: 3840,
+            height: 32,
+            bgra: [12, 34, 56, 255].repeat(3840 * 32),
+        };
+        let uri = preview_data(&image).unwrap();
+        let png = BASE64_STANDARD
+            .decode(uri.strip_prefix("data:image/png;base64,").unwrap())
+            .unwrap();
+        let decoded = image::load_from_memory(&png).unwrap().to_rgb8();
+        assert_eq!(decoded.dimensions(), (1920, 16));
+        assert_eq!(decoded.get_pixel(10, 2).0, [56, 34, 12]);
+    }
+
+    #[test]
+    fn cancelled_job_does_not_start_decoding() {
+        let error = recognize(
+            Path::new("missing.png"),
+            &OcrOptions::default(),
+            &mut |_, _| Err(OcrError::new("cancelled", "stop")),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind, "cancelled");
     }
 
     #[test]
