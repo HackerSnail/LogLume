@@ -55,6 +55,10 @@ Windows 需要 10 及以上，这是 Tauri v2 与 WebView2 运行时的最低要
 
 打开后用 `Ctrl+O` 选日志文件，`Ctrl+Shift+F` 做行过滤与高亮，`Ctrl+G` 跳到指定行，`Ctrl+Shift+P` 搜命令。导入 DBC 后在报文面板看信号解码结果，MF4 文件有独立的表格与波形视图。
 
+**排查故障上下文**时，按 `Ctrl+Shift+F` 打开行查询，选「错误与异常」预设，或添加多条包含、排除条件。按 `Enter` 应用，`F3` / `Shift+F3` 在直接命中间跳转。行号与时间可同时限定，时分秒支持跨午夜。前后文自动合并，仍受排除条件和范围约束。只读日志可切换「只看结果」，普通编辑器会在原文中标记。各标签保留独立条件，可将常用条件命名保存到本机。
+
+复制和提取会带上上下文，最多 16 MiB 和 10 万个分散区间。更大范围可直接按当前条件导出。磁盘查询保留原始编码和换行。新建文档、未保存的改动和含单独回车的编辑器文本按当前内容查询，导出为 UTF-8。文字高亮最多 5 万处，仍可遍历和导出全部命中。
+
 排查丢帧或周期抖动时，在「工控工具」中解析日志，点「ID 统计」查看同通道、同 ID、同格式和帧类型的数量、平均/最小/最大间隔和时间倒退次数。点一组查看明细，再点「返回统计」恢复原筛选。「复制统计」可直接粘贴到表格。明细表里用 ↑/↓ 选帧、空格展开与同组上一帧的字节差异、回车定位源行。可按通道、帧类型和连续字节（如 `DE AD`）等条件筛选后导出 CSV 或 JSONL。
 
 **从源码运行**：需要 Rust 1.89+ 与 Node.js 20+（开发环境实测 Node 24 / npm 11）。
@@ -119,7 +123,7 @@ lumelog-can decode --log - --format candump --limit 0 < bus.log
 
 ### 快捷键
 
-macOS 上 `Ctrl` 对应 `⌘`（`app/frontend/src/keymap.ts` 里 Ctrl 同时匹配 Cmd）。默认只绑下面 6 个动作，关闭文档、侧栏、文档信息栏、报文面板、导入 DBC、解析报文、识别选区等动作默认未绑定，在「快捷键设置」里重绑；命令面板能搜到全部动作。
+macOS 上 `Ctrl` 对应 `⌘`（`app/frontend/src/keymap.ts` 里 Ctrl 同时匹配 Cmd）。默认绑定下表的 9 个动作。侧栏、文档信息栏、报文面板、导入 DBC、解析报文和识别选区等动作可在「快捷键设置」中分配按键，也可以从命令面板运行。
 
 | 键位 | 作用 |
 | --- | --- |
@@ -211,6 +215,10 @@ Windows 10 or later is required by Tauri v2 and the WebView2 runtime. Linux need
 
 Open a log with `Ctrl+O`, filter and highlight lines with `Ctrl+Shift+F`, jump to a line with `Ctrl+G`, and search commands with `Ctrl+Shift+P`. Import a DBC file to see decoded signals in the message panel; MF4 files get their own table and waveform views.
 
+**To investigate a fault**, open the line query panel with `Ctrl+Shift+F`. Pick a preset or combine include and exclude conditions. Press `Enter` to run and `F3` / `Shift+F3` to visit direct hits. Combine line and time limits, including clock ranges across midnight. Overlapping context is merged and still respects exclusions and bounds. Read-only files can show just the selected rows. Editable files keep the original text visible. Each tab has its own query. Named presets are saved locally.
+
+Copy or extract up to 16 MiB in 100,000 separate ranges, including context. Use export for larger results. Queries on disk preserve the original bytes and line endings. Drafts, modified buffers and editor text normalized from lone carriage returns use the current text and export UTF-8. Text highlights stop at 50,000 spans. Navigation and export still cover every match.
+
 For CAN timing checks, open ID statistics (「ID 统计」) after decoding a log. Each channel, ID, ID format and frame type has its own count, mean/min/max interval and clock reversal count. Open any group to inspect frames, return to restore the previous filters, or copy the summary into a spreadsheet. In the frame grid, use ↑/↓ to select a frame, Space to compare bytes with the previous visible frame in its group, and Enter to jump to the source. Channel, frame type and contiguous byte filters such as `DE AD` also apply to CSV and JSONL exports.
 
 **Run from source**: Rust 1.89+ and Node.js 20+ (developed on Node 24 / npm 11).
@@ -269,12 +277,15 @@ By default the command prints JSON counts. `matched` counts direct hits and `sel
 
 ### Keyboard Shortcuts
 
-On macOS `Ctrl` means `⌘` (`app/frontend/src/keymap.ts` matches Ctrl to Cmd). Only the six actions below are bound by default. Closing documents, toggling the sidebar, inspector and message panel, importing DBC, parsing messages and decoding a selection are unbound; rebind them in Shortcut Settings. The command palette lists every action.
+On macOS `Ctrl` means `⌘` (`app/frontend/src/keymap.ts` matches Ctrl to Cmd). The nine actions below are bound by default. Use Shortcut Settings to bind the sidebar, inspector, message panel, DBC import, parsing or selection decoding. All actions are available in the command palette.
 
 | Keys | Action |
 | --- | --- |
+| `Ctrl+N` | Create an untitled document |
 | `Ctrl+O` | Open one or more files. Opening a file again focuses its tab. |
 | `Ctrl+S` | Save |
+| `Ctrl+Alt+S` | Save all changes in tab order, stopping on cancellation or error |
+| `Ctrl+W` | Close the active document, prompting for unsaved changes |
 | `Ctrl+Shift+S` | Save As and follow the new path, retaining encoding and bookmarks |
 | `Ctrl+Shift+F` | Filter / highlight lines… |
 | `Ctrl+G` | Jump to an original line number, `+20` / `-5`, `50%` or `end`. Editable files also accept `line:column`. |

@@ -7,7 +7,7 @@
 //!     by a windowed `loadWindow`; optionally overlays `filter_run` highlight
 //!     ranges on matched lines (`highlight` on, `hideNon` off).
 //!   * **subset** (filtered) — the list shows only the query's kept lines; slot
-//!     k maps to `hits[k].line` (original number preserved in the gutter); text
+//!     k maps to `hits.rows.at(k)` (original number preserved in the gutter); text
 //!     fetched per visible window via `loadLines` (never the whole match set).
 //!
 //! This is a *view*, not an editor: `isDirty()` is always false and there is no
@@ -16,6 +16,7 @@
 
 import type { TabView } from "./tabs";
 import { VirtualScroll } from "./virtualscroll";
+import { QueryHits } from "./queryindex";
 import type { Cu16Range, IndexedText, LineHit } from "./ipc";
 
 /** Fixed row height in px — the scroll↔line mapping is arithmetic, not binary. */
@@ -148,9 +149,11 @@ export class ListView implements TabView {
   private flashTimer = 0;
 
   // ---- filter/subset view state (M3) ----
-  private hits: LineHit[] | null = null;
+  private viewKey: QueryHits | LineHit[] | null = null;
+  private hits: QueryHits | null = null;
   private hideNon = false;
   private hitMap: Map<number, Cu16Range[]> | null = null;
+  private emptyAnchor = 0;
 
   // ---- whole-row selection ----
   private selAnchor: number | null = null;
@@ -209,15 +212,7 @@ export class ListView implements TabView {
     const end = this.lowerBound(sel.to + 1);
     const count = end - first;
     if (count === 0) return null;
-    const ranges: [number, number][] = [];
-    for (let i = first; i < end; i++) {
-      const line = this.hits[i].line;
-      const prev = ranges[ranges.length - 1];
-      if (prev && prev[1] + 1 === line) prev[1] = line;
-      else if (ranges.length >= maxIntervals) return { count, ranges: null };
-      else ranges.push([line, line]);
-    }
-    return { count, ranges };
+    return { count, ranges: this.hits.rows.ranges(first, end, maxIntervals) };
   }
 
   /** Bounded selection plus context in *visible* rows only. */
@@ -232,7 +227,7 @@ export class ListView implements TabView {
   }
 
   private lineAtSlot(slot: number): number {
-    return this.hits && this.hideNon ? this.hits[slot].line : slot;
+    return this.hits && this.hideNon ? this.hits.rows.at(slot) : slot;
   }
 
   private updateSelection(): void {
@@ -324,7 +319,7 @@ export class ListView implements TabView {
 
   /** Number of slots in the current view (subset length, or full line count). */
   private viewTotal(): number {
-    if (this.hits && this.hideNon) return this.hits.length;
+    if (this.hits && this.hideNon) return this.hits.rows.length;
     return this.opts.totalLines();
   }
 
@@ -361,18 +356,20 @@ export class ListView implements TabView {
    * overlay match ranges on the visible lines (both modes). The hit array is
    * retained for F3/Shift+F3 cycling regardless of `hideNon`.
    */
-  setView(hits: LineHit[] | null, hideNon: boolean, highlight: boolean): void {
+  setView(hits: QueryHits | LineHit[] | null, hideNon: boolean, highlight: boolean): void {
     this.seq++;
-    if (hideNon !== this.hideNon || (hideNon && hits !== this.hits)) {
+    const top = this.topLine();
+    this.emptyAnchor = top;
+    if (hideNon !== this.hideNon || (hideNon && hits !== this.viewKey)) {
       this.selAnchor = this.selHead = null;
     }
-    this.hits = hits;
+    this.viewKey = hits;
+    this.hits = Array.isArray(hits) ? QueryHits.from(hits) : hits;
     this.hideNon = hits !== null && hideNon;
-    this.hitMap = hits && highlight ? new Map(hits.map((h) => [h.line, h.ranges])) : null;
-    // Switching mode changes total + slot↔line mapping; force a fresh window.
-    this.renderFirst = -1;
-    this.renderLast = -1;
-    this.refresh();
+    this.hitMap = this.hits && highlight ? this.hits.highlights : null;
+    this.renderFirst = this.renderLast = -1;
+    this.scroll.update(Math.max(this.viewTotal(), 1) * ROW_HEIGHT);
+    this.scrollToLine(top);
   }
 
   /** Current vertical scroll offset (px) — kept across an external reload. */
@@ -383,7 +380,7 @@ export class ListView implements TabView {
   /** Original 0-based line at the top of the viewport, including in a subset. */
   topLine(): number {
     const slot = Math.min(Math.floor(this.scroll.top / ROW_HEIGHT), Math.max(0, this.viewTotal() - 1));
-    return this.hideNon ? this.hits?.[slot]?.line ?? 0 : slot;
+    return this.hideNon ? this.hits?.rows.length ? this.hits.rows.at(slot) : this.emptyAnchor : slot;
   }
 
   /** Restore a scroll offset after a reload, even for subpixel native jumps. */
@@ -408,19 +405,18 @@ export class ListView implements TabView {
 
   /** Bring a slot into view: subset mode uses the slot index, plain mode the
    *  line index. Used by F3/Shift+F3 (caller tracks which hit index is current). */
-  scrollToHit(hitIndex: number): void {
-    if (!this.hits?.length) return;
-    const slot = this.hideNon
-      ? Math.min(Math.max(0, hitIndex), this.hits.length - 1)
-      : this.hits[Math.min(Math.max(0, hitIndex), this.hits.length - 1)].line;
-    this.setScrollTop(slot * ROW_HEIGHT);
+  scrollToHit(hitIndex: number, before = 0): void {
+    const matches = this.hits?.matches;
+    if (!matches?.length) return;
+    const original = matches.at(Math.min(Math.max(0, hitIndex), matches.length - 1));
+    this.revealLine(original, before);
   }
 
   /** Bring an absolute (0-based) line into view; keeps it near the top. In
    *  subset mode the original line maps to its nearest visible slot (spec §4.2:
    *  jump/F3 locate by `hits`, not raw line count). */
   scrollToLine(zeroBasedLine: number): void {
-    if (this.hits && this.hideNon && this.hits.length) {
+    if (this.hits && this.hideNon) {
       this.setScrollTop(this.slotForLine(zeroBasedLine) * ROW_HEIGHT);
       return;
     }
@@ -432,19 +428,11 @@ export class ListView implements TabView {
   /** Subset mode: first slot whose original line is >= `line` (clamped); hits
    *  are ascending by original line, so a binary search is exact. */
   private slotForLine(line: number): number {
-    return Math.min(this.lowerBound(line), (this.hits as LineHit[]).length - 1);
+    return Math.max(0, Math.min(this.lowerBound(line), this.viewTotal() - 1));
   }
 
   private lowerBound(line: number): number {
-    const hits = this.hits as LineHit[];
-    let lo = 0;
-    let hi = hits.length;
-    while (lo < hi) {
-      const mid = Math.floor((lo + hi) / 2);
-      if (hits[mid].line < line) lo = mid + 1;
-      else hi = mid;
-    }
-    return lo;
+    return this.hits?.rows.lowerBound(line) ?? line;
   }
 
   /**
@@ -453,9 +441,13 @@ export class ListView implements TabView {
    * (the row may still be an async fetch when this is called) and cleared on a
    * timer, so a fast scroll never strands the flash class on the wrong row.
    */
-  revealLine(index0: number): void {
-    this.flashIndex = this.hideNon && this.hits?.length ? this.hits[this.slotForLine(index0)].line : index0;
-    this.scrollToLine(index0);
+  revealLine(index0: number, before = 0): void {
+    this.flashIndex = this.hideNon && this.hits?.rows.length ? this.hits.rows.at(this.slotForLine(index0)) : index0;
+    if (before > 0) {
+      const slot = this.hideNon ? this.slotForLine(index0) : index0;
+      const lead = Math.min(before, Math.max(0, Math.floor(this.scroll.height / ROW_HEIGHT) - 1));
+      this.setScrollTop(Math.max(0, slot - lead) * ROW_HEIGHT);
+    } else this.scrollToLine(index0);
     window.clearTimeout(this.flashTimer);
     this.flashTimer = window.setTimeout(() => {
       this.flashIndex = -1;
@@ -514,11 +506,11 @@ export class ListView implements TabView {
     this.renderLast = last;
 
     if (subset) {
-      const hits = this.hits as LineHit[];
+      const hits = this.hits as QueryHits;
       const need: number[] = [];
       for (let k = first; k < last; k++) {
-        const line = hits[k].line;
-        if (!this.cache.has(line)) need.push(line);
+        const line = hits.rows.at(k);
+        if (line < this.opts.indexedLines() && !this.cache.has(line)) need.push(line);
       }
       if (need.length && this.opts.loadLines) {
         void this.fetchSubsetAndRender(need);
@@ -562,7 +554,7 @@ export class ListView implements TabView {
       const page = new Map<number, IndexedText>();
       if (this.hits) {
         for (let i = w.first; i < w.last; i++) {
-          const line = this.hits[i].line;
+          const line = this.hits.rows.at(i);
           const text = this.cache.get(line);
           if (text !== undefined) page.set(line, text);
         }
@@ -634,6 +626,9 @@ export class ListView implements TabView {
   }
 
   private appendLine(row: HTMLElement, gutter: HTMLElement, text: HTMLElement, line: number): void {
+    if (this.hits && (this.hideNon || this.hitMap) && this.hits.rows.has(line)) {
+      row.classList.add(this.hits.matches.has(line) ? "list-query-match" : "list-context");
+    }
     gutter.title = "单击选中行，Shift+单击扩选，双击查看全文";
     row.append(gutter);
     const size = this.cache.get(line)?.sourceBytes;
@@ -653,29 +648,38 @@ export class ListView implements TabView {
     this.rows.style.transform = `translateY(${this.scroll.position(first * ROW_HEIGHT)}px)`;
   }
 
+  private paintRowText(text: HTMLElement, line: number, indexed: number): void {
+    if (line >= indexed) {
+      text.className += " list-pending";
+      text.textContent = "（待索引…）";
+    } else {
+      this.renderText(text, this.cache.get(line)?.text ?? "", this.hitMap?.get(line) ?? null);
+    }
+  }
+
   /** Build the DOM rows for slots `[first, last)` in subset mode. */
-  private paintSubset(first: number, last: number, hits: LineHit[]): void {
+  private paintSubset(first: number, last: number, hits: QueryHits): void {
     this.positionRows(first);
     this.rows.textContent = "";
     const frag = document.createDocumentFragment();
     for (let k = first; k < last; k++) {
-      const hit = hits[k];
+      const line = hits.rows.at(k);
       const row = document.createElement("div");
       row.className = "list-row";
-      if (hit.line === this.flashIndex) row.className += " list-flash";
-      if (this.inSelection(hit.line)) row.className += " list-sel";
-      row.dataset.line = String(hit.line);
+      if (line === this.flashIndex) row.className += " list-flash";
+      if (this.inSelection(line)) row.className += " list-sel";
+      row.dataset.line = String(line);
       row.style.position = "absolute";
       row.style.top = `${(k - first) * ROW_HEIGHT}px`;
       row.style.height = `${ROW_HEIGHT}px`;
       row.style.whiteSpace = "pre";
       const gutter = document.createElement("span");
       gutter.className = "list-gutter";
-      gutter.textContent = String(hit.line + 1); // original 1-based line number
+      gutter.textContent = String(line + 1); // original 1-based line number
       const text = document.createElement("span");
       text.className = "list-text";
-      this.renderText(text, this.cache.get(hit.line)?.text ?? "", this.hitMap?.get(hit.line) ?? null);
-      this.appendLine(row, gutter, text, hit.line);
+      this.paintRowText(text, line, this.opts.indexedLines());
+      this.appendLine(row, gutter, text, line);
       frag.append(row);
     }
     this.rows.append(frag);
@@ -701,12 +705,7 @@ export class ListView implements TabView {
       gutter.textContent = String(line + 1); // raw 1-based line number
       const text = document.createElement("span");
       text.className = "list-text";
-      if (line >= indexed) {
-        text.className += " list-pending";
-        text.textContent = "（待索引…）";
-      } else {
-        this.renderText(text, this.cache.get(line)?.text ?? "", this.hitMap?.get(line) ?? null);
-      }
+      this.paintRowText(text, line, indexed);
       this.appendLine(row, gutter, text, line);
       frag.append(row);
     }

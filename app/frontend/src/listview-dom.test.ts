@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from "vitest";
 import { ListView } from "./listview";
+import { QueryHits } from "./queryindex";
 
 function list(lines: string[]) {
   const loadWindow = vi.fn(async (first: number, count: number) => ({
@@ -77,6 +78,12 @@ describe("read-only document updates", () => {
     view.scrollToHit(24);
     await Promise.resolve();
     expect(view.topLine()).toBe(72_000);
+    view.scrollToHit(24, 3);
+    expect(view.topLine()).toBe(63_000);
+    view.setView(new QueryHits(), true, true);
+    expect(view.hasVisibleLines()).toBe(false);
+    view.setView(null, false, false);
+    expect(view.topLine()).toBe(63_000);
     view.destroy();
   });
 
@@ -149,6 +156,25 @@ describe("read-only document updates", () => {
 });
 
 describe("whole-row selection", () => {
+  it("navigates among direct matches while keeping labelled context and original row numbers", async () => {
+    const { view } = list(["skip", "a", "b", "c", "skip", "d", "e", "f"]);
+    Object.defineProperty(view.root, "clientHeight", { value: 20 });
+    const hits = new QueryHits(true);
+    hits.add({ rows: [[1,3],[5,7]], matches: [[2,2],[6,6]], sequence: 0, highlights: [] });
+    view.setView(hits, true, true);
+    await Promise.resolve();
+    expect(view.root.querySelectorAll(".list-context")).toHaveLength(4);
+    expect(view.root.querySelectorAll(".list-query-match")).toHaveLength(2);
+    view.scrollToHit(1);
+    expect(view.topLine()).toBe(6);
+    view.setView(hits, false, true);
+    await Promise.resolve();
+    expect(view.topLine()).toBe(6);
+    view.scrollToHit(0);
+    expect(view.topLine()).toBe(2);
+    view.destroy();
+  });
+
   function key(view: ListView, key: string, extras: KeyboardEventInit = {}) {
     const event = new KeyboardEvent("keydown", { key, cancelable: true, ...extras });
     view.root.dispatchEvent(event);

@@ -16,6 +16,32 @@ pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
         )
 }
 
+/// Refuse replacing other open documents, including a different name for
+/// the same file. ExportFile::create separately checks the source itself.
+pub(crate) fn reject_open_target(
+    docs: &crate::state::AppDocs,
+    source_id: u64,
+    path: &Path,
+) -> Result<(), IpcError> {
+    for id in docs.ids() {
+        if id == source_id {
+            continue;
+        }
+        if let Some(doc) = docs.get(id) {
+            let other = doc
+                .lock()
+                .map_err(|_| IpcError::new("io", "无法检查目标文件是否已打开"))?;
+            if !other.is_draft() && same_path(other.path(), path) {
+                return Err(IpcError::new(
+                    "invalid_argument",
+                    "目标文件已在其他标签打开，请另选路径",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn io_error(e: io::Error) -> IpcError {
     IpcError::new("io", format!("保存导出文件失败：{e}"))
 }

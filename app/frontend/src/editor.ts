@@ -220,7 +220,9 @@ export interface EditorHandle {
   snapshot(): EditorSnapshot;
   unchanged(snapshot: EditorSnapshot): boolean;
   /** Mark exactly the version written to disk, preserving edits made during IO. */
-  markSaved(snapshot?: EditorSnapshot, appliedEol?: string): void;
+  markSaved(snapshot?: EditorSnapshot, appliedEol?: string, diskText?: string): void;
+  /** CodeMirror normalized a bare CR into a line break missing from the file index. */
+  normalizedLines(): boolean;
   /** Replace the whole buffer (encoding re-decode re-render); marks dirty. */
   replaceText(text: string): void;
   /** Reconfigure only the language extension — keeps undo history + scroll. */
@@ -312,6 +314,7 @@ export async function openEditable(opts: OpenEditableOpts): Promise<EditorHandle
   opts.onInvalid?.(invalidCount);
 
   let dirty = false;
+  let normalized = /\r(?!\n)/.test(text);
   let eol = (opts.info.eol || "lf").toUpperCase();
   let saved: EditorSnapshot;
   // Language lives in a Compartment so a mode switch reconfigures it in place —
@@ -558,7 +561,9 @@ export async function openEditable(opts: OpenEditableOpts): Promise<EditorHandle
     isDirty: () => dirty,
     snapshot,
     unchanged: (before) => before.doc === view.state.doc && before.eol === eol,
-    markSaved: (before = snapshot(), appliedEol = before.eol) => {
+    normalizedLines: () => normalized,
+    markSaved: (before = snapshot(), appliedEol = before.eol, diskText = "") => {
+      normalized = /\r(?!\n)/.test(diskText);
       saved = { doc: before.doc, eol: appliedEol.toUpperCase() };
       if (eol === before.eol) eol = saved.eol;
       refreshDirty();

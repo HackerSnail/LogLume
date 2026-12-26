@@ -19,8 +19,6 @@ use lumelog_core::doc::save::save_text_at_revision;
 use lumelog_core::doc::{AppendOutcome, DocFile, EolStyle, OverwritePolicy, SaveOptions};
 use lumelog_core::encoding::EncodingLabel;
 use lumelog_core::search::{search_stream, Mode, SearchQuery};
-use lumelog_core::filter::LineFilter;
-use lumelog_core::export;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager};
 
@@ -370,7 +368,7 @@ pub async fn doc_tail_append(app: AppHandle, doc_id: u64) -> Result<TailAppendJs
 /// Decode `[line_start, line_start+line_count)` and stream it to the front end.
 /// `char_map` stays core-side (the front end renders text only).
 #[tauri::command]
-pub fn doc_chunk(
+pub async fn doc_chunk(
     state: tauri::State<'_, AppDocs>,
     doc_id: u64,
     line_start: u32,
@@ -381,30 +379,33 @@ pub fn doc_chunk(
     let doc_arc = state
         .get(doc_id)
         .ok_or_else(|| IpcError::new("unknown_doc", format!("no document {doc_id}")))?;
-    let mut doc = doc_arc
-        .lock()
-        .map_err(|_| IpcError::new("io", "document mutex poisoned"))?;
-    if line_count > MAX_CHUNK_LINES {
-        return Err(IpcError::new(
-            "invalid_argument",
-            format!("line_count {line_count} exceeds chunk cap {MAX_CHUNK_LINES}"),
-        ));
-    }
-    let (first, count) = (line_start as usize, line_count as usize);
-    let chunk = if preview.unwrap_or(false) {
-        doc.preview_at(first, count, PREVIEW_BYTES.min(count.saturating_mul(PREVIEW_LINE_BYTES)))
-    } else {
-        doc.text_at(first, count)
-    }.map_err(IpcError::from_core)?;
-    on_data
-        .send(ChunkPayload {
-            start_line: first as u64,
-            text: chunk.text,
-            invalid_count: chunk.invalid_count as u64,
-            clipped: chunk.clipped,
-        })
-        .map_err(|e| IpcError::new("io", e.to_string()))?;
-    Ok(())
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut doc = doc_arc
+            .lock()
+            .map_err(|_| IpcError::new("io", "document mutex poisoned"))?;
+        if line_count > MAX_CHUNK_LINES {
+            return Err(IpcError::new(
+                "invalid_argument",
+                format!("line_count {line_count} exceeds chunk cap {MAX_CHUNK_LINES}"),
+            ));
+        }
+        let (first, count) = (line_start as usize, line_count as usize);
+        let chunk = if preview.unwrap_or(false) {
+            doc.preview_at(first, count, PREVIEW_BYTES.min(count.saturating_mul(PREVIEW_LINE_BYTES)))
+        } else {
+            doc.text_at(first, count)
+        }.map_err(IpcError::from_core)?;
+        drop(doc);
+        on_data
+            .send(ChunkPayload {
+                start_line: first as u64,
+                text: chunk.text,
+                invalid_count: chunk.invalid_count as u64,
+                clipped: chunk.clipped,
+            })
+            .map_err(|e| IpcError::new("io", e.to_string()))?;
+        Ok(())
+    }).await.map_err(|e| IpcError::new("io", format!("读取文档失败：{e}")))?
 }
 
 /// Persist a snapshot of the editor. IO and re-indexing run outside the UI
@@ -818,12 +819,6 @@ pub fn dbc_import(
 /// Frames flushed to the front end per `can_parse` `on_batch` message (spec §9
 /// "每 ≤2ms 或 4096 条聚合" — bounded well under a storm; tuned for smooth table fill).
 const PARSE_BATCH: usize = 512;
-/// Cap on how many kept lines carry cu16 highlight ranges over one `filter_run`
-/// (spec §3.1). Beyond it, kept lines still count and stream but with empty
-/// `ranges` and `truncated=true`, so a pathological "matches almost everything"
-/// scan degrades the highlight instead of ballooning memory.
-const HIT_RANGE_CAP: usize = 50_000;
-
 /// Split one `chunk_at` window into `(1-based line number, text)` pairs, dropping
 /// the window's trailing terminator so the split yields `count` lines, not a
 /// trailing empty one. Shared by the streaming reader and the line-order test.
@@ -1173,113 +1168,6 @@ pub fn can_decode_snippet(
     }
 }
 
-/// Drain decoded `(1-based line, text)` pairs through `lf`, emitting kept lines
-/// (include-match cu16 ranges, capped at `cap` lines) in `PARSE_BATCH` groups.
-/// `cancelled` is checked per line so a huge scan stops promptly. Pure over the
-/// iterator so it is unit-testable with a `Vec` (the command feeds `DocLines`).
-fn scan_filter<I: Iterator<Item = Line>>(
-    lines: I,
-    lf: &LineFilter,
-    emit: &mut dyn FnMut(Vec<LineHit>),
-    cancelled: &dyn Fn() -> bool,
-    cap: usize,
-) -> FilterStats {
-    let mut batch: Vec<LineHit> = Vec::new();
-    let (mut kept, mut scanned) = (0u64, 0u64);
-    let mut ranges_emitted = 0usize;
-    let mut truncated = false;
-    for (line1, text) in lines {
-        if cancelled() {
-            break;
-        }
-        scanned += 1;
-        if let Some(ranges) = lf.keep(line1 - 1, &text) {
-            kept += 1;
-            let out = if ranges.is_empty() {
-                Vec::new()
-            } else if ranges_emitted < cap {
-                ranges_emitted += 1;
-                ranges.into_iter().map(Cu16RangeJson::from).collect()
-            } else {
-                truncated = true;
-                Vec::new()
-            };
-            batch.push(LineHit { line: line1 - 1, ranges: out });
-            if batch.len() >= PARSE_BATCH {
-                emit(std::mem::take(&mut batch));
-            }
-        }
-    }
-    if !batch.is_empty() {
-        emit(batch);
-    }
-    FilterStats { kept, scanned, truncated }
-}
-
-/// Stream a multi-condition AND line filter (spec §6.4). Async-off-main-thread
-/// like `can_parse`: the synchronous prologue validates the doc and compiles the
-/// conditions (a bad pattern rejects with `invalid_pattern` before any stream),
-/// then a blocking task scans the whole file while the command returns `req_id`
-/// immediately — so Stop works mid-flight, batches render as they arrive, and the
-/// main thread is never tied up. Only kept line numbers + cu16 ranges cross IPC;
-/// line TEXT is fetched on demand via `doc_lines_at` (spec §3, never resident).
-#[tauri::command]
-#[allow(clippy::too_many_arguments)] // IPC: doc + conditions + case + time/lines + 2 channels + handles
-pub fn filter_run(
-    state: tauri::State<'_, AppDocs>,
-    app: AppHandle,
-    doc_id: u64,
-    conditions: Vec<FilterCondition>,
-    case_sensitive: bool,
-    time: Option<TimeSpecJson>,
-    line_from: Option<u64>,
-    line_to: Option<u64>,
-    on_batch: Channel<Vec<LineHit>>,
-    on_done: Channel<FilterStats>,
-) -> Result<u64, IpcError> {
-    let (req_id, cancel) = state.begin_search();
-    let fail = |e: IpcError| {
-        state.end_search(req_id);
-        e
-    };
-    let doc_arc = match state.get(doc_id) {
-        Some(a) => a,
-        None => return Err(fail(IpcError::new("unknown_doc", format!("no document {doc_id}")))),
-    };
-    let specs: Vec<_> = conditions.iter().map(|c| c.to_core()).collect();
-    let line_range = match (line_from, line_to) {
-        (Some(a), Some(b)) => Some((a, b)),
-        _ => None,
-    };
-    let time_core = time.as_ref().map(|t| t.to_core());
-    if specs.is_empty() && time_core.is_none() && line_range.is_none() {
-        // No axis supplied: defensive no-op (the panel guards this), never fan
-        // out into a whole-file scan that keeps every line.
-        let _ = on_done.send(FilterStats {
-            kept: 0,
-            scanned: 0,
-            truncated: false,
-        });
-        state.end_search(req_id);
-        return Ok(req_id);
-    }
-    let lf = LineFilter::build(specs, case_sensitive, time_core, line_range)
-        .map_err(|e| fail(IpcError::from_core(e)))?;
-    tauri::async_runtime::spawn_blocking(move || {
-        let lines = DocLines::new(doc_arc);
-        let mut emit = |batch: Vec<LineHit>| {
-            // A send error means the front end detached; the per-line `cancelled`
-            // check drains the remainder rather than aborting the task.
-            let _ = on_batch.send(batch);
-        };
-        let cancelled = || cancel.load(Ordering::Relaxed);
-        let stats = scan_filter(lines, &lf, &mut emit, &cancelled, HIT_RANGE_CAP);
-        let _ = on_done.send(stats);
-        app.state::<AppDocs>().end_search(req_id);
-    });
-    Ok(req_id)
-}
-
 /// Ask an in-flight `filter_run` to stop (shares the generic cancel registry).
 #[tauri::command]
 pub fn filter_cancel(state: tauri::State<'_, AppDocs>, request_id: u64) -> Result<(), IpcError> {
@@ -1304,65 +1192,6 @@ fn open_export_target(doc: &Mutex<DocFile>, path: &str) -> Result<ExportFile, Ip
         doc.path().to_path_buf()
     };
     ExportFile::create(&source, Path::new(path))
-}
-
-/// Export the lines a filter/timeline/line-range selects, as raw source bytes
-/// (exact encoding + line endings), to `target_path` (spec §7.5). Async like
-/// `filter_run`: validate + create the file in the prologue, then scan+write on
-/// a blocking task and return `req_id` immediately so `export_cancel` works.
-/// Read/write errors are absorbed into `ExportStats::errored`; `on_done` always
-/// fires with the final tally.
-#[tauri::command]
-#[allow(clippy::too_many_arguments)] // IPC: doc + conditions + case + time/lines + path + 2 channels + handles
-pub fn export_lines(
-    state: tauri::State<'_, AppDocs>,
-    app: AppHandle,
-    doc_id: u64,
-    conditions: Vec<FilterCondition>,
-    case_sensitive: bool,
-    time: Option<TimeSpecJson>,
-    line_from: Option<u64>,
-    line_to: Option<u64>,
-    target_path: String,
-    on_progress: Channel<ExportProgress>,
-    on_done: Channel<ExportStatsJson>,
-) -> Result<u64, IpcError> {
-    let (req_id, cancel) = state.begin_search();
-    let fail = |e: IpcError| {
-        state.end_search(req_id);
-        e
-    };
-    let doc_arc = match state.get(doc_id) {
-        Some(a) => a,
-        None => return Err(fail(IpcError::new("unknown_doc", format!("no document {doc_id}")))),
-    };
-    let specs: Vec<_> = conditions.iter().map(|c| c.to_core()).collect();
-    let line_range = match (line_from, line_to) {
-        (Some(a), Some(b)) => Some((a, b)),
-        _ => None,
-    };
-    let time_core = time.as_ref().map(|t| t.to_core());
-    let lf = LineFilter::build(specs, case_sensitive, time_core, line_range)
-        .map_err(|e| fail(IpcError::from_core(e)))?;
-    let mut output = open_export_target(&doc_arc, &target_path).map_err(fail)?;
-    tauri::async_runtime::spawn_blocking(move || {
-        // Export holds the doc lock for the WHOLE run (coarser than filter_run /
-        // can_parse, which lock per chunk via DocLines): the main thread stays
-        // free and `export_cancel` — via the separate cancel registry — still stops
-        // it promptly. Reads of the same doc block until the export finishes.
-        let mut doc = doc_arc.lock().unwrap_or_else(|p| p.into_inner());
-        let mut prog = |written: u64| {
-            let _ = on_progress.send(ExportProgress { written });
-        };
-        let mut stats: ExportStatsJson = export::run(
-            &mut doc, &lf, &mut output.writer, &mut prog, &|| cancel.load(Ordering::Relaxed),
-        ).into();
-        drop(doc);
-        stats.output_message = output.complete(stats.cancelled, &mut stats.errored);
-        let _ = on_done.send(stats);
-        app.state::<AppDocs>().end_search(req_id);
-    });
-    Ok(req_id)
 }
 
 /// Ask an in-flight `export_lines` to stop (shares the generic cancel registry).
@@ -2279,6 +2108,21 @@ mod script_cmd_tests {
 #[cfg(test)]
 mod filter_run_tests {
     use super::*;
+    use lumelog_core::filter::{LineFilter, ScanOptions};
+
+    // Keep the original IPC contract tests against the actual streamed scanner.
+    fn scan_filter(
+        lines: impl Iterator<Item = Line>, lf: &LineFilter, emit: &mut dyn FnMut(Vec<LineHit>),
+        cancelled: &dyn Fn() -> bool, cap: usize,
+    ) -> FilterStats {
+        let text: String = lines.map(|(_, s)| s + "\n").collect();
+        let options = ScanOptions { highlight_limit: cap, ..Default::default() };
+        let stats = lf.scan_text(&text, options, |r| {
+            emit(vec![LineHit { line: r.line, ranges: r.ranges.into_iter().map(Into::into).collect() }]);
+            Ok(())
+        }, |_| {}, cancelled).unwrap();
+        FilterStats { kept: stats.matched, scanned: stats.scanned, truncated: stats.truncated }
+    }
     use lumelog_core::filter::{CondKind, CondMode, CondSpec, TimeFormat, TimeSpec};
 
     fn lines(text: &str) -> Vec<Line> {
@@ -2518,7 +2362,7 @@ fn gather_lines(doc: &mut DocFile, indices: &[u32]) -> Result<LineContentPayload
 /// the original line numbers currently shown, and text flows back over a
 /// channel like `doc_chunk`.
 #[tauri::command]
-pub fn doc_lines_at(
+pub async fn doc_lines_at(
     state: tauri::State<'_, AppDocs>,
     doc_id: u64,
     indices: Vec<u32>,
@@ -2528,12 +2372,15 @@ pub fn doc_lines_at(
         Some(a) => a,
         None => return Err(IpcError::new("unknown_doc", format!("no document {doc_id}"))),
     };
-    let mut doc = doc_arc
-        .lock()
-        .map_err(|_| IpcError::new("io", "document mutex poisoned"))?;
-    let payload = gather_lines(&mut doc, &indices)?;
-    let _ = on_data.send(payload);
-    Ok(())
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut doc = doc_arc
+            .lock()
+            .map_err(|_| IpcError::new("io", "document mutex poisoned"))?;
+        let payload = gather_lines(&mut doc, &indices)?;
+        drop(doc);
+        on_data.send(payload).map_err(|e| IpcError::new("io", e.to_string()))?;
+        Ok(())
+    }).await.map_err(|e| IpcError::new("io", format!("读取文档失败：{e}")))?
 }
 
 #[cfg(test)]

@@ -1,0 +1,115 @@
+/* The application can have a file list and an inspector on either side.
+ * Wrap to the width of the document, independently of the window. */
+.line-query {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  font: 12px/1.4 var(--font-ui);
+  color: var(--fg);
+  container: line-query / inline-size;
+}
+.line-query [hidden], .line-query .q-tally:empty { display: none; }
+.line-query button { white-space: nowrap; padding-inline: 6px; }
+.line-query select { padding-inline: 5px; }
+.line-query input[type="text"], .line-query select { min-width: 0; }
+.line-query label, .q-context {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  white-space: nowrap;
+}
+.line-query input[type="checkbox"] { margin: 0; }
+.q-controls {
+  min-height: 64px;
+  overflow: auto;
+  padding: 6px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.q-controls > * { flex-shrink: 0; }
+.q-head, .q-options, .q-scope > div, .q-preset-store, .q-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+}
+.q-head strong { font-size: 13px; margin-right: 4px; white-space: nowrap; }
+.q-head select { max-width: min(200px, 45%); }
+.q-head [data-action="close"], .query-cond button, .q-foot [data-action="prev"], .q-foot [data-action="next"] {
+  width: 25px;
+  padding: 0;
+  font-size: 16px;
+  line-height: 1;
+}
+.q-source, .q-notice { color: color-mix(in srgb, var(--fg) 72%, var(--bg-panel)); }
+.q-source { margin-left: auto; white-space: nowrap; }
+.q-preset-store { padding: 6px 8px; background: var(--accent-soft); border-radius: var(--r-sm); }
+.q-preset-store input { flex: 1 1 132px; }
+.query-conds { display: grid; gap: 4px; }
+.query-cond {
+  display: grid;
+  grid-template-columns: 67px 67px minmax(32px, 1fr) 25px;
+  align-items: center;
+  gap: 5px;
+}
+.query-cond input { font-size: 13px; }
+.q-options { gap: 4px 12px; }
+.q-options [data-action="add"], .q-foot [data-action="expand"], .q-foot [data-action="export"] { color: var(--accent); }
+.q-options [aria-expanded="true"] { background: var(--accent-soft); color: var(--accent); }
+.q-context input { width: 5.7ch; text-align: center; padding-inline: 2px; font-variant-numeric: tabular-nums; }
+.q-scope { display: grid; gap: 5px; padding-top: 6px; border-top: 1px solid var(--border); }
+.q-scope [data-key="from"], .q-scope [data-key="to"] { width: 11ch; }
+.q-time input { flex: 1 1 130px; }
+.q-time [data-key="extract"] { flex-basis: 240px; }
+.q-foot {
+  flex: 0 0 auto;
+  gap: 2px;
+  padding: 5px 10px;
+  border-top: 1px solid var(--border);
+}
+.q-controls[hidden] + .q-foot { border: 0; }
+.q-foot [data-action="run"], .q-preset-store [data-action="store"] {
+  background: var(--accent);
+  color: var(--bg);
+  min-width: 54px;
+  font-weight: 600;
+}
+.q-foot [data-action="run"]:hover, .q-preset-store [data-action="store"]:hover {
+  background: color-mix(in srgb, var(--accent) 90%, var(--fg));
+}
+.q-foot [data-action="stop"], .line-query .q-error { color: var(--danger); }
+.q-foot [data-action="clear"] { color: color-mix(in srgb, var(--fg) 78%, var(--bg-panel)); }
+.q-tally {
+  font-variant-numeric: tabular-nums;
+  padding: 0 5px;
+  white-space: nowrap;
+  max-width: 100%;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.q-tally.q-outdated { color: var(--muted); }
+.q-foot [data-action="copy"], .q-foot [data-action="export"] { margin-left: auto; }
+.q-foot [data-action="copy"]:not([hidden]) ~ [data-action="export"] { margin-left: 0; }
+.q-notice { padding: 1px 10px 6px; overflow-wrap: anywhere; max-height: 5em; flex: 0 0 auto; overflow: auto; }
+.line-query progress { accent-color: var(--accent); width: 100%; height: 4px; flex: none; }
+.list-context .list-gutter { box-shadow: inset 2px 0 var(--border); }
+.list-query-match .list-gutter { box-shadow: inset 3px 0 var(--accent); color: var(--accent); }
+.cm-line.cm-query-match { background-color: var(--accent-soft); }
+.cm-line.cm-query-context { box-shadow: inset 2px 0 var(--border); }
+.cm-line.cm-query-current { box-shadow: inset 3px 0 var(--accent); background-color: var(--accent-soft); }
+@container line-query (max-width: 535px) {
+  .q-controls { padding-inline: 6px; }
+  .q-head, .q-options { gap: 3px 6px; }
+  .q-source { order: 1; margin-left: 0; }
+  .q-head [data-action="reset"] { margin-left: auto; }
+  .q-foot { padding-inline: 6px; }
+  .line-query button { padding-inline: 4px; }
+}
+@container line-query (max-width: 300px) {
+  .query-cond { grid-template-columns: 1fr 1fr 25px; }
+  .query-cond input { grid-row: 2; grid-column: 1 / -1; }
+  .query-cond button { grid-row: 1; grid-column: 3; }
+}

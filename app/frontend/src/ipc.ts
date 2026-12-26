@@ -151,7 +151,10 @@ export interface LineHit {
 export interface FilterStats {
   kept: number;
   scanned: number;
+  selected: number;
   truncated: boolean;
+  batches: number;
+  cancelled: boolean;
 }
 
 /** One requested line's decoded text (Rust `IndexedText`, from `doc_lines_at`). */
@@ -402,6 +405,7 @@ function runWithProgress<R, P extends { requestId: number }>(
   args: Record<string, unknown>,
   onProgress: (progress: P) => void,
   signal?: AbortSignal,
+  abortJob: (id: number) => Promise<void> = searchCancel,
 ): Promise<R> {
   const ch = new Channel<P>();
   let requestId: number | undefined;
@@ -410,7 +414,7 @@ function runWithProgress<R, P extends { requestId: number }>(
   const cancel = () => {
     if (!sent && requestId !== undefined) {
       sent = true;
-      void searchCancel(requestId).catch(() => {});
+      void abortJob(requestId).catch(() => {});
     }
   };
   ch.onmessage = (progress) => {
@@ -742,7 +746,7 @@ export function canDecodeSnippet(args: {
 }
 
 /** Timeline timestamp format (M3 spec §3.1). */
-export type TimeFormat = "iso" | "epoch_s" | "epoch_ms";
+export type TimeFormat = "iso" | "clock" | "epoch_s" | "epoch_ms";
 
 /** A timeline constraint: a regex with a named group `ts` + a format + an
  *  optional `[from,to]` window (strings parsed by `format`). */
@@ -763,94 +767,109 @@ export interface ExportStats {
   errored: boolean;
 }
 
-/**
- * Stream a multi-condition AND line filter (spec §3.1). Kept lines arrive in
- * batches on `onBatch` (line number + cu16 highlight ranges only — never line
- * text); the tally arrives once on `onDone`. Resolves with the job id for
- * `filterCancel`. Optional `time` (timeline axis) / `lineFrom`/`lineTo`
- * (line-range degrade) AND-combine with `conditions`. Mirrors `canParse`.
- */
-export function filterRun(args: {
-  docId: number;
+export interface QuerySpec {
   conditions: FilterCondition[];
+  matchAny: boolean;
   caseSensitive: boolean;
-  time?: TimeSpec | null;
-  lineFrom?: number | null;
-  lineTo?: number | null;
-  onBatch: (h: LineHit[]) => void;
-  onDone: (s: FilterStats) => void;
-}): Promise<number> {
-  const batchCh = new Channel<LineHit[]>();
-  batchCh.onmessage = args.onBatch;
-  const doneCh = new Channel<FilterStats>();
-  doneCh.onmessage = args.onDone;
-  return call<number>("filter_run", {
-    docId: args.docId,
-    conditions: args.conditions,
-    caseSensitive: args.caseSensitive,
-    time: args.time ?? null,
-    lineFrom: args.lineFrom ?? null,
-    lineTo: args.lineTo ?? null,
-    onBatch: batchCh,
-    onDone: doneCh,
-  });
+  before: number;
+  after: number;
+  time?: TimeSpec;
+  lineFrom?: number;
+  lineTo?: number;
 }
 
-/** Ask an in-flight `filterRun` to stop. */
+export interface QueryRequest extends QuerySpec {
+  docId: number;
+  revision: number;
+  encoding: string;
+  /** Present for unsaved editor buffers only. */
+  text?: string;
+  eol?: string;
+}
+
+export interface QueryBatch {
+  sequence: number;
+  rows: [number, number][];
+  matches: [number, number][] | null;
+  highlights: LineHit[];
+}
+
+export interface QueryProgress extends RecordProgress {
+  scanned: number;
+  written: number;
+}
+
+/** Channel batches are ordered, but the terminal invoke can resolve before
+ * the last channel callback. Never install an incomplete or stale result. */
+export async function filterRun(
+  query: QueryRequest,
+  batch: (part: QueryBatch) => void,
+  progress: (state: QueryProgress) => void,
+  signal?: AbortSignal,
+): Promise<FilterStats> {
+  const ch = new Channel<QueryBatch>();
+  let next = 0;
+  let expected: number | undefined;
+  let failed = false;
+  let closed = false;
+  let finish!: () => void;
+  const arrived = new Promise<void>((resolve) => { finish = resolve; });
+  ch.onmessage = (part) => {
+    if (closed || failed || signal?.aborted) return;
+    if (part.sequence !== next) failed = true;
+    else {
+      try { batch(part); next++; } catch { failed = true; }
+    }
+    if (failed || (expected !== undefined && next >= expected)) finish();
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const summary = await runWithProgress<FilterStats, QueryProgress>(
+      "filter_run", { query, onBatch: ch }, progress, signal, filterCancel,
+    );
+    expected = summary.batches;
+    if (!failed && !summary.cancelled && !signal?.aborted && next < expected) {
+      signal?.addEventListener("abort", finish);
+      timer = setTimeout(finish, 10_000);
+      await arrived;
+    }
+    if (!summary.cancelled && !signal?.aborted && (failed || next !== expected)) {
+      throw new IpcError({ code: "io", message: "查询结果传输不完整，请重试" });
+    }
+    return summary;
+  } finally {
+    closed = true;
+    if (timer !== undefined) clearTimeout(timer);
+    signal?.removeEventListener("abort", finish);
+  }
+}
+
 export function filterCancel(requestId: number): Promise<void> {
   return call<void>("filter_cancel", { requestId });
 }
 
-/**
- * Fetch decoded text for a sparse set of original line indices (spec §3.2) —
- * the filtered read-only list's on-demand window loader. Text flows back over
- * a channel like `docChunk`.
- */
-export function docLinesAt(args: {
-  docId: number;
-  indices: number[];
-  onData: (p: { lines: IndexedText[]; invalidCount: number }) => void;
-}): Promise<void> {
-  const ch = new Channel<{ lines: IndexedText[]; invalidCount: number }>();
-  ch.onmessage = args.onData;
-  return call<void>("doc_lines_at", { docId: args.docId, indices: args.indices, onData: ch });
+/** Read a sparse page, rejecting missing or reordered content. */
+export async function docLinesAt(
+  docId: number, indices: number[],
+): Promise<{ lines: IndexedText[]; invalidCount: number }> {
+  if (!indices.length) return { lines: [], invalidCount: 0 };
+  const { ch, receive } = oneShotChannel<{ lines: IndexedText[]; invalidCount: number }>();
+  const page = await receive(call<void>("doc_lines_at", { docId, indices, onData: ch }));
+  if (page.lines.length !== indices.length || page.lines.some((line, i) => line.index !== indices[i])) {
+    throw new IpcError({ code: "io", message: "查询行位置已变化，请重新加载" });
+  }
+  return page;
 }
 
-/**
- * Export the lines the current filter/timeline/line-range selects, as raw source
- * bytes (exact encoding + line endings), to `targetPath` (spec §7.5). Progress
- * streams on `onProgress`, final tally on `onDone`; resolves with the job id for
- * `exportCancel`.
- */
-export function exportLines(args: {
-  docId: number;
-  conditions: FilterCondition[];
-  caseSensitive: boolean;
-  time?: TimeSpec | null;
-  lineFrom?: number | null;
-  lineTo?: number | null;
-  targetPath: string;
-  onProgress: (p: { written: number }) => void;
-  onDone: (s: ExportStats) => void;
-}): Promise<number> {
-  const progCh = new Channel<{ written: number }>();
-  progCh.onmessage = args.onProgress;
-  const doneCh = new Channel<ExportStats>();
-  doneCh.onmessage = args.onDone;
-  return call<number>("export_lines", {
-    docId: args.docId,
-    conditions: args.conditions,
-    caseSensitive: args.caseSensitive,
-    time: args.time ?? null,
-    lineFrom: args.lineFrom ?? null,
-    lineTo: args.lineTo ?? null,
-    targetPath: args.targetPath,
-    onProgress: progCh,
-    onDone: doneCh,
-  });
+export function exportLines(
+  query: QueryRequest,
+  targetPath: string,
+  progress: (state: QueryProgress) => void,
+  signal?: AbortSignal,
+): Promise<ExportStats> {
+  return runWithProgress("export_lines", { query, targetPath }, progress, signal, exportCancel);
 }
 
-/** Ask an in-flight `exportLines` to stop. */
 export function exportCancel(requestId: number): Promise<void> {
   return call<void>("export_cancel", { requestId });
 }

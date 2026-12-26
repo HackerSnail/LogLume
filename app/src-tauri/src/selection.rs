@@ -2,7 +2,7 @@
 //! revision before a modal opens, so a reload cannot silently change the rows.
 
 use crate::dto::IpcError;
-use crate::export_file::{same_path, ExportFile};
+use crate::export_file::{reject_open_target, ExportFile};
 use crate::state::AppDocs;
 use lumelog_core::doc::RecordSelection;
 use lumelog_core::error::CoreError;
@@ -131,20 +131,7 @@ fn export(
     mut progress: impl FnMut(u64, u64),
 ) -> Result<bool, IpcError> {
     let mut records = selection.prepare(docs)?;
-    for id in docs.ids() {
-        if id == selection.doc_id {
-            continue;
-        }
-        if let Some(doc) = docs.get(id) {
-            let other = doc.lock().map_err(|_| changed())?;
-            if !other.is_draft() && same_path(other.path(), path) {
-                return Err(IpcError::new(
-                    "invalid_argument",
-                    "目标文件已在其他标签打开，请另选路径",
-                ));
-            }
-        }
-    }
+    reject_open_target(docs, selection.doc_id, path)?;
     let mut output = ExportFile::create(records.path(), path)?;
     let total = records.bytes();
     let mut last = None;

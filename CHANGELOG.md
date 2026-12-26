@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-27 — 桌面按标签查询原文与草稿，提取故障前后文并按相同条件导出
+
+**Files:** `app/src-tauri/src/{query,commands,dto,export_file,selection,lib}.rs`、`app/frontend/src/{query,query.test,queryindex,queryindex.test,querymarks,querypanel,querypanel.test,ipc,ipc-doc.test,editor,editor.test,listview,listview-dom.test,main}.ts`、`app/frontend/src/{querypanel,styles}.css`、`README.md`、`docs/features.md`、`CHANGELOG.md`。
+**Why:** 原面板只支持已索引的只读文件，切标签会丢面板，导出还可能和编辑内容不同。现在磁盘任务独立读取已核对的快照，草稿、修改过的文档和单独 CR 规范化文本使用当前编辑器内容。行号与时间可同时限制，支持任一包含、排除、跨午夜、合并上下文、命名预设、命中间跳转与复制提取。按连续区间传输大批结果，校验批序与条数，视口内绘制文字高亮，停止或失败保留上次结果。修改、关闭、重载、切换编码或追加使过期结果失效。导出沿用同目录暂存并保护已打开的文档。同步修正双语默认快捷键表。
+**验证:** `disk_query_and_export_agree_even_before_the_main_index_completes`、`unsaved_editor_uses_buffer_content_and_selected_eol_and_protects_disk_input`、`querypanel.test.ts`、`queryindex.test.ts`、`ipc-doc.test.ts`、`editor.test.ts`、`listview-dom.test.ts` 等通过。Windows 独立 WebView2 调试窗口配测试文件选择器、剪贴板替身，复现并修复预设保存后未选中。UTF-16LE 跨午夜查询 2 条命中、4 条含上下文，排除行未带出，原字节导出、切标签、提取草稿、修改后 UTF-8 导出和失效清除通过。3,000,000 处命中可逆向跳到末条，取消保留原结果。停止导出保留旧文件，另存的 49,847 行与原输入前缀一致。4,294,967,460 字节日志在索引中查前 4 行并定位第 33,554,434 行，复制含上下文 3 行通过。三主题、286–585 px 面板无横向溢出。`cargo test --locked --workspace` 557 通过、1 个手动基准忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings`、前端 `npm run build`、`npm test`（409 例）通过。未测 macOS/Linux。文字高亮最多 5 万处，复制/提取限 16 MiB 和 10 万区间，导出不受这两项限制。
+
 ## 2026-12-27 — 日志多条件流式筛选、纳秒时间范围、故障上下文与命令行导出
 
 **Files:** `crates/lumelog-core/src/{filter,filter/scan,export,doc/source,doc/selection,doc/mod,bin/lumelog,bin/lumelog/filter}.rs`、`crates/lumelog-core/tests/cli_filter.rs`、`README.md`、`docs/features.md`、`CHANGELOG.md`。

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { docSelectionExport, docSelectionText, docLinePage, loadAllText, loadWindow, ocrImage, type ChunkPayload, type OcrProgress } from "./ipc";
+import { docLinesAt, filterRun, exportLines, type QueryRequest, type QueryBatch, docSelectionExport, docSelectionText, docLinePage, loadAllText, loadWindow, ocrImage, type ChunkPayload, type OcrProgress } from "./ipc";
 
 const ipc = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({
@@ -123,5 +123,82 @@ describe("document IPC payloads", () => {
     });
     await expect(loadWindow(7, 20, 1)).rejects.toThrow(/分块/);
     await expect(loadAllText(7, 10, 0)).rejects.toThrow(RangeError);
+  });
+});
+
+describe("line query IPC", () => {
+  const req: QueryRequest = {
+    docId: 3, revision: 13, encoding: "UTF-8", matchAny: false, caseSensitive: true, before: 0, after: 0,
+    conditions: [{ mode: "include", kind: "literal", text: "fault" }],
+  };
+  const part: QueryBatch = { rows: [[0, 1]], matches: null, highlights: [], sequence: 0 };
+  const stats = { kept: 2, selected: 2, scanned: 4, cancelled: false, batches: 1, truncated: false };
+
+  it("waits for late batches, ignores callbacks after completion and releases the timer", async () => {
+    vi.useFakeTimers();
+    const collect = vi.fn();
+    ipc.invoke.mockImplementation(async (_cmd, args) => {
+      setTimeout(() => args.onBatch.onmessage(part), 10);
+      setTimeout(() => args.onBatch.onmessage(part), 100);
+      return stats;
+    });
+    const pending = filterRun(req, collect, vi.fn());
+    expect(collect).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(120);
+    expect(await pending).toEqual(stats);
+    expect(collect).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("rejects reordered, repeated, malformed and lost batches", async () => {
+    vi.useFakeTimers();
+    for (const input of [[1], [0, 0], [0], []]) {
+      ipc.invoke.mockImplementation(async (_cmd, args) => {
+        for (const sequence of input) args.onBatch.onmessage({ ...part, sequence });
+        return stats;
+      });
+      const job = filterRun(req, () => { if (input.length === 1 && input[0] === 0) throw new Error("bad"); }, vi.fn());
+      const failure = expect(job).rejects.toThrow("查询结果传输不完整");
+      await vi.advanceTimersByTimeAsync(11000);
+      await failure;
+      expect(vi.getTimerCount()).toBe(0);
+    }
+  });
+
+  it("cancels queries and exports via their own command even before the first progress tick", async () => {
+    for (const exporting of [false, true]) {
+      ipc.invoke.mockClear();
+      const ctl = new AbortController();
+      const tick = vi.fn();
+      const batch = vi.fn();
+      ipc.invoke.mockImplementation(async (cmd, args) => {
+        if (cmd.endsWith("_cancel")) return;
+        ctl.abort();
+        args.onProgress.onmessage({ requestId: 32 });
+        args.onProgress.onmessage({ requestId: 32 });
+        args.onBatch?.onmessage(part);
+        return { ...stats, cancelled: true };
+      });
+      const done = exporting ? await exportLines(req, "out.log", tick, ctl.signal)
+        : await filterRun(req, batch, tick, ctl.signal);
+      expect(done.cancelled).toBe(true);
+      expect(ipc.invoke).toHaveBeenCalledTimes(2);
+      expect(ipc.invoke).toHaveBeenLastCalledWith(exporting ? "export_cancel" : "filter_cancel", { requestId: 32 });
+      expect(tick).not.toHaveBeenCalled();
+      expect(batch).not.toHaveBeenCalled();
+    }
+  });
+
+  it("rejects sparse pages with missing or misordered lines", async () => {
+    for (const received of [[2], [7, 2], [2, 7]]) {
+      ipc.invoke.mockImplementation(async (_cmd, args) => {
+        args.onData.onmessage({ lines: received.map((index) => ({ index, text: "x" })), invalidCount: 0 });
+      });
+      const page = docLinesAt(3, [2, 7]);
+      if (received.join(",") === "2,7") expect((await page).lines).toHaveLength(2);
+      else await expect(page).rejects.toThrow("查询行位置已变化");
+    }
+    expect(await docLinesAt(3, [])).toEqual({ lines: [], invalidCount: 0 });
+    expect(ipc.invoke).toHaveBeenCalledTimes(3);
   });
 });

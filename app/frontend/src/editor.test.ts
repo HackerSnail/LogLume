@@ -485,3 +485,46 @@ describe("Macro recording with several cursors", () => {
     handle.destroy();
   });
 });
+
+describe("line query editor integration", () => {
+  it("refers to editor rows for bare CR files until their normalized text is saved", async () => {
+    const prev = mockState.text;
+    mockState.text = "old\rnew\r\nlast";
+    const h = await mount("txt");
+    mockState.text = prev;
+    try {
+      expect(h.normalizedLines()).toBe(true);
+      expect(h.getText()).toBe("old\nnew\nlast");
+      h.markSaved();
+      expect(h.normalizedLines()).toBe(false);
+      h.markSaved(h.snapshot(), "LF", "a\rb");
+      expect(h.normalizedLines()).toBe(true);
+    } finally { h.destroy(); }
+  });
+
+  it("marks matches and context without changing the text and clears on the next edit", async () => {
+    const { QueryHits } = await import("./queryindex");
+    const { setEditorQuery } = await import("./querymarks");
+    const h = await mount("txt");
+    try {
+      h.replaceText("before\n🚗故障\nskip\nerror");
+      h.markSaved();
+      const hits = new QueryHits(true);
+      hits.add({
+        rows: [[0, 1], [3, 3]], matches: [[1, 1], [3, 3]], sequence: 0,
+        highlights: [{ line: 1, ranges: [{ cu16Start: 2, cu16Len: 2 }] }],
+      });
+      setEditorQuery(h.view, { hits, highlight: true, active: 1 }, true);
+      expect(h.view.state.selection.main.head).toBe(h.view.state.doc.line(2).from + 2);
+      expect(h.root.querySelector(".cm-query-context")?.textContent).toBe("before");
+      expect(h.root.querySelector(".cm-query-current .line-hl")?.textContent).toBe("故障");
+      expect(h.root.querySelector(".cm-query-match")?.textContent).toBe("error");
+      expect(h.isDirty()).toBe(false);
+      setEditorQuery(h.view, { hits, highlight: false, active: 3 }, true);
+      expect(h.root.querySelector(".line-hl")).toBeNull();
+      expect(h.root.querySelector(".cm-query-current")?.textContent).toBe("error");
+      h.view.dispatch({ changes: { from: 0, insert: "new\n" } });
+      expect(h.root.querySelector(".cm-query-current")).toBeNull();
+    } finally { h.destroy(); }
+  });
+});

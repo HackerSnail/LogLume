@@ -542,6 +542,7 @@ impl TimeSpecJson {
         TimeSpec {
             extract: self.extract_pattern.clone(),
             format: match self.format.as_str() {
+                "clock" => TimeFormat::Clock,
                 "epoch_s" => TimeFormat::EpochSec,
                 "epoch_ms" => TimeFormat::EpochMillis,
                 _ => TimeFormat::Iso,
@@ -557,7 +558,11 @@ impl TimeSpecJson {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportProgress {
+    pub request_id: u64,
+    pub scanned: u64,
     pub written: u64,
+    pub bytes: u64,
+    pub total: u64,
 }
 
 /// Terminal `export_lines` tally (`on_done`), mirroring core `ExportStats`.
@@ -847,6 +852,7 @@ mod timeline_export_dto_tests {
             to: Some("5".into()),
             keep_when_no_ts: true,
         };
+        assert_eq!(mk("clock").to_core().format, TimeFormat::Clock);
         assert_eq!(mk("epoch_ms").to_core().format, TimeFormat::EpochMillis);
         assert_eq!(mk("epoch_s").to_core().format, TimeFormat::EpochSec);
         assert_eq!(mk("iso").to_core().format, TimeFormat::Iso);

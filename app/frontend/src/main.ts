@@ -22,15 +22,11 @@ import {
   canParseBlf,
   canCancel,
   canDecodeSnippet,
-  filterRun,
-  filterCancel,
   docLinesAt,
   docSelectionText,
   type RecordSelection,
   searchRun,
   searchCancel,
-  exportLines,
-  exportCancel,
   exportCsv,
   exportJsonl,
   exportBlfCsv,
@@ -70,10 +66,7 @@ import {
   type IndexProgress,
   type FrameJson,
   type DbcInfo,
-  type FilterCondition,
-  type LineHit,
-  type IndexedText,
-  type TimeFormat,
+  type QuerySpec,
   type CanExportStats,
   type RecoveryEntry,
   syntaxPluginsList,
@@ -101,7 +94,6 @@ import {
 } from "./ipc";
 import { ParserPanel, RowStore } from "./parserpanel";
 import { PdfView, clampPage, stepZoom } from "./pdfview";
-import { pickTimelineInput, type TimelineSelection } from "./query";
 import { Debouncer, formatSavedAt, humanSize, RecoveryQueue } from "./recovery";
 import { confirmUnsaved, documentTitle, draftKey, isDraft, nextDraftName } from "./drafts";
 import { eventToAccel, DEFAULT_BINDINGS, mergeBindings, type ActionId } from "./keymap";
@@ -296,7 +288,7 @@ const tabs = new TabStrip(tabsEl, {
     if (extBarDocId !== null) hideExtBar(extBarDocId);
     const changed = modifiedDocs.get(id);
     if (changed) showExtBar(id, changed);
-    hideSearchPanel(); // stale hit rows belong to the previous doc — drop the panel
+    queries?.activate(id);
     saveSession();
     if (id >= 0 && blfView) {
       blfView = null; // switching to a real document leaves the BLF view
@@ -1022,6 +1014,10 @@ function openEditorContextMenu(e: MouseEvent, handle: EditorHandle): void {
     { label: "全选", hint: "Ctrl+A", icon: "i-select-all", run: selectAll },
     "sep",
     { label: "查找 / 替换…", hint: "Ctrl+F", icon: "i-search", run: () => handle.openSearch() },
+    { label: hasSel ? "用选中文字查询整行" : "打开行查询", icon: "i-search", run: () => {
+      const { from, to } = view.state.selection.main;
+      openQueryPanel(to - from <= 32_768 ? singleLineSelection(view.state.sliceDoc(from, to)) : undefined);
+    } },
     "sep",
     {
       label: "行操作",
@@ -1164,7 +1160,7 @@ function openListContextMenu(e: MouseEvent, list: ListView, docId: number): void
       items: aiMenuItems(logDoc, !!sel),
     },
     "sep",
-    { label: "打开查询面板（过滤 / 高亮）", icon: "i-search", run: () => openQueryPanel() },
+    { label: singleLineSelection(selectedText) ? "用选中文字查询整行" : "打开行查询", icon: "i-search", run: () => openQueryPanel(singleLineSelection(selectedText)) },
     {
       label: "跟随尾部",
       icon: "i-follow",
@@ -3944,7 +3940,7 @@ async function reloadDocFromDisk(docId: number, path: string, discard?: EditorSn
         const scroll = handle.view.scrollDOM.scrollTop;
         const sel = handle.view.state.selection.main;
         handle.replaceText(content.text);
-        handle.markSaved(handle.snapshot(), info.eol);
+        handle.markSaved(handle.snapshot(), info.eol, content.text);
         const len = handle.view.state.doc.length;
         handle.view.dispatch({
           selection: { anchor: Math.min(sel.anchor, len), head: Math.min(sel.head, len) },
@@ -3963,15 +3959,12 @@ async function reloadDocFromDisk(docId: number, path: string, discard?: EditorSn
     }
     indexing.delete(docId);
     pendingTail.delete(docId);
-    queryHits.delete(docId);
-    queryCursor.delete(docId);
-    lastQuery.delete(docId);
+    queries?.invalidate(docId);
     canStores.delete(docId);
     cancelRecovery(docId);
     clearExternalWarning(docId);
     syncStatus(docId);
     if (tabs.active()?.info.docId === docId) {
-      hideSearchPanel();
       refreshPanels();
     } else refreshSidebar();
     toastMsg(`已重新加载：${basenameOf(path)}`);
@@ -4026,6 +4019,7 @@ async function mountDoc(info: DocInfo, path: string): Promise<void> {
     onDirty: () => tabs.refreshDirty(info.docId),
     onEdit: () => {
       if (!editorRef) return;
+      queries?.invalidate(info.docId, true);
       state.totalLines = editorRef.view.state.doc.lines;
       if (editorRef.isDirty()) scheduleRecovery(info.docId);
       else cancelRecovery(info.docId);
@@ -4086,7 +4080,7 @@ function mountList(info: DocInfo, path: string): void {
     totalLines: () => docStates.get(info.docId)?.totalLines ?? 0,
     indexedLines: () => indexed.get(info.docId) ?? docStates.get(info.docId)?.totalLines ?? 0,
     loadWindow: (start, count) => loadWindow(info.docId, start, count),
-    loadLines: (indices) => fetchLines(info.docId, indices),
+    loadLines: (indices) => docLinesAt(info.docId, indices),
     onInvalidCount: (n) => {
       // §5.4: every fetched window reports its unmappable count; keep the
       // status-bar ⚠ in sync (only repaint if this doc is the shown one).
@@ -4229,6 +4223,7 @@ function afterSave(
   // A one-line file has no detectable EOL. Keep the user's choice for typing.
   const applied = snapshot.eol.toUpperCase() === "MIXED" ? "CRLF" : snapshot.eol;
   handle.markSaved(snapshot, applied);
+  queries?.invalidate(docId);
   ds.eol = handle.eol();
   ds.totalLines = handle.view.state.doc.lines;
   indexed.set(docId, info.totalLines ?? info.lineCountEstimate);
@@ -4335,7 +4330,7 @@ async function changeEncoding(label: string): Promise<void> {
       const scroll = handle.view.scrollDOM.scrollTop;
       handle.replaceText(content.text);
       handle.setEol(ds.eol);
-      handle.markSaved();
+      handle.markSaved(handle.snapshot(), ds.eol, content.text);
       const len = handle.view.state.doc.length;
       handle.view.dispatch({ selection: {
         anchor: Math.min(selection.anchor, len), head: Math.min(selection.head, len),
@@ -4347,11 +4342,8 @@ async function changeEncoding(label: string): Promise<void> {
       list.invalidate(false);
       list.setView(null, false, false);
       list.clearSelection();
-      if (queryHits.has(docId)) toastMsg("编码已变更，请重新应用查询");
-      queryHits.delete(docId);
-      queryCursor.delete(docId);
-      lastQuery.delete(docId);
     }
+    queries?.invalidate(docId);
     if (docId === tabs.active()?.info.docId) {
       syncStatus(docId);
       updateInspector(docId);
@@ -4500,9 +4492,7 @@ function removeDocument(docId: number): void {
   canStores.delete(docId);
   canSources.delete(docId);
   canFilters.delete(docId); // a closed doc drops its table; the panel is rebuilt on demand
-  queryHits.delete(docId); // drop the doc's filter hits/cursor (spec §4.1) — else a
-  queryCursor.delete(docId); // late `filter_run` onDone repopulates a closed, never-reused id
-  lastQuery.delete(docId);
+  queries?.drop(docId);
   refreshPanels(); // after the maps drop, so a closed doc leaves the sidebar
   void docClose(docId).catch(() => {}); // release the shell-side doc (I5)
   saveSession();
@@ -4613,6 +4603,7 @@ async function handleReadonlyAppend(docId: number, path: string): Promise<void> 
     ds.eol = r.eol;
     ds.totalLines = r.totalLines;
     indexed.set(docId, r.totalLines);
+    queries?.invalidate(docId);
     list.refreshTail(previous);
     const st = followStates.get(docId);
     if (st?.on && !st.paused) list.scrollToBottom();
@@ -4643,165 +4634,34 @@ async function handleReadonlyAppend(docId: number, path: string): Promise<void> 
   }
 }
 
-// ---- Query panel: multi-condition line filter + highlight (M3 spec §4.1).
-// This replaces the M1 single-box read-only search (Ctrl+Shift+F). The panel
-// drives `filter_run` (AND of include/exclude × literal/regex, case toggle);
-// "过滤到命中行" toggles subset rendering, "高亮命中" overlays cu16 ranges, and
-// F3/Shift+F3 cycle hits. `search_run` stays registered on the shell but is no
-// longer the front-end path (plan Ruling: a single filter_run include-condition
-// subsumes it).
+// Load the line-query controls and editor marks on first use.
+let queries: import("./querypanel").QueryWorkspace | undefined;
 
-const queryHits = new Map<number, LineHit[]>();
-const queryCursor = new Map<number, number>();
-/** Conditions behind the last applied query per doc — the AI "summarize query"
- *  scenario must describe what was actually run, not what the panel shows now. */
-interface LastQuery {
-  conditions: FilterCondition[];
-  caseSensitive: boolean;
-  sel: TimelineSelection;
-}
-const lastQuery = new Map<number, LastQuery>();
-// One scan at a time across all docs — an intentional v1 global mutex (a second
-// concurrent scan would fight over the single Stop/`queryReqId` affordance).
-let queryBusy = false;
-let queryReqId: number | null = null;
-let queryKind: "scan" | "export" = "scan"; // which command the shared Stop button cancels
-
-/** Promise wrapper over the channel-based `doc_lines_at` (the subset view's loader). */
-function fetchLines(
-  docId: number,
-  indices: number[],
-): Promise<{ lines: IndexedText[]; invalidCount: number }> {
-  return new Promise((resolve, reject) => {
-    if (indices.length === 0) {
-      resolve({ lines: [], invalidCount: 0 });
-      return;
-    }
-    docLinesAt({ docId, indices, onData: (p) => resolve(p) }).catch(reject);
-  });
-}
-
-function addCondRow(conds: HTMLElement, onEnter: () => void): void {
-  const row = document.createElement("div");
-  row.className = "query-cond";
-  const mk = (opts: [string, string][], role: string): HTMLSelectElement => {
-    const s = document.createElement("select");
-    s.dataset.role = role;
-    for (const [v, t] of opts) {
-      const o = document.createElement("option");
-      o.value = v;
-      o.textContent = t;
-      s.append(o);
-    }
-    return s;
-  };
-  const mode = mk([["include", "包含"], ["exclude", "排除"]], "mode");
-  const kind = mk([["literal", "字面"], ["regex", "正则"]], "kind");
-  const inp = document.createElement("input");
-  inp.type = "text";
-  inp.placeholder = "文本 / 正则";
-  inp.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !isIMEEvent(e)) onEnter();
-  });
-  const del = document.createElement("button");
-  del.type = "button";
-  del.textContent = "×";
-  del.addEventListener("click", () => row.remove());
-  row.append(mode, kind, inp, del);
-  conds.append(row);
-}
-
-function collectConditions(conds: HTMLElement): FilterCondition[] {
-  const out: FilterCondition[] = [];
-  for (const child of Array.from(conds.children) as HTMLElement[]) {
-    const mode = child.querySelector('[data-role="mode"]') as HTMLSelectElement | null;
-    const kind = child.querySelector('[data-role="kind"]') as HTMLSelectElement | null;
-    const inp = child.querySelector("input") as HTMLInputElement | null;
-    const text = (inp?.value ?? "").trim();
-    if (text === "") continue;
-    out.push({
-      mode: mode?.value === "exclude" ? "exclude" : "include",
-      kind: kind?.value === "regex" ? "regex" : "literal",
-      text,
-    });
-  }
-  return out;
-}
-
-async function applyQuery(
-  statusEl: HTMLElement,
-  stopBtn: HTMLButtonElement,
-  conditions: FilterCondition[],
-  caseSensitive: boolean,
-  hideNon: boolean,
-  highlight: boolean,
-  sel: TimelineSelection,
-): Promise<void> {
-  const a = tabs.active();
-  if (!a) return;
-  const docId = a.info.docId;
-  const list = lists.get(docId);
-  if (sel.error) {
-    toastMsg(sel.error);
+function openQueryPanel(initial?: string): void {
+  const id = tabs.active()?.info.docId;
+  if (id === undefined || !docStates.has(id)) {
+    toastMsg("请先打开一个文档");
     return;
   }
-  const hasAxis =
-    conditions.length > 0 || sel.time !== undefined || sel.lineFrom !== undefined || sel.lineTo !== undefined;
-  if (!hasAxis) {
-    toastMsg("请至少添加一条条件或时间/行号约束");
-    return;
-  }
-  if (!list) {
-    toastMsg("仅只读大文件视图支持行过滤");
-    return;
-  }
-  if (queryBusy) {
-    toastMsg("查询进行中，请稍候…");
-    return;
-  }
-  queryBusy = true;
-  queryKind = "scan";
-  queryReqId = null;
-  stopBtn.disabled = false;
-  statusEl.textContent = "扫描中…";
-  const hits: LineHit[] = [];
-  const finish = (text: string) => {
-    queryBusy = false;
-    queryReqId = null;
-    stopBtn.disabled = true;
-    statusEl.textContent = text;
-  };
-  try {
-    // Resolves as soon as the shell has validated + spawned the worker; batches
-    // keep streaming on the channels afterward (gives us the id for Stop).
-    queryReqId = await filterRun({
-      docId,
-      conditions,
-      caseSensitive,
-      time: sel.time ?? null,
-      lineFrom: sel.lineFrom ?? null,
-      lineTo: sel.lineTo ?? null,
-      onBatch: (b) => {
-        hits.push(...b);
-        statusEl.textContent = `已命中 ${hits.length} 行…`;
+  void import("./querypanel").then(({ QueryWorkspace }) => {
+    if (tabs.active()?.info.docId !== id || !docStates.has(id)) return;
+    queries ??= new QueryWorkspace({
+      panel: document.getElementById("search-panel")!,
+      doc: (key) => {
+        const state = docStates.get(key);
+        return state ? { ...state, editor: editors.get(key), list: lists.get(key) } : null;
       },
-      onDone: (s) => {
-        if (!docStates.has(docId)) {
-          finish("查询已取消"); // doc closed mid-scan: don't repopulate leaked state
-          return;
-        }
-        queryHits.set(docId, hits);
-        queryCursor.set(docId, hits.length ? 0 : -1);
-        lastQuery.set(docId, { conditions, caseSensitive, sel });
-        list.setView(hits, hideNon, highlight);
-        finish(`命中 ${s.kept}/${s.scanned} 行` + (s.truncated ? "（高亮已截断）" : ""));
-      },
+      create: newDraft,
+      copy: (text) => navigator.clipboard.writeText(text),
+      toast: toastMsg,
+      confirm: (question) => ask(question, { title: "行查询", kind: "warning" }),
     });
-    if (!queryBusy) queryReqId = null; // onDone already ran (empty/tiny scan beat the resolve)
-  } catch (err) {
-    reportError(err);
-    finish("查询失败");
-  }
+    queries.open(id, initial);
+  }).catch(reportError);
+}
+
+function singleLineSelection(text: string): string | undefined {
+  return text.length <= 32_768 && !/[\r\n]/.test(text) ? text : undefined;
 }
 
 // ---- AI log scenarios (opt-in egress; AI is off by default) -----------------
@@ -4818,7 +4678,7 @@ class BlockedReason extends Error {}
 
 /** Fetch these 0-based indices as 1-based `LogLine`s (skips unreadable ones). */
 async function loadLogLines(docId: number, indices: number[]): Promise<LogLine[]> {
-  const res = await fetchLines(docId, indices);
+  const res = await docLinesAt(docId, indices);
   if (res.lines.some((line) => line.sourceBytes != null)) {
     throw new BlockedReason("所选范围含超长行，无法发送完整内容，请缩小范围");
   }
@@ -4949,13 +4809,14 @@ async function buildErrorContext(docId: number, st: DocState): Promise<AiContext
 }
 
 /** Human-readable description of the applied query's conditions. */
-function describeQuery(q: LastQuery): string[] {
+function describeQuery(q: QuerySpec): string[] {
   const out = q.conditions.map((c) => {
     const mode = c.mode === "exclude" ? "排除" : "包含";
     const kind = c.kind === "regex" ? "（正则）" : "";
     return `${mode}${kind}「${c.text}」`;
   });
-  const t = q.sel.time;
+  if (q.matchAny) out.unshift("包含条件只需满足任一项，排除条件均生效");
+  const t = q.time;
   if (t) {
     const bounds = [t.from ? `从 ${t.from}` : "", t.to ? `到 ${t.to}` : ""].filter(Boolean).join("，");
     out.push(
@@ -4964,21 +4825,23 @@ function describeQuery(q: LastQuery): string[] {
       }`,
     );
   }
-  if (q.sel.lineFrom !== undefined && q.sel.lineTo !== undefined) {
-    out.push(`行号范围：${q.sel.lineFrom}–${q.sel.lineTo}`);
+  if (q.lineFrom !== undefined || q.lineTo !== undefined) {
+    out.push(`行号范围：${q.lineFrom ?? 1}–${q.lineTo ?? "末行"}`);
   }
   return out;
 }
 
 /** "按查询条件总结" — the applied query plus a bounded sample of its hits. */
 async function buildQueryContext(docId: number, st: DocState): Promise<AiContext> {
-  const hits = queryHits.get(docId);
-  const q = lastQuery.get(docId);
-  if (!hits || hits.length === 0 || !q) {
-    throw new BlockedReason("尚无查询命中：请先在查询面板应用条件");
+  const result = queries?.result(docId);
+  if (!result?.hits.matches.length) {
+    throw new BlockedReason("尚无查询命中，请先在查询面板应用条件");
   }
-  const indices = hits.slice(0, MAX_LINES).map((h) => h.line);
-  const lines = await loadLogLines(docId, indices);
+  const { spec: q, hits: { matches: hits } } = result;
+  const indices = Array.from({ length: Math.min(MAX_LINES, hits.length) }, (_, i) => hits.at(i));
+  const doc = editors.get(docId)?.view.state.doc;
+  const lines = doc ? indices.map((i) => ({ line: i + 1, text: doc.line(i + 1).text }))
+    : await loadLogLines(docId, indices);
   return buildQueryMessages({
     path: st.path,
     conditions: describeQuery(q),
@@ -5031,223 +4894,6 @@ async function runAiScenario(kind: AiScenario, note?: string): Promise<void> {
     if (err instanceof BlockedReason) aiPanel?.reportBlocked(err.message);
     else reportError(err);
   }
-}
-
-/** Export the currently-selected lines to `targetPath` (raw bytes, spec §7.5). */
-async function exportQuery(
-  statusEl: HTMLElement,
-  stopBtn: HTMLButtonElement,
-  conditions: FilterCondition[],
-  caseSensitive: boolean,
-  sel: TimelineSelection,
-  targetPath: string,
-): Promise<void> {
-  const a = tabs.active();
-  if (!a) return;
-  const docId = a.info.docId;
-  if (queryBusy) {
-    toastMsg("查询进行中，请稍候…");
-    return;
-  }
-  queryBusy = true;
-  queryKind = "export";
-  queryReqId = null;
-  stopBtn.disabled = false;
-  statusEl.textContent = "导出中…";
-  const finish = (text: string) => {
-    queryBusy = false;
-    queryReqId = null;
-    stopBtn.disabled = true;
-    statusEl.textContent = text;
-  };
-  try {
-    queryReqId = await exportLines({
-      docId,
-      conditions,
-      caseSensitive,
-      time: sel.time ?? null,
-      lineFrom: sel.lineFrom ?? null,
-      lineTo: sel.lineTo ?? null,
-      targetPath,
-      onProgress: (p) => {
-        statusEl.textContent = `导出中… ${p.written} 行`;
-      },
-      onDone: (s) => {
-        finish(exportResult(s, "行", targetPath));
-      },
-    });
-    if (!queryBusy) queryReqId = null;
-  } catch (err) {
-    reportError(err);
-    finish("导出失败");
-  }
-}
-
-function cycleHit(dir: number): void {
-  const a = tabs.active();
-  if (!a) return;
-  const hits = queryHits.get(a.info.docId);
-  if (!hits || hits.length === 0) {
-    toastMsg("尚无命中，请先应用查询");
-    return;
-  }
-  const list = lists.get(a.info.docId);
-  if (!list) {
-    toastMsg("仅只读大文件视图支持跳转");
-    return;
-  }
-  let c = (queryCursor.get(a.info.docId) ?? -1) + dir;
-  if (c < 0) c = hits.length - 1;
-  if (c >= hits.length) c = 0;
-  queryCursor.set(a.info.docId, c);
-  list.scrollToHit(c);
-}
-
-function openQueryPanel(): void {
-  const a = tabs.active();
-  if (!a) {
-    toastMsg("请先打开一个文档");
-    return;
-  }
-  const panel = document.getElementById("search-panel");
-  if (!panel) return;
-  if (queryBusy && panel.childElementCount > 0) {
-    // A scan is running: re-show the live panel so its Stop/status stay bound
-    // rather than rebuilding and orphaning the in-flight run (review #5).
-    panel.style.display = "";
-    (panel.querySelector(".query-cond input") as HTMLInputElement | null)?.focus();
-    return;
-  }
-  panel.textContent = "";
-  panel.style.display = "";
-
-  const head = document.createElement("div");
-  head.className = "search-head";
-  const opts = document.createElement("div");
-  opts.className = "query-opts";
-  const actions = document.createElement("div");
-  actions.className = "query-actions";
-  head.append(opts, actions);
-  const conds = document.createElement("div");
-  conds.className = "query-conds";
-  const statusEl = document.createElement("span");
-  statusEl.className = "search-status";
-
-  const chk = (label: string, on: boolean, host: HTMLElement): HTMLInputElement => {
-    const wrap = document.createElement("label");
-    wrap.className = "query-chk";
-    const box = document.createElement("input");
-    box.type = "checkbox";
-    box.checked = on;
-    wrap.append(box, document.createTextNode(label));
-    host.append(wrap);
-    return box;
-  };
-  const hideBox = chk("过滤到命中行", true, opts);
-  const hlBox = chk("高亮命中", true, opts);
-  const caseBox = chk("区分大小写", false, opts);
-
-  let stopBtn: HTMLButtonElement; // assigned before any handler runs
-  const btn = (label: string, onClick: () => void): HTMLButtonElement => {
-    const b = document.createElement("button");
-    b.type = "button";
-    b.textContent = label;
-    b.addEventListener("click", onClick);
-    actions.append(b);
-    return b;
-  };
-
-  // Timeline axis row (spec §2): extract regex + built-in format + [from,to] +
-  // a keep-no-ts toggle. Blank extract => [from,to] is a 1-based line range.
-  const timeRow = document.createElement("div");
-  timeRow.className = "query-time";
-  timeRow.append(document.createTextNode("时间戳 "));
-  const tsIn = document.createElement("input");
-  tsIn.type = "text";
-  tsIn.placeholder = "抽取正则 (?<ts>…) 空则按行号";
-  const fmtSel = document.createElement("select");
-  for (const [v, t] of [["iso", "ISO"], ["epoch_s", "epoch秒"], ["epoch_ms", "epoch毫秒"]]) {
-    const o = document.createElement("option");
-    o.value = v;
-    o.textContent = t;
-    fmtSel.append(o);
-  }
-  const tFrom = document.createElement("input");
-  tFrom.type = "text";
-  tFrom.placeholder = "起";
-  const tTo = document.createElement("input");
-  tTo.type = "text";
-  tTo.placeholder = "止";
-  const keepChk = chk("保留无时间戳行", false, timeRow);
-  timeRow.append(tsIn, fmtSel, tFrom, tTo);
-
-  const currentSelection = (): TimelineSelection =>
-    pickTimelineInput(tsIn.value, fmtSel.value as TimeFormat, tFrom.value, tTo.value, keepChk.checked);
-
-  const apply = () =>
-    void applyQuery(
-      statusEl,
-      stopBtn,
-      collectConditions(conds),
-      caseBox.checked,
-      hideBox.checked,
-      hlBox.checked,
-      currentSelection(),
-    );
-  btn("＋条件", () => addCondRow(conds, apply));
-  btn("应用", apply);
-  btn("上一个", () => cycleHit(-1));
-  btn("下一个", () => cycleHit(1));
-  const doExport = async () => {
-    const sel = currentSelection();
-    if (sel.error) {
-      toastMsg(sel.error);
-      return;
-    }
-    // Export reads the on-disk DocFile; editable docs' unsaved buffer isn't on
-    // disk, so the raw-byte export would silently emit pre-edit bytes. Guard to
-    // the read-only view (mirrors applyQuery's list check).
-    const cur = tabs.active();
-    if (!cur || !lists.has(cur.info.docId)) {
-      toastMsg("仅只读大文件视图支持导出");
-      return;
-    }
-    const conditions = collectConditions(conds);
-    const hasAxis =
-      conditions.length > 0 || sel.time !== undefined || sel.lineFrom !== undefined || sel.lineTo !== undefined;
-    if (!hasAxis) {
-      const ok = await ask("当前无筛选，将导出全部行，确定？", {
-        title: "导出",
-        kind: "warning",
-        okLabel: "导出",
-        cancelLabel: "取消",
-      });
-      if (!ok) return;
-    }
-    const ds = docStates.get(cur.info.docId);
-    const base = ds ? basenameOf(ds.path) : "log";
-    const path = await save({ defaultPath: `${base}.filtered.log` });
-    if (typeof path !== "string") return;
-    void exportQuery(statusEl, stopBtn, conditions, caseBox.checked, sel, path);
-  };
-  btn("导出…", () => void doExport());
-  stopBtn = btn("停止", () => {
-    if (queryReqId !== null) {
-      const p = queryKind === "export" ? exportCancel(queryReqId) : filterCancel(queryReqId);
-      void p.catch(reportError);
-    }
-  });
-  stopBtn.disabled = true;
-  btn("关闭", hideSearchPanel);
-
-  panel.append(head, conds, timeRow, statusEl);
-  addCondRow(conds, apply);
-  (conds.querySelector("input") as HTMLInputElement | null)?.focus();
-}
-
-function hideSearchPanel(): void {
-  const panel = document.getElementById("search-panel");
-  if (panel) panel.style.display = "none";
 }
 
 /** Inline Ctrl+G box shared by the editable and virtual views. */
@@ -5941,29 +5587,22 @@ function setBusy(b: boolean): void {
 }
 
 function registerShortcuts(): void {
-  // CodeMirror maps Mod-g to "next match". Handle the configured go-to
-  // gesture first, otherwise it changes the selection before the dialog opens.
+  // Take precedence over CodeMirror's own bindings only for configured
+  // actions or a live line query. Otherwise F3 still uses ordinary Find.
   window.addEventListener("keydown", (e) => {
     if (keymapModalOpen || scriptModalOpen || aiModalOpen || ocrReview || document.querySelector(".modal-3way, dialog[open]") || isIMEEvent(e)) return;
     const accel = eventToAccel(e);
-    if (!accel || keymapState.accelToAction[accel] !== "jump") return;
+    const action = accel ? keymapState.accelToAction[accel] : undefined;
+    if (action === "jump") openJumpPrompt();
+    else if (action === "query") openQueryPanel();
+    else if (action || e.key !== "F3" || e.altKey || e.metaKey || e.ctrlKey ||
+        !queries?.cycle(tabs.active()?.info.docId ?? -1, e.shiftKey ? -1 : 1)) return;
     e.preventDefault();
     e.stopPropagation();
-    openJumpPrompt();
   }, true);
   window.addEventListener("keydown", (e) => {
     if (keymapModalOpen || scriptModalOpen || aiModalOpen || ocrReview || document.querySelector(".modal-3way, dialog[open]") || isIMEEvent(e)) return;
     if (e.defaultPrevented) return;
-    if (e.key === "F3") {
-      // Only the read-only list view cycles query hits; in an editor let
-      // CodeMirror's own searchKeymap handle F3 (avoids a double response).
-      const a = tabs.active();
-      if (a && lists.has(a.info.docId)) {
-        e.preventDefault();
-        cycleHit(e.shiftKey ? -1 : 1);
-      }
-      return;
-    }
     const accel = eventToAccel(e);
     if (!accel) return;
     const action = keymapState.accelToAction[accel];

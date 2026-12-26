@@ -16,6 +16,7 @@ mod menu;
 mod mf4;
 pub mod ocr;
 mod plugins;
+mod query;
 mod recent;
 mod recovery;
 mod script;
@@ -129,13 +130,13 @@ pub fn run() {
             commands::can_parse_blf,
             commands::can_cancel,
             commands::can_decode_snippet,
-            commands::filter_run,
+            query::filter_run,
             commands::filter_cancel,
             commands::doc_lines_at,
             selection::doc_line_page,
             selection::doc_selection_text,
             selection::doc_selection_export,
-            commands::export_lines,
+            query::export_lines,
             commands::export_cancel,
             commands::export_csv,
             commands::export_jsonl,
