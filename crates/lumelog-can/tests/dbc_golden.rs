@@ -76,6 +76,75 @@ fn mux_marker_parsed() {
 }
 
 #[test]
+fn standard_mux_uses_raw_selector_even_if_declared_after_the_branches() {
+    use lumelog_can::decode::decode_signals;
+    let db = parse(concat!(
+        "BO_ 100 Status: 3 ECU\n",
+        " SG_ Speed m0 : 0|8@1+ (1,0) [0|255] \"\" R\n",
+        " SG_ Temp m1 : 0|8@1+ (1,0) [0|255] \"\" R\n",
+        " SG_ Common : 8|8@1+ (1,0) [0|255] \"\" R\n",
+        " SG_ Mode M : 23|4@0+ (10,5) [0|155] \"\" R\n",
+    )).unwrap();
+    let names = |bytes: &[u8]| decode_signals(&db.messages[0], bytes).into_iter()
+        .map(|s| s.name).collect::<Vec<_>>();
+    assert_eq!(names(&[42, 1, 0]), ["Speed", "Common", "Mode"]);
+    assert_eq!(names(&[42, 1, 0x10]), ["Temp", "Common", "Mode"]);
+    assert_eq!(names(&[42, 1, 0x20]), ["Common", "Mode"]);
+    assert_eq!(names(&[42, 1]), ["Common"], "missing selector must not activate m0");
+}
+
+#[test]
+fn legacy_mux_only_decodes_the_active_branch() {
+    use lumelog_can::decode::decode_signals;
+    let db = parse_lenient(SAMPLE).database;
+    let m = msg(&db, "MuxedMsg");
+    let values = decode_signals(m, &[4, 0, 10, 0]);
+    assert_eq!(values.len(), 2);
+    assert_eq!(values[0].name, "Mode");
+    assert_eq!(values[1].name, "Temp");
+    assert_eq!(values[1].physical, -19.0);
+}
+
+#[test]
+fn malformed_header_cannot_attach_its_signals_to_the_previous_message() {
+    let outcome = parse_lenient(concat!(
+        "BO_ 10 Valid: 1 ECU\n",
+        "BO_ broken\n",
+        " SG_ Wrong : 0|8@1+ (1,0) [0|255] \"\" R\n",
+        "BO_ 11 Next: 1 ECU\n",
+        " SG_ Good : 0|8@1+ (1,0) [0|255] \"\" R\n",
+    ));
+    assert_eq!(outcome.errors.len(), 2);
+    assert!(outcome.database.messages[0].signals.is_empty());
+    assert_eq!(outcome.database.messages[1].signals[0].name, "Good");
+}
+
+#[test]
+fn enum_values_keep_the_standard_and_extended_ids_distinct() {
+    let db = parse(concat!(
+        "BO_ 291 Short: 1 ECU\n",
+        " SG_ Mode : 0|8@1+ (1,0) [0|255] \"\" R\n",
+        "BO_ 2147483939 Long: 1 ECU\n",
+        " SG_ Mode : 0|8@1+ (1,0) [0|255] \"\" R\n",
+        "VAL_ 291 Mode 1 \"ShortValue\" ;\n",
+        "VAL_ 2147483939 Mode 1 \"LongValue\" ;\n",
+    )).unwrap();
+    assert_eq!(db.messages[0].signals[0].value_table[0].1, "ShortValue");
+    assert_eq!(db.messages[1].signals[0].value_table[0].1, "LongValue");
+    use lumelog_can::source::{CandumpSource, FrameSource};
+    let mut src = CandumpSource::new([(1, "can0 123#01".into()), (2, "can0 00000123#01".into())].into_iter());
+    assert_eq!(db.message_for(&src.next_frame().unwrap()).unwrap().name, "Short");
+    assert_eq!(db.message_for(&src.next_frame().unwrap()).unwrap().name, "Long");
+}
+
+#[test]
+fn namespace_declarations_are_not_frame_definitions() {
+    let db = parse("\u{feff}VERSION \"v1\"\nNS_ :\n VAL_\n SG_MUL_VAL_\n BO_TX_BU_\nBO_ 100 Real: 8 ECU").unwrap();
+    assert_eq!(db.version, "v1");
+    assert_eq!(db.messages.len(), 1);
+}
+
+#[test]
 fn lenient_skips_bad_line_records_context() {
     let outcome = parse_lenient(SAMPLE);
     assert_eq!(outcome.errors.len(), 1, "exactly one bad line, got {outcome:?}");

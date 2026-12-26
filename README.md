@@ -90,6 +90,7 @@ cargo test --workspace
 lumelog open --file bench.log --tail 20
 lumelog search --file bench.log --pattern "传感器异常" --max 10
 lumelog-can decode --log bus.log --format candump --out csv --limit 100 > sample.csv
+lumelog-can decode --log bench.blf --format blf --dbc bench.dbc --out jsonl > frames.jsonl
 lumelog-can decode --log - --format candump --limit 0 < bus.log
 ```
 
@@ -221,6 +222,7 @@ Run `cargo build -p lumelog-core -p lumelog-can --bins` at the repository root. 
 lumelog open --file bench.log --tail 20
 lumelog search --file bench.log --pattern "sensor error" --max 10
 lumelog-can decode --log bus.log --format candump --out csv --limit 100 > sample.csv
+lumelog-can decode --log bench.blf --format blf --dbc bench.dbc --out jsonl > frames.jsonl
 lumelog-can decode --log - --format candump --limit 0 < bus.log
 ```
 

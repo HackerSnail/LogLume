@@ -73,6 +73,35 @@ fn extended_id_8_hex() {
 }
 
 #[test]
+fn can_utils_fd_flags_and_byte_separators_preserve_the_first_byte() {
+    let (frames, st) = drain(src("can0 123##3DEADBEEF\ncan0 123##1.AA.BB\ncan1 123#DE.AD\ncan1 123##0"));
+    assert_eq!(st.decoded, 4);
+    assert_eq!(&frames[0].data[..4], &[0xde, 0xad, 0xbe, 0xef]);
+    assert!(frames[0].flags.brs && frames[0].flags.esi);
+    assert_eq!(&frames[1].data[..2], &[0xaa, 0xbb]);
+    assert_eq!(&frames[2].data[..2], &[0xde, 0xad]);
+    assert!(frames[3].flags.is_fd);
+    assert_eq!(frames[3].dlc, 0);
+}
+
+#[test]
+fn malformed_fd_or_dotted_payload_cannot_stop_the_stream() {
+    let (frames, st) = drain(src("can0 123##😀\ncan0 123##0测\ncan0 123#D.E\ncan0 123#AA..BB\ncan0 123#42"));
+    assert_eq!(st.skipped, 4);
+    assert_eq!(frames.len(), 1);
+    assert_eq!(frames[0].line_number, 5);
+}
+
+#[test]
+fn remote_dlc_does_not_supply_data() {
+    let (frames, st) = drain(src("can1 123#R8\ncan1 123#r2\ncan1 123#R9\ncan1 123#R22"));
+    assert_eq!(st.skipped, 2);
+    assert!(frames[0].flags.is_remote);
+    assert_eq!(frames[0].dlc, 8);
+    assert_eq!(frames[1].dlc, 2);
+}
+
+#[test]
 fn garbage_and_error_are_skipped_counted() {
     let text = "can0 123#DEADBEEF\ncan0 123#NOThex\ngarbage line\n\ncan0 broken";
     let (frames, st) = drain(src(text));

@@ -23,7 +23,7 @@ pub enum Mux {
     /// `M` — carries the multiplexor selector value.
     Selector,
     /// `m<n>` — present only when the selector equals `n`.
-    Indexed(u8),
+    Indexed(u32),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -60,4 +60,32 @@ pub struct Database {
     pub version: String,
     pub nodes: Vec<String>,
     pub messages: Vec<Message>,
+}
+
+impl Message {
+    /// DBC stores the extended-frame bit separately from the bus identifier.
+    pub fn dbc_id(&self) -> u32 {
+        self.id | if self.is_extended { 0x8000_0000 } else { 0 }
+    }
+}
+
+impl Database {
+    /// Prefer the frame format when the same low ID exists twice. Text logs
+    /// sometimes omit the extended marker, so keep the historical fallback
+    /// for an unmarked ID when the database only has an extended definition.
+    pub fn message_for(&self, frame: &crate::frame::Frame) -> Option<&Message> {
+        if frame.flags.is_error_frame {
+            return None;
+        }
+        let mut fallback = None;
+        for m in self.messages.iter().filter(|m| m.id == frame.can_id) {
+            if (m.is_extended || m.id > 0x7ff) == (frame.flags.is_extended || frame.can_id > 0x7ff) {
+                return Some(m);
+            }
+            if !frame.flags.is_extended && fallback.is_none() {
+                fallback = Some(m);
+            }
+        }
+        fallback
+    }
 }

@@ -10,6 +10,7 @@ LumeLog 功能规划与交付记录。`[x]` 已交付，`[ ]` 待做；`↳` 为
       ↳ M1 已交付：`DocFile::chunk_at` 分块解码 + 64MB LRU + 前端只读虚拟列表按需取窗。
       ↳ Plan 37 `feat/bg-index` 后台流式索引：readonly 打开即首屏（估算行数 + 待索引占位），`open_deferred` + 后台线程逐 8MiB 块 `index_step`（每步短暂持锁，取块请求可穿插），tick 推进占位分界（前端 120ms 节流刷新），done 校正真实行数；UTF-16 经 `extend_u16` 偶对齐增量扫描（1 字节跨块 carry）；半截索引下 try_append 免疫、越界行拒绝。
 - [x] DBC 文件导入，CAN 报文翻译、信号查看
+      ↳ 桌面导入 DBC 沿用文档编码探测。支持单选择器复用信号的 `Mode M :`、`Speed m0 :` 写法和旧版冒号后标记。仅解码当前分支，选择器缺失或截断时保留普通信号。区分同号标准帧和扩展帧，远程请求保留请求长度、数据与信号为空。支持带点号字节、单/双位 FD 标志及 `#R8` 的 candump，支持 `base dec/hex` 和带可选消息名的 ASC CANFD 记录。命令行可用 `--format blf` 读取 BLF 文件。
       ↳ M2 引擎已交付（Plan 2 `feat/m2-can-engine`，纯 Rust `lumelog-can`）：DBC 子集解析 + Intel/Motorola 信号位序解码（cantools golden 对拍）+ candump/ASC/正则三源 + 解码 CLI（10 万帧验收）。Plan 3 `feat/m2-can-panel` 已交付 IPC 命令层与 CanPanel 报文表格 UI：`can_parse` 后台流式解码（`spawn_blocking` + 惰性分块，边解边填、可中途 `can_cancel`）+ `dbc_import` 宽容导入 + `can_decode_snippet` 选中识别；前端 TanStack table-core 虚拟表格 + ID/消息/信号条件/时间窗视图过滤 + 行号双向跳转（列表闪烁 / 编辑器定位）
 - [x] 日志行过滤、高亮标记、时序筛选
       ↳ M3 子项目 A 已全部交付：增量1（Plan 4 `feat/m3-filter-highlight`）只读视图多条件 AND 行过滤（包含/排除 × 字面/正则 × 大小写）+ 命中区 cu16 背景高亮 + F3/Shift+F3 跳转 + 实时取消（`filter_run` 异步流式、`doc_lines_at` 按需取子集文本），统一“查询面板”取代旧单框搜索；增量2（Plan 5 `feat/m3-timeline-export`）**时序筛选**：时间戳抽取正则 + 内置格式（ISO8601/epoch s/ms，chrono）按区间过滤，无抽取正则时退化为行号区间。

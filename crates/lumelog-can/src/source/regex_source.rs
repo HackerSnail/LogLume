@@ -72,6 +72,9 @@ fn parse_line(re: &Regex, lineno: u64, text: &str) -> Option<Frame> {
     let id_hex =
         id_raw.strip_prefix("0x").or_else(|| id_raw.strip_prefix("0X")).unwrap_or(id_raw);
     let can_id = u32::from_str_radix(id_hex, 16).ok()?;
+    if can_id > 0x1fff_ffff {
+        return None;
+    }
 
     let data_raw = caps.name("data")?.as_str();
     let data_hex: String =
@@ -81,7 +84,7 @@ fn parse_line(re: &Regex, lineno: u64, text: &str) -> Option<Frame> {
         return None;
     }
 
-    let timestamp = caps.name("ts").and_then(|m| m.as_str().parse::<f64>().ok());
+    let timestamp = caps.name("ts").and_then(|m| m.as_str().parse::<f64>().ok()).filter(|v| v.is_finite());
 
     let mut arr = [0u8; 64];
     arr[..data.len()].copy_from_slice(&data);
@@ -92,6 +95,6 @@ fn parse_line(re: &Regex, lineno: u64, text: &str) -> Option<Frame> {
         can_id,
         dlc: data.len() as u8,
         data: arr,
-        flags: FrameFlags::default(),
+        flags: FrameFlags { is_extended: can_id > 0x7ff, ..Default::default() },
     })
 }

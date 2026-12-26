@@ -312,6 +312,7 @@ impl BlfSource {
             dlc,
             data,
             flags: FrameFlags {
+                is_extended: can_id & 0x8000_0000 != 0,
                 is_fd: false,
                 brs: false,
                 esi: false,
@@ -339,9 +340,10 @@ impl BlfSource {
             timestamp,
             channel: channel.saturating_sub(1).min(u8::MAX as u16) as u8,
             can_id: can_id & 0x1FFF_FFFF,
-            dlc: dlc2len(dlc_code),
+            dlc: dlc2len(dlc_code).min(n as u8),
             data,
             flags: FrameFlags {
+                is_extended: can_id & 0x8000_0000 != 0,
                 is_fd: fd_flags & FD_EDL != 0,
                 brs: fd_flags & FD_BRS != 0,
                 esi: fd_flags & FD_ESI != 0,
@@ -378,19 +380,18 @@ impl BlfSource {
         } else {
             payload.len().saturating_sub(data_start)
         };
-        let n = valid.min(available).min(64);
+        let n = valid.min(available).min(64).min(payload.len() - data_start);
         let mut data = [0u8; 64];
-        if data_start + n <= payload.len() {
-            data[..n].copy_from_slice(&payload[data_start..data_start + n]);
-        }
+        data[..n].copy_from_slice(&payload[data_start..data_start + n]);
         Ok(Frame {
             line_number: 0,
             timestamp,
             channel: channel.saturating_sub(1),
             can_id: can_id & 0x1FFF_FFFF,
-            dlc: dlc2len(dlc_code),
+            dlc: dlc2len(dlc_code).min(n as u8),
             data,
             flags: FrameFlags {
+                is_extended: can_id & 0x8000_0000 != 0,
                 is_fd: fd_flags & FD64_EDL != 0,
                 brs: fd_flags & FD64_BRS != 0,
                 esi: fd_flags & FD64_ESI != 0,
@@ -873,6 +874,24 @@ mod tests {
         let ts = f.timestamp.unwrap();
         assert!((ts - 1_577_934_246.506).abs() < 1e-6, "ts={ts}");
         assert!(src.take_error().is_none());
+        std::fs::remove_dir_all(path.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn fd_declared_length_does_not_invent_bytes_missing_from_the_capture() {
+        let fd = fd100_payload(9, 0x8000_0123, 2, FD_EDL, &[0xaa, 0xbb]);
+        let mut fd64 = fd64_payload(15, 0x123, 64, FD64_EDL, &[1, 2, 3]);
+        fd64.truncate(43);
+        let objects = [
+            object(CAN_FD_MESSAGE, &fd, 0, TIME_ONE_NANS),
+            object(CAN_FD_MESSAGE_64, &fd64, 0, TIME_ONE_NANS),
+        ].concat();
+        let path = write_temp("fd_short", &file(&[container(&objects, false)]));
+        let mut src = BlfSource::open(&path).unwrap();
+        let frames = drain(&mut src);
+        assert_eq!(frames[0].payload(), [0xaa, 0xbb]);
+        assert!(frames[0].flags.is_extended);
+        assert_eq!(frames[1].payload(), [1, 2, 3]);
         std::fs::remove_dir_all(path.parent().unwrap()).ok();
     }
 

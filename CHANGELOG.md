@@ -2,6 +2,13 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-26 — 修正 CAN 复用与远程帧解码，扩展 ASC、candump 和 BLF 读取
+
+**Files:** `crates/lumelog-can/src/{dbc.rs,dbc/parse.rs,decode.rs,frame.rs,blf.rs,source/{asc,candump,mod,regex_source}.rs,bin/lumelog-can.rs}`，`tests/{asc,candump,cli_can,dbc_golden}.rs`，`app/src-tauri/src/{commands,dto,can_export}.rs`，`README.md`、`docs/features.md`、`CHANGELOG.md`。
+**Why:** 修复复用报文同一字节同时显示速度和温度、RTR 误解为全零测量值、同号扩展帧枚举表串用、损坏的 BO_ 把信号挂到前一条报文等问题。桌面 DBC 导入按文档编码解码。新增 ASC CANFD、进制头、尾部元数据，兼容 candump 点分字节、单字符 FD 标记与请求长度，拒绝非法字符并继续读后续帧。BLF 按有效字节取载荷，CLI 也能直接读取文件。
+**验证:** `cargo test --locked --workspace` 462 通过、1 个手动基准忽略，含 16 个新增用例。重点回归 `standard_mux_uses_raw_selector_even_if_declared_after_the_branches`、`mux_and_remote_csv_rows_leave_inactive_measurements_blank`、`dbc_import_preserves_chinese_units_and_enums_in_legacy_files`、`blf_decodes_real_objects_and_surfaces_a_truncated_tail`。`cargo clippy --locked --workspace --all-targets -- -D warnings`、前端 `npx tsc --noEmit`、`npm test`（314 例）通过。实跑 CLI 经标准输入解码，Mode=1 仅显示温度，Mode=0 仅显示速度，ASC 与 candump 的 RTR8 均无数据和信号。
+**边界:** 仅支持单选择器复用，不解释扩展复用范围。BLF 需传文件路径，标准输入保留给文本源。
+
 ## 2026-12-26 — 命令行日志预览、管道解码与输出上限
 
 **Files:** `crates/lumelog-core/src/bin/lumelog.rs`、`src/doc/file.rs`、`tests/cli_smoke.rs` 增加 `open --tail N`、帮助与参数检查。`crates/lumelog-can/src/bin/lumelog-can.rs`、`tests/cli_can.rs` 改为逐行读取文件或标准输入，统一预览和导出的上限。`crates/lumelog-core/src/encoding/mod.rs` 与 `crates/lumelog-can/src/decode.rs` 修正两处 Clippy 报警。`README.md` 补中英文示例，`CHANGELOG.md` 记录本次变更。

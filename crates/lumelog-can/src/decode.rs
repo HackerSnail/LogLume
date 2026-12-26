@@ -11,7 +11,7 @@
 //! (`tests/bitorder_golden.rs`); the golden is the authority, this code conforms
 //! to it.
 
-use crate::dbc::{ByteOrder, Message, Signal};
+use crate::dbc::{ByteOrder, Message, Mux, Signal};
 use crate::frame::SignalValue;
 
 /// Extract the `sig.length` raw bits for `sig` from `data` as an unsigned value.
@@ -99,12 +99,19 @@ fn signal_required_bytes(sig: &Signal) -> usize {
 
 /// Decode every signal of `msg` from `data`. Signals whose bits do not fit in
 /// `data` are skipped: a short DLC must not fabricate values from missing bits.
-/// Mux filtering (only the active multiplexed signals) happens downstream in
-/// the CLI / IPC layer; this returns
-/// all signals with `value_table` matches filled into `enum_text`.
+/// A simple multiplexer selects by raw bits, before scaling or enum lookup.
+/// A missing, ambiguous or truncated selector cannot activate any branch.
 pub fn decode_signals(msg: &Message, data: &[u8]) -> Vec<SignalValue> {
+    let mut selectors = msg.signals.iter().filter(|s| s.mux == Mux::Selector);
+    let active = selectors.next()
+        .filter(|s| selectors.next().is_none() && signal_required_bytes(s) <= data.len())
+        .map(|s| extract_raw(data, s));
     msg.signals
         .iter()
+        .filter(|sig| match sig.mux {
+            Mux::Indexed(n) => active == Some(u64::from(n)),
+            Mux::Selector | Mux::NonMuxed => true,
+        })
         .filter(|sig| signal_required_bytes(sig) <= data.len())
         .map(|sig| {
             let raw_u = extract_raw(data, sig);

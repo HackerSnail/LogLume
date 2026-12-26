@@ -338,6 +338,7 @@ mod tests {
             can_id_hex: format!("0x{can_id:X}"),
             dlc: 8,
             data_hex: String::new(),
+            is_extended: false,
             is_remote: false,
             is_fd: false,
             error_frame: false,
@@ -590,6 +591,25 @@ mod tests {
         let text = String::from_utf8(out).unwrap();
         assert!(text.starts_with("lineNumber,timestampMs,channel,canIdHex,msgName,dlc,dataHex,A.Speed,A.Temp,B.Speed\r\n"), "{text}");
         assert_eq!(s.written, 1);
+    }
+
+    #[test]
+    fn mux_and_remote_csv_rows_leave_inactive_measurements_blank() {
+        let (_k, arc) = doc_arc("can0 064#00000A00\ncan0 064#04000A00\ncan0 064#R8\n");
+        let db = lumelog_can::dbc::parse(concat!(
+            "BO_ 100 Status: 4 ECU\n",
+            " SG_ Mode M : 2|8@1+ (1,0) [0|255] \"\" R\n",
+            " SG_ Speed m0 : 16|16@1+ (1,0) [0|65535] \"\" R\n",
+            " SG_ Temp m1 : 16|16@1+ (0.1,-20) [-20|200] \"\" R\n",
+        )).unwrap();
+        let mut out = Vec::new();
+        let s = export_can(&arc, Some(&db), "candump", &None, &f(), &mut out, &mut |_| {}, &|| false, true);
+        assert_eq!(s.written, 3);
+        let text = String::from_utf8(out).unwrap();
+        let rows: Vec<_> = text.lines().collect();
+        assert!(rows[1].ends_with(",0,10,"), "{text}");
+        assert!(rows[2].ends_with(",1,,-19"), "{text}");
+        assert!(rows[3].ends_with(",8,,,,"), "{text}");
     }
 
     #[test]

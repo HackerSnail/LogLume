@@ -29,7 +29,7 @@ pub(crate) fn hex_to_bytes(s: &str) -> Option<Vec<u8>> {
     // a multi-byte char straddles that boundary (e.g. an emoji payload in a
     // candump line). A malformed payload is skipped and counted by the caller,
     // never an error frame or a crash.
-    if !s.is_ascii() || !s.len().is_multiple_of(2) {
+    if s.len() > 128 || !s.len().is_multiple_of(2) || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
     (0..s.len())

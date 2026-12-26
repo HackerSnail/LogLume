@@ -4,6 +4,7 @@
 /// Per-frame flag bits carried through decode and on to the CanPanel (Plan 3).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct FrameFlags {
+    pub is_extended: bool,
     pub is_fd: bool,
     pub brs: bool,
     pub esi: bool,
@@ -24,6 +25,18 @@ pub struct Frame {
     pub dlc: u8,
     pub data: [u8; 64],
     pub flags: FrameFlags,
+}
+
+impl Frame {
+    /// RTR frames advertise a requested DLC, but contain no data bytes.
+    /// Neither they nor error frames can be decoded as signal measurements.
+    pub fn payload(&self) -> &[u8] {
+        if self.flags.is_remote || self.flags.is_error_frame {
+            &[]
+        } else {
+            &self.data[..usize::from(self.dlc).min(self.data.len())]
+        }
+    }
 }
 
 /// A single signal's decoded value within a frame.

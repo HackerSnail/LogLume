@@ -255,6 +255,8 @@ pub struct FrameJson {
     pub can_id_hex: String,
     pub dlc: u8,
     pub data_hex: String,
+    #[serde(default)]
+    pub is_extended: bool,
     pub is_remote: bool,
     pub is_fd: bool,
     pub error_frame: bool,
@@ -547,16 +549,15 @@ fn signal_value_json(s: SignalValue) -> SignalValueJson {
 /// a DBC message matches by id — its decoded signals. Never panics; a frame with
 /// no matching message just carries its raw hex (`signals: []`, `msg_name: None`).
 pub fn frame_json(f: &Frame, db: Option<&Database>) -> FrameJson {
-    let n = (f.dlc as usize).min(f.data.len());
-    let data_hex = f.data[..n]
+    let data_hex = f.payload()
         .iter()
         .map(|b| format!("{b:02X}"))
         .collect::<String>();
-    let matched = db.and_then(|d| d.messages.iter().find(|m| m.id == f.can_id));
+    let matched = db.and_then(|d| d.message_for(f));
     let (msg_name, signals) = match matched {
         Some(m) => (
             Some(m.name.clone()),
-            decode_signals(m, &f.data[..n])
+            decode_signals(m, f.payload())
                 .into_iter()
                 .map(signal_value_json)
                 .collect(),
@@ -571,6 +572,7 @@ pub fn frame_json(f: &Frame, db: Option<&Database>) -> FrameJson {
         can_id_hex: format!("0x{:X}", f.can_id),
         dlc: f.dlc,
         data_hex,
+        is_extended: f.flags.is_extended,
         is_remote: f.flags.is_remote,
         is_fd: f.flags.is_fd,
         error_frame: f.flags.is_error_frame,
@@ -669,6 +671,20 @@ mod can_tests {
         assert!((temp.physical - 50.0).abs() < 1e-9);
         assert_eq!(temp.enum_text.as_deref(), Some("Normal"));
         assert_eq!(temp.unit, "degC");
+    }
+
+    #[test]
+    fn remote_and_error_frames_never_decode_padding_as_signals() {
+        let db = sample_db();
+        for flags in [
+            FrameFlags { is_remote: true, ..Default::default() },
+            FrameFlags { is_error_frame: true, ..Default::default() },
+        ] {
+            let j = frame_json(&frame(291, [0; 64], 8, None, flags), Some(&db));
+            assert_eq!(j.dlc, 8);
+            assert!(j.data_hex.is_empty());
+            assert!(j.signals.is_empty());
+        }
     }
 
     #[test]

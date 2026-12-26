@@ -142,6 +142,36 @@ fn help_and_invalid_arguments_do_not_require_a_file() {
 }
 
 #[test]
+fn blf_decodes_real_objects_and_surfaces_a_truncated_tail() {
+    // Minimal uncompressed BLF with one classic message in one container.
+    let mut bytes = vec![0; 72 + 32 + 48];
+    bytes[..4].copy_from_slice(b"LOGG");
+    bytes[4] = 72;
+    for (at, size, kind) in [(72, 80, 10), (104, 48, 1)] {
+        bytes[at..at + 4].copy_from_slice(b"LOBJ");
+        bytes[at + 4] = 16;
+        bytes[at + 6] = 1;
+        bytes[at + 8] = size;
+        bytes[at + 12] = kind;
+    }
+    bytes[96] = 48;
+    bytes[136..146].copy_from_slice(&[1, 0, 0, 2, 0x23, 1, 0, 0, 0xab, 0xcd]);
+    let path = std::env::temp_dir().join(format!("lumelog-cli-{}.blf", std::process::id()));
+    let decode = || cli(&["decode", "--log", &path.to_string_lossy(), "--format", "blf"]);
+    std::fs::write(&path, &bytes).unwrap();
+    let ok = decode();
+    assert!(ok.status.success(), "{}", String::from_utf8_lossy(&ok.stderr));
+    assert!(stdout(&ok).contains("\"id\":\"0x123\",\"dlc\":2,\"data\":\"ABCD\""));
+    assert!(stdout(&ok).ends_with("{\"decoded\":1,\"skipped\":0}\n"));
+    bytes.extend_from_slice(b"LOBJ");
+    std::fs::write(&path, bytes).unwrap();
+    let bad = decode();
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(bad.status.code(), Some(1));
+    assert!(!stdout(&bad).contains("\"decoded\""));
+}
+
+#[test]
 fn bad_format_exits_2() {
     let out = cli(&[
         "decode",

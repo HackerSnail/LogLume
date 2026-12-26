@@ -4,7 +4,7 @@
 //! `format!`). Two subcommands:
 //!
 //!   lumelog-can dbc    --file PATH [--lenient]
-//!   lumelog-can decode --log PATH --format candump|asc|regex
+//!   lumelog-can decode --log PATH --format candump|asc|regex|blf
 //!                      [--regex STR] [--dbc PATH] [--limit N] [--out jsonl|csv]
 //!
 //! Exit codes: 2 = usage error, 1 = file/parse error.
@@ -15,14 +15,15 @@ use std::process::ExitCode;
 
 use lumelog_can::dbc::{parse, parse_lenient, Database, Message};
 use lumelog_can::decode::decode_signals;
-use lumelog_can::frame::Frame;
+use lumelog_can::frame::{Frame, SourceStats};
+use lumelog_can::BlfSource;
 use lumelog_can::source::{AscSource, CandumpSource, FrameSource, RegexSource};
 
 const USAGE: &str = "usage:
   lumelog-can dbc    --file PATH [--lenient]
-  lumelog-can decode --log PATH|- --format candump|asc|regex [--regex STR] [--dbc PATH] [--limit N] [--out jsonl|csv]
+  lumelog-can decode --log PATH|- --format candump|asc|regex|blf [--regex STR] [--dbc PATH] [--limit N] [--out jsonl|csv]
 
-Use --log - to read UTF-8 lines from stdin. Without --out, preview 20 frames.
+Use --log - for UTF-8 lines from stdin. BLF requires a file. Default preview: 20 frames.
 --out prints all frames unless --limit is given. --limit 0 prints no frames.
 Totals always cover the whole input (stderr for CSV, last line for JSON).
 exit codes: 2 = usage error, 1 = file/parse error";
@@ -121,7 +122,7 @@ fn cmd_decode(args: &[String]) -> u8 {
         return 2;
     };
     let Some(format) = flag(args, "--format") else {
-        eprintln!("decode: --format candump|asc|regex is required\n{USAGE}");
+        eprintln!("decode: --format candump|asc|regex|blf is required\n{USAGE}");
         return 2;
     };
     if let Some(bad) = flag(args, "--out").filter(|o| !matches!(*o, "jsonl" | "csv")) {
@@ -147,6 +148,27 @@ fn cmd_decode(args: &[String]) -> u8 {
         },
         None => None,
     };
+    let mut writer = io::stdout().lock();
+    let csv = out == Some("csv");
+    if format == "blf" {
+        if log == "-" {
+            eprintln!("decode: BLF requires a file path");
+            return 2;
+        }
+        let mut source = match BlfSource::open(std::path::Path::new(log)) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("cannot read {log}: {e}");
+                return 1;
+            }
+        };
+        let result = write_frames(&mut writer, &mut source, dbc.as_ref(), csv, limit);
+        if let Some(e) = source.take_error() {
+            eprintln!("cannot read {log}: {e}");
+            return 1;
+        }
+        return finish_output(&mut writer, csv, result, source.stats());
+    }
     let input: Box<dyn BufRead> = if log == "-" {
         Box::new(io::stdin().lock())
     } else {
@@ -185,13 +207,11 @@ fn cmd_decode(args: &[String]) -> u8 {
             }
         }
         other => {
-            eprintln!("decode: --format must be candump|asc|regex (got {other})\n{USAGE}");
+            eprintln!("decode: --format must be candump|asc|regex|blf (got {other})\n{USAGE}");
             return 2;
         }
     };
 
-    let mut writer = io::stdout().lock();
-    let csv = out == Some("csv");
     let result = write_frames(&mut writer, &mut *src, dbc.as_ref(), csv, limit);
     let st = src.stats();
     drop(src);
@@ -199,6 +219,10 @@ fn cmd_decode(args: &[String]) -> u8 {
         eprintln!("cannot read {log} at line {line}: {error}");
         return 1;
     }
+    finish_output(&mut writer, csv, result, st)
+}
+
+fn finish_output(writer: &mut impl Write, csv: bool, result: io::Result<()>, st: SourceStats) -> u8 {
     let result = result.and_then(|()| {
         if csv {
             writeln!(io::stderr(), "# decoded={} skipped={}", st.decoded, st.skipped)
@@ -235,18 +259,14 @@ fn write_frames(
         if csv {
             writeln!(writer, "{}", frame_csv(&f))?;
         } else {
-            writeln!(writer, "{}", frame_json(&f, dbc_msg(dbc, &f)))?;
+            writeln!(writer, "{}", frame_json(&f, dbc.and_then(|db| db.message_for(&f))))?;
         }
     }
     Ok(())
 }
 
-fn dbc_msg<'a>(db: Option<&'a Database>, f: &Frame) -> Option<&'a Message> {
-    db?.messages.iter().find(|m| m.id == f.can_id)
-}
-
 fn data_hex(f: &Frame) -> String {
-    f.data[..f.dlc as usize].iter().map(|b| format!("{b:02X}")).collect()
+    f.payload().iter().map(|b| format!("{b:02X}")).collect()
 }
 
 fn frame_csv(f: &Frame) -> String {
@@ -261,14 +281,14 @@ fn frame_json(f: &Frame, msg: Option<&Message>) -> String {
         f.line_number, f.channel, f.can_id, f.dlc, data_hex(f)
     );
     if let Some(m) = msg {
-        let sigs: Vec<String> = decode_signals(m, &f.data[..f.dlc as usize])
+        let sigs: Vec<String> = decode_signals(m, f.payload())
             .iter()
             .map(|sv| {
                 format!(
                     "{{\"name\":\"{}\",\"raw\":{},\"physical\":{},\"unit\":\"{}\"}}",
                     json_escape(&sv.name),
                     sv.raw,
-                    sv.physical,
+                    if sv.physical.is_finite() { sv.physical.to_string() } else { "null".to_string() },
                     json_escape(&sv.unit)
                 )
             })
@@ -276,10 +296,28 @@ fn frame_json(f: &Frame, msg: Option<&Message>) -> String {
         s.push_str(&format!(",\"message_name\":\"{}\"", json_escape(&m.name)));
         s.push_str(&format!(",\"signals\":[{}]", sigs.join(",")));
     }
+    if f.flags.is_remote {
+        s.push_str(",\"is_remote\":true");
+    }
+    if f.flags.is_extended {
+        s.push_str(",\"is_extended\":true");
+    }
+    if f.flags.is_fd {
+        s.push_str(&format!(",\"is_fd\":true,\"brs\":{},\"esi\":{}", f.flags.brs, f.flags.esi));
+    }
     s.push('}');
     s
 }
 
 fn json_escape(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('"', "\\\"")
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\0'..='\x1f' => out.push_str(&format!("\\u{:04x}", ch as u32)),
+            _ => out.push(ch),
+        }
+    }
+    out
 }

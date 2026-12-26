@@ -694,11 +694,13 @@ pub fn keymap_reset(app: AppHandle) -> Result<(), IpcError> {
 
 /// Read + lenient-parse a DBC file. Lenient so a single bad construct does not
 /// void the whole import — the good messages are kept and warnings surface (spec
-/// §7.1 "跳过坏行继续"). Never panics on non-UTF-8 bytes (lossy).
+/// §7.1 "跳过坏行继续"). Use the same codec detection as the document view
+/// so legacy Chinese signal units and VAL_ labels survive import.
 pub fn import_dbc_info(path: &Path) -> Result<ParseOutcome, IpcError> {
     let bytes = std::fs::read(path).map_err(|e| IpcError::new("io", e.to_string()))?;
-    let src = String::from_utf8_lossy(&bytes);
-    Ok(parse_lenient(&src))
+    let enc = lumelog_core::encoding::detect(&bytes[..bytes.len().min(64 * 1024)]);
+    let src = lumelog_core::encoding::decode_all(enc, &bytes);
+    Ok(parse_lenient(&src.text))
 }
 
 /// Project a parse outcome into the front-end summary: message rows (extended
@@ -709,11 +711,7 @@ fn dbc_summaries(o: &ParseOutcome) -> (Vec<DbcMsgSummary>, Vec<DbcErrorJson>) {
         .messages
         .iter()
         .map(|m| DbcMsgSummary {
-            id: if m.is_extended {
-                m.id | 0x8000_0000
-            } else {
-                m.id
-            },
+            id: m.dbc_id(),
             name: m.name.clone(),
             dlc: m.dlc,
             signal_count: m.signals.len() as u32,
@@ -2487,6 +2485,24 @@ mod can_import_tests {
         assert_eq!(ext.id, 2147484928, "extended id reconstructed");
         let mux = messages.iter().find(|m| m.name == "MuxedMsg").unwrap();
         assert_eq!(mux.signal_count, 3);
+    }
+
+    #[test]
+    fn dbc_import_preserves_chinese_units_and_enums_in_legacy_files() {
+        use lumelog_core::encoding::{encode_all, EncodingLabel};
+        let text = concat!(
+            "BO_ 291 Bench: 1 ECU\n",
+            " SG_ Speed : 0|8@1+ (1,0) [0|255] \"每分钟转速\" Test\n",
+            "VAL_ 291 Speed 0 \"发动机停止运转\" 1 \"发动机正常运行\" ;\n",
+        );
+        for enc in [EncodingLabel::Gbk, EncodingLabel::Utf16Le, EncodingLabel::Utf16Be] {
+            let file = tempfile::NamedTempFile::new().unwrap();
+            std::fs::write(file.path(), encode_all(enc, text).bytes).unwrap();
+            let outcome = import_dbc_info(file.path()).unwrap();
+            let sig = &outcome.database.messages[0].signals[0];
+            assert_eq!(sig.unit, "每分钟转速", "{enc:?}");
+            assert_eq!(sig.value_table[0].1, "发动机停止运转");
+        }
     }
 
     #[test]

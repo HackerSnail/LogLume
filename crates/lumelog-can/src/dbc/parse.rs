@@ -39,15 +39,16 @@ fn note(errors: &mut Vec<CanError>, lenient: bool, e: CanError) -> Result<(), Ca
     }
 }
 
-/// A queued `VAL_` application: (masked message id, signal name, enum table).
+/// A queued `VAL_` application: (original DBC id, signal name, enum table).
 type ValEntry = (u32, String, Vec<(i64, String)>);
 
 fn parse_impl(src: &str, lenient: bool) -> Result<ParseOutcome, CanError> {
     // Each regex is compiled once per file; DBC import is a one-shot operation.
     let bo = Regex::new(r"^BO_\s+(\d+)\s+(\w+)\s*:\s*(\d+)\s*(\w*)").unwrap();
     let sg = Regex::new(concat!(
-        r"^SG_\s+(\w+)\s*:\s+",
-        r"(?:(M|m\d+)\s+)?",
+        r"^SG_\s+(\w+)\s*",
+        // Standard "Name m1 :" plus the legacy "Name : m1" dialect.
+        r"((?:M|m[0-9]+)\s*:|:\s*(?:M|m[0-9]+)?)\s*",
         r"(\d+)\|(\d+)@([01])([+-])\s+",
         r"\(([^,]+),([^)]+)\)\s+",
         r"\[([^|]*)\|([^\]]*)\]\s+",
@@ -62,16 +63,17 @@ fn parse_impl(src: &str, lenient: bool) -> Result<ParseOutcome, CanError> {
     let mut db = Database::default();
     let mut errors: Vec<CanError> = Vec::new();
     let mut current: Option<usize> = None;
-    // VAL_ lines reference (masked id, signal name); applied after the scan.
+    // Retain bit 31 until the table has been attached to the right message.
     let mut val_queue: Vec<ValEntry> = Vec::new();
 
-    for (idx, raw) in src.lines().enumerate() {
+    for (idx, raw) in src.trim_start_matches('\u{feff}').lines().enumerate() {
         let lineno = idx + 1;
         let t = raw.trim();
         if t.is_empty() || t.starts_with("//") {
             continue;
         }
 
+        let keyword = t.split_whitespace().next().unwrap_or_default();
         if t.starts_with("VERSION") {
             if let Some(c) = version.captures(t) {
                 db.version = c[1].to_string();
@@ -87,7 +89,10 @@ fn parse_impl(src: &str, lenient: bool) -> Result<ParseOutcome, CanError> {
         } else if t.starts_with("BU_") {
             let rest = t.trim_start_matches("BU_").trim_start_matches(':');
             db.nodes = rest.split_whitespace().map(|s| s.to_string()).collect();
-        } else if t.starts_with("BO_") {
+        } else if keyword == "BO_" {
+            // A malformed BO_ also ends the previous signal group. Without
+            // this reset lenient import would move signals to another CAN ID.
+            current = None;
             match bo.captures(t) {
                 Some(c) => match build_message(lineno, t, &c) {
                     Ok(m) => {
@@ -98,7 +103,7 @@ fn parse_impl(src: &str, lenient: bool) -> Result<ParseOutcome, CanError> {
                 },
                 None => note(&mut errors, lenient, syntax(lineno, t, "bad BO_"))?,
             }
-        } else if t.starts_with("SG_") {
+        } else if keyword == "SG_" {
             match sg.captures(t) {
                 Some(c) => match build_signal(lineno, t, &c) {
                     Ok(sig) => match current {
@@ -111,10 +116,13 @@ fn parse_impl(src: &str, lenient: bool) -> Result<ParseOutcome, CanError> {
                 },
                 None => note(&mut errors, lenient, syntax(lineno, t, "bad SG_"))?,
             }
-        } else if t.starts_with("VAL_") {
+        } else if keyword == "VAL_" && t != "VAL_" {
             match val.captures(t) {
                 Some(c) => {
-                    let id = c[1].parse::<u32>().unwrap_or(0) & 0x1FFF_FFFF;
+                    let Ok(id) = c[1].parse::<u32>() else {
+                        note(&mut errors, lenient, syntax(lineno, t, "bad VAL_ id"))?;
+                        continue;
+                    };
                     let name = c[2].to_string();
                     let table = pair
                         .captures_iter(&c[3])
@@ -131,7 +139,7 @@ fn parse_impl(src: &str, lenient: bool) -> Result<ParseOutcome, CanError> {
 
     // Attach enum value tables to their signals now that all messages exist.
     for (id, name, table) in val_queue {
-        if let Some(m) = db.messages.iter_mut().find(|m| m.id == id) {
+        if let Some(m) = db.messages.iter_mut().find(|m| m.dbc_id() == id) {
             if let Some(s) = m.signals.iter_mut().find(|s| s.name == name) {
                 s.value_table = table;
             }
@@ -155,11 +163,11 @@ fn build_message(lineno: usize, ctx: &str, c: &Captures) -> Result<Message, CanE
 }
 
 fn build_signal(lineno: usize, ctx: &str, c: &Captures) -> Result<Signal, CanError> {
-    let mux = match c.get(2).map(|m| m.as_str()) {
-        None => Mux::NonMuxed,
-        Some("M") => Mux::Selector,
-        Some(s) => {
-            let n: u8 = s[1..].parse().map_err(|_| syntax(lineno, ctx, "bad mux index"))?;
+    let mux = match c[2].trim_matches(':').trim() {
+        "" => Mux::NonMuxed,
+        "M" => Mux::Selector,
+        s => {
+            let n: u32 = s[1..].parse().map_err(|_| syntax(lineno, ctx, "bad mux index"))?;
             Mux::Indexed(n)
         }
     };
@@ -174,6 +182,9 @@ fn build_signal(lineno: usize, ctx: &str, c: &Captures) -> Result<Signal, CanErr
     let is_signed = &c[6] == "-";
     let factor: f64 = c[7].trim().parse().map_err(|_| syntax(lineno, ctx, "bad factor"))?;
     let offset: f64 = c[8].trim().parse().map_err(|_| syntax(lineno, ctx, "bad offset"))?;
+    if !factor.is_finite() || !offset.is_finite() {
+        return Err(syntax(lineno, ctx, "non-finite factor or offset"));
+    }
     let minimum: f64 = c[9].trim().parse().unwrap_or(0.0);
     let maximum: f64 = c[10].trim().parse().unwrap_or(0.0);
     let receivers = c[12].split(',').map(|s| s.trim()).filter(|s| !s.is_empty()).map(String::from).collect();
