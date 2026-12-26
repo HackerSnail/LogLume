@@ -1,36 +1,12 @@
-//! Selected-line export (spec §7.5 `export_lines`, M3 increment 2). Writes the
-//! raw source bytes of the lines a [`LineFilter`] keeps, so the output preserves
-//! the file's original encoding and line endings exactly (no decode/re-encode).
-//!
-//! It lives in core because the raw byte view (`line_byte_range`/`read_window`)
-//! is `pub(crate)`; the `lumelog-app` command opens the target file and passes a
-//! `Write` here. Read/write errors are absorbed into [`ExportStats::errored`] so
-//! the command always reports a final tally (the caller flushes the writer).
+//! Export the same records and context the query selected, with original
+//! terminators, encoding and a single source BOM. No content re-encoding.
 
-use std::io::Write;
+use crate::doc::{DocFile, ReadSnapshot};
+use crate::error::CoreError;
+use crate::filter::{LineFilter, ScanOptions, ScanStats};
+use std::io::{self, BufRead, BufReader, Seek, SeekFrom, Write};
 
-use crate::doc::DocFile;
-use crate::filter::LineFilter;
-
-/// Decode lines of `text` (a `chunk_at` block), yielding them WITHOUT their
-/// trailing terminator — byte-for-byte what `filter_run`'s `DocLines` feeds to
-/// the matcher, so keep-decisions match the on-screen filtered view.
-pub(crate) fn chunk_lines(text: &str) -> Vec<&str> {
-    let mut body = text;
-    if let Some(b) = body.strip_suffix("\r\n") {
-        body = b;
-    } else if let Some(b) = body.strip_suffix('\n') {
-        body = b;
-    }
-    body.split('\n')
-        .map(|raw| raw.strip_suffix('\r').unwrap_or(raw))
-        .collect()
-}
-
-/// Tally of one export run. `errored` folds any read/write failure (disk full,
-/// file shrank) after the bytes already written are kept; `cancelled` = stopped
-/// early on user request.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct ExportStats {
     pub written: u64,
     pub scanned: u64,
@@ -38,12 +14,70 @@ pub struct ExportStats {
     pub errored: bool,
 }
 
-const EXPORT_BATCH: usize = 4096;
+/// Copy ranges in source order. Nearby disjoint records reuse a read-ahead
+/// buffer. A dense export never seeks back to disk for every record.
+pub fn filtered(
+    source: &mut ReadSnapshot,
+    matcher: &LineFilter,
+    mut options: ScanOptions,
+    writer: &mut impl Write,
+    progress: impl FnMut(ScanStats),
+    cancel: impl Fn() -> bool,
+) -> Result<ScanStats, CoreError> {
+    let bom = source.bom_len();
+    let mut reader = BufReader::with_capacity(256 * 1024, source.copy_reader()?);
+    let mut pos = 0u64;
+    options.highlight_limit = 0;
+    matcher.scan(
+        source,
+        options,
+        |line| {
+            if pos == 0 && bom != 0 {
+                let mut prefix = [0; 3];
+                io::Read::read_exact(&mut reader, &mut prefix[..bom])?;
+                writer.write_all(&prefix[..bom])?;
+                pos = bom as u64;
+            }
+            if line.start != pos {
+                let gap = line.start - pos;
+                if gap <= reader.buffer().len() as u64 {
+                    reader.consume(gap as usize);
+                } else {
+                    reader.seek(SeekFrom::Start(line.start))?;
+                }
+                pos = line.start;
+            }
+            while pos < line.end {
+                let bytes = reader.fill_buf()?;
+                if bytes.is_empty() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "log truncated during export",
+                    )
+                    .into());
+                }
+                let n = (line.end - pos).min(bytes.len() as u64) as usize;
+                writer.write_all(&bytes[..n])?;
+                pos += n as u64;
+                reader.consume(n);
+                if pos < line.end && cancel() {
+                    // Never publish a partial record. A regular stop between
+                    // lines can still publish the completed prefix.
+                    return Err(io::Error::new(
+                        io::ErrorKind::Interrupted,
+                        "export interrupted inside a record",
+                    )
+                    .into());
+                }
+            }
+            Ok(())
+        },
+        progress,
+        &cancel,
+    )
+}
 
-/// Scan the whole file and write the raw bytes of every line `matcher` keeps to
-/// `writer`. `on_progress(written)` fires once per block; `cancel` is checked per
-/// line so a huge export stops promptly. Never returns an error — failures set
-/// `errored` and stop, preserving what was already written.
+/// Compatibility entry point for callers that only need terminal counters.
 pub fn run<W: Write>(
     doc: &mut DocFile,
     matcher: &LineFilter,
@@ -51,58 +85,33 @@ pub fn run<W: Write>(
     on_progress: &mut dyn FnMut(u64),
     cancel: &dyn Fn() -> bool,
 ) -> ExportStats {
-    let total = doc.line_count();
-    let (mut written, mut scanned) = (0u64, 0u64);
-    let (mut cancelled, mut errored) = (false, false);
-    let mut start = 0usize;
-
-    'outer: while start < total {
-        let count = EXPORT_BATCH.min(total - start);
-        let chunk = match doc.chunk_at(start, count) {
-            Ok(c) => c,
-            Err(_) => {
-                errored = true;
-                break;
-            }
-        };
-        let lines = chunk_lines(&chunk.text);
-        for (i, text) in lines.iter().enumerate() {
-            let line_no = start + i;
-            if cancel() {
-                cancelled = true;
-                break 'outer;
-            }
-            scanned += 1;
-            if matcher.keep(line_no as u64, text).is_none() {
-                continue;
-            }
-            // Raw bytes (terminator included) preserve the source exactly.
-            let (s, e) = match doc.line_byte_range(line_no) {
-                Some(r) => r,
-                None => {
-                    errored = true;
-                    break 'outer;
-                }
-            };
-            match doc.read_window(s, (e - s) as usize) {
-                Ok(bytes) if bytes.len() == (e - s) as usize => {
-                    if writer.write_all(&bytes).is_err() {
-                        errored = true;
-                        break 'outer;
-                    }
-                    written += 1;
-                }
-                Ok(_) | Err(_) => {
-                    errored = true;
-                    break 'outer;
-                }
-            }
-        }
-        on_progress(written);
-        start += count;
+    let mut stats = ExportStats::default();
+    let result = doc.read_snapshot().and_then(|mut source| {
+        filtered(
+            &mut source,
+            matcher,
+            ScanOptions::default(),
+            writer,
+            |s| {
+                stats.written = s.selected;
+                stats.scanned = s.scanned;
+                on_progress(s.selected);
+            },
+            cancel,
+        )
+    });
+    match result {
+        Ok(s) => ExportStats {
+            written: s.selected,
+            scanned: s.scanned,
+            cancelled: s.cancelled,
+            errored: false,
+        },
+        Err(_) => ExportStats {
+            errored: true,
+            ..stats
+        },
     }
-
-    ExportStats { written, scanned, cancelled, errored }
 }
 
 #[cfg(test)]
@@ -131,16 +140,23 @@ mod tests {
     fn export_selected_lines_byte_parity() {
         let p = temp_file(b"a\nbb\nccc\n");
         let mut doc = DocFile::open(&p, 1 << 20).unwrap();
-        let lf =
-            LineFilter::build(vec![crate::filter::CondSpec {
+        let lf = LineFilter::build(
+            vec![crate::filter::CondSpec {
                 mode: crate::filter::CondMode::Include,
                 kind: crate::filter::CondKind::Literal,
                 text: "b".to_string(),
-            }], true, None, None)
-            .unwrap();
+            }],
+            true,
+            None,
+            None,
+        )
+        .unwrap();
         let mut out: Vec<u8> = Vec::new();
         let stats = run(&mut doc, &lf, &mut out, &mut |_| {}, &|| false);
-        assert_eq!(out, b"bb\n", "only the line containing 'b', raw bytes with terminator");
+        assert_eq!(
+            out, b"bb\n",
+            "only the line containing 'b', raw bytes with terminator"
+        );
         assert_eq!((stats.written, stats.scanned), (1, 3));
         assert!(!stats.cancelled && !stats.errored);
         std::fs::remove_file(&p).ok();
@@ -153,7 +169,11 @@ mod tests {
         let mut doc = DocFile::open(&p, 1 << 20).unwrap();
         let mut out: Vec<u8> = Vec::new();
         let stats = run(&mut doc, &keep_all(), &mut out, &mut |_| {}, &|| false);
-        assert_eq!(out, src.to_vec(), "byte-for-byte identical, incl. CRLF + missing final NL");
+        assert_eq!(
+            out,
+            src.to_vec(),
+            "byte-for-byte identical, incl. CRLF + missing final NL"
+        );
         assert_eq!(stats.written, 3);
         std::fs::remove_file(&p).ok();
     }
@@ -203,5 +223,96 @@ mod tests {
         // output is a prefix of the source
         assert!(src.starts_with(&out), "written bytes are a source prefix");
         std::fs::remove_file(&p).ok();
+    }
+}
+
+#[cfg(test)]
+mod streamed_export_tests {
+    use super::*;
+    use crate::encoding::{encode_all, EncodingLabel::*};
+    use crate::filter::{CondKind, CondMode, CondSpec};
+    use std::fs;
+
+    fn with_text(value: &str) -> LineFilter {
+        LineFilter::build(
+            vec![CondSpec {
+                mode: CondMode::Include,
+                kind: CondKind::Literal,
+                text: value.into(),
+            }],
+            true,
+            None,
+            None,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn bomless_wide_logs_and_interior_bom_are_byte_exact_when_skipping_first_line() {
+        for label in [Utf16Be, Utf16Le] {
+            let file = tempfile::NamedTempFile::new().unwrap();
+            let raw = encode_all(label, "discard\r\n\u{feff}OK\nskip\r\nOK\r").bytes;
+            fs::write(file.path(), &raw[2..]).unwrap();
+            let doc = DocFile::open_with_encoding(file.path(), u64::MAX, label).unwrap();
+            let mut out = Vec::new();
+            let stats = filtered(
+                &mut doc.read_snapshot().unwrap(),
+                &with_text("OK"),
+                ScanOptions::default(),
+                &mut out,
+                |_| {},
+                || false,
+            )
+            .unwrap();
+            assert_eq!(out, &encode_all(label, "\u{feff}OK\nOK\r").bytes[2..]);
+            assert_eq!(stats.selected, 2);
+        }
+    }
+
+    #[test]
+    fn no_hits_produce_no_bom_and_a_concurrent_source_change_is_an_error() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        fs::write(file.path(), encode_all(Utf8Bom, "one\nsecond\n").bytes).unwrap();
+        let doc = DocFile::open(file.path(), u64::MAX).unwrap();
+        let mut out = Vec::new();
+        let stats = filtered(
+            &mut doc.read_snapshot().unwrap(),
+            &with_text("absent"),
+            ScanOptions::default(),
+            &mut out,
+            |_| {},
+            || false,
+        )
+        .unwrap();
+        assert_eq!(stats.selected, 0);
+        assert!(out.is_empty());
+        let result = filtered(
+            &mut doc.read_snapshot().unwrap(),
+            &with_text("one"),
+            ScanOptions::default(),
+            &mut out,
+            |_| {
+                fs::write(file.path(), "different").unwrap();
+            },
+            || false,
+        );
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn a_bad_writer_never_reports_a_successful_export() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        fs::write(file.path(), b"record 1\nrecord 2").unwrap();
+        let doc = DocFile::open(file.path(), u64::MAX).unwrap();
+        let mut tiny = [0u8; 11];
+        let result = filtered(
+            &mut doc.read_snapshot().unwrap(),
+            &with_text("record"),
+            ScanOptions::default(),
+            &mut tiny.as_mut_slice(),
+            |_| {},
+            || false,
+        );
+        assert!(matches!(result, Err(CoreError::Io(e)) if e.kind() == io::ErrorKind::WriteZero));
     }
 }

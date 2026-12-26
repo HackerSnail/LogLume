@@ -1,15 +1,14 @@
 //! Read the selected records with an independent file cursor. The UI supplies
 //! sorted inclusive line intervals, never a list of every line in a large drag.
 
-use super::file::{head_sig, sample_tail};
+use super::source::{changed, ReadSnapshot};
 use super::DocFile;
 use crate::encoding::{self, EncodingLabel};
 use crate::error::CoreError;
 use encoding_rs::DecoderResult;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::path::Path;
 
 const PAGE_BYTES: u64 = 64 * 1024;
 const COPY_BYTES: usize = 256 * 1024;
@@ -25,12 +24,7 @@ struct Interval {
 /// A snapshot of the source ranges, without retaining the entire line index.
 #[derive(Debug)]
 pub struct RecordSelection {
-    file: File,
-    path: PathBuf,
-    meta: (u64, SystemTime),
-    signature: (u64, Option<u64>),
-    label: EncodingLabel,
-    bom_len: usize,
+    source: ReadSnapshot,
     ranges: Vec<Interval>,
 }
 
@@ -45,14 +39,6 @@ pub struct LinePage {
     pub length: u64,
     pub file_offset: u64,
     pub invalid_count: usize,
-}
-
-fn changed() -> CoreError {
-    io::Error::new(
-        io::ErrorKind::InvalidData,
-        "source changed while reading the selection",
-    )
-    .into()
 }
 
 impl DocFile {
@@ -87,27 +73,8 @@ impl DocFile {
             }
         }
 
-        // File::try_clone would still share the seek position with scrolling.
-        let mut file = File::open(self.path())?;
-        let meta = file.metadata()?;
-        let mut head = [0; 512];
-        let head = &mut head[..self.size().min(512) as usize];
-        file.read_exact(head)?;
-        let identity = same_file::Handle::from_file(file.try_clone()?)?;
-        let signature = (head_sig(head), sample_tail(&mut file, self.size())?);
-        if meta.len() != self.size()
-            || meta.modified().unwrap_or(SystemTime::UNIX_EPOCH) != self.mtime()
-            || !self.matches_source(&identity, signature.0, signature.1)?
-        {
-            return Err(changed());
-        }
         Ok(RecordSelection {
-            file,
-            path: self.path().to_owned(),
-            meta: self.disk_meta(),
-            signature,
-            label: self.encoding(),
-            bom_len: self.bom_len(),
+            source: self.read_snapshot()?,
             ranges: intervals,
         })
     }
@@ -115,26 +82,12 @@ impl DocFile {
 
 impl RecordSelection {
     pub fn path(&self) -> &Path {
-        &self.path
-    }
-
-    fn verify(&mut self) -> Result<(), CoreError> {
-        let meta = self.file.metadata()?;
-        let head = read(&mut self.file, 0, self.meta.0.min(512) as usize)?;
-        if meta.len() != self.meta.0
-            || (head_sig(&head), sample_tail(&mut self.file, self.meta.0)?) != self.signature
-            || meta.modified().unwrap_or(SystemTime::UNIX_EPOCH) != self.meta.1
-            || same_file::Handle::from_file(self.file.try_clone()?)?
-                != same_file::Handle::from_path(&self.path)?
-        {
-            return Err(changed());
-        }
-        Ok(())
+        self.source.path()
     }
 
     fn prefix(&self) -> u64 {
         if self.ranges[0].start > 0 {
-            self.bom_len as u64
+            self.source.bom_len as u64
         } else {
             0
         }
@@ -160,14 +113,14 @@ impl RecordSelection {
             if start == end {
                 continue;
             }
-            self.file.seek(SeekFrom::Start(start))?;
+            self.source.file.seek(SeekFrom::Start(start))?;
             let mut left = end - start;
             while left != 0 {
                 if !keep_going(written) {
                     return Ok(false);
                 }
                 let n = left.min(buf.len() as u64) as usize;
-                self.file.read_exact(&mut buf[..n])?;
+                self.source.file.read_exact(&mut buf[..n])?;
                 output.write_all(&buf[..n])?;
                 written += n as u64;
                 left -= n as u64;
@@ -176,7 +129,7 @@ impl RecordSelection {
         if !keep_going(written) {
             return Ok(false);
         }
-        self.verify()?;
+        self.source.verify()?;
         Ok(true)
     }
 
@@ -190,13 +143,17 @@ impl RecordSelection {
             if r.end - r.start > (limit as u64).saturating_mul(2) {
                 return Err(CoreError::TooLarge);
             }
-            let data = read(&mut self.file, r.start, (r.end - r.start) as usize)?;
+            let data = read(&mut self.source.file, r.start, (r.end - r.start) as usize)?;
             let body = if r.start == 0 {
-                &data[self.bom_len..]
+                &data[self.source.bom_len..]
             } else {
                 &data
             };
-            let (text, _) = self.label.encoding().decode_without_bom_handling(body);
+            let (text, _) = self
+                .source
+                .label
+                .encoding()
+                .decode_without_bom_handling(body);
             let mut tail = text.as_ref();
             for line in r.first..=r.last {
                 let record = if let Some((raw, rest)) = tail.split_once('\n') {
@@ -224,7 +181,7 @@ impl RecordSelection {
                 return Err(changed());
             }
         }
-        self.verify()?;
+        self.source.verify()?;
         Ok(result)
     }
 
@@ -233,12 +190,15 @@ impl RecordSelection {
             return Err(CoreError::LineOutOfRange);
         }
         let row = &self.ranges[0];
-        let origin = row.start.max(self.bom_len as u64);
+        let origin = row.start.max(self.source.bom_len as u64);
         let mut length = row.end - origin;
-        let wide = matches!(self.label, EncodingLabel::Utf16Le | EncodingLabel::Utf16Be);
+        let wide = matches!(
+            self.source.label,
+            EncodingLabel::Utf16Le | EncodingLabel::Utf16Be
+        );
         let tail_len = length.min(4);
-        let tail = read(&mut self.file, row.end - tail_len, tail_len as usize)?;
-        let (cr, lf): (&[u8], &[u8]) = match self.label {
+        let tail = read(&mut self.source.file, row.end - tail_len, tail_len as usize)?;
+        let (cr, lf): (&[u8], &[u8]) = match self.source.label {
             EncodingLabel::Utf16Le => (b"\r\0", b"\n\0"),
             EncodingLabel::Utf16Be => (b"\0\r", b"\0\n"),
             _ => (b"\r", b"\n"),
@@ -260,9 +220,9 @@ impl RecordSelection {
             self.cut(origin, (page + 1) * PAGE_BYTES)?
         };
         let file_offset = origin + start;
-        let raw = read(&mut self.file, file_offset, (end - start) as usize)?;
-        let decoded = encoding::decode_region(self.label, &raw);
-        self.verify()?;
+        let raw = read(&mut self.source.file, file_offset, (end - start) as usize)?;
+        let decoded = encoding::decode_region(self.source.label, &raw);
+        self.source.verify()?;
         Ok(LinePage {
             text: decoded.text,
             page,
@@ -282,7 +242,7 @@ impl RecordSelection {
         if offset == 0 {
             return Ok(0);
         }
-        let mut at = match self.label {
+        let mut at = match self.source.label {
             EncodingLabel::Utf8
             | EncodingLabel::Utf8Bom
             | EncodingLabel::Utf16Le
@@ -292,19 +252,27 @@ impl RecordSelection {
             }
             _ => {
                 let near = offset.saturating_sub(4096);
-                let tail = read(&mut self.file, origin + near, (offset - near) as usize)?;
+                let tail = read(
+                    &mut self.source.file,
+                    origin + near,
+                    (offset - near) as usize,
+                )?;
                 tail.iter()
                     .rposition(|&b| b < 0x30)
                     .map_or(0, |i| near + i as u64 + 1)
             }
         };
-        let mut decoder = self.label.encoding().new_decoder_without_bom_handling();
+        let mut decoder = self
+            .source
+            .label
+            .encoding()
+            .new_decoder_without_bom_handling();
         let mut output = [0; 8192];
-        self.file.seek(SeekFrom::Start(origin + at))?;
+        self.source.file.seek(SeekFrom::Start(origin + at))?;
         let mut bytes = vec![0; (offset - at).min(PAGE_BYTES) as usize];
         while at < offset {
             let n = (offset - at).min(PAGE_BYTES) as usize;
-            self.file.read_exact(&mut bytes[..n])?;
+            self.source.file.read_exact(&mut bytes[..n])?;
             let mut source = &bytes[..n];
             while !source.is_empty() {
                 let (_, read, _, _) = decoder.decode_to_utf8(source, &mut output, false);

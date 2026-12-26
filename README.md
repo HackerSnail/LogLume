@@ -100,12 +100,20 @@ cargo test --workspace
 lumelog open --file bench.log --tail 20
 lumelog search --file bench.log --pattern "传感器异常" --max 10
 lumelog search --file ecu.log --encoding utf16le --regex --pattern "故障码=[0-9]+" --max 0
+lumelog filter --file bench.log --include ERROR --include WARN --any --exclude DEBUG --context 3 --out faults.log
+lumelog filter --file ecu.log --time-format clock --since 23:59:59.900 --until 00:00:00.100
 lumelog-can decode --log bus.log --format candump --out csv --limit 100 > sample.csv
 lumelog-can decode --log bench.blf --format blf --dbc bench.dbc --out jsonl > frames.jsonl
 lumelog-can decode --log - --format candump --limit 0 < bus.log
 ```
 
 `search` 按文档编码分块匹配，支持 UTF-16 大小端和 GBK 等编码的中文正则。输出行号和行内原文件字节偏移从 0 开始，长度按源文件字节计算。`--max 0` 只计数，`--pattern=-ERR` 可查以短横线开头的内容。跨窗口正则保留 64 KiB 解码文本，超过这个跨度的跨块匹配可能遗漏。
+
+`filter` 按行查找。`--include`、`--include-regex` 可以重复，默认要求全部命中，`--any` 改为任一命中。`--exclude`、`--exclude-regex`、从 1 开始的 `--from-line` / `--to-line` 和时间范围也会约束上下文。`--context N` 取前后各 N 行，也可以分别给 `--before` 和 `--after`。重叠只取一次。
+
+`--time-format` 支持 `iso`、`clock`（时分秒，允许跨午夜）、`epoch_s`、`epoch_ms`。默认取第一个对应格式的时间，可用 `--time-pattern "time=(?<ts>[0-9]+)"` 指定来源。`--since` 和 `--until` 包含两端。`--keep-untimed` 同时保留没有可解析时间的行。
+
+默认只输出 JSON 计数，`matched` 是直接命中行数，`selected` 包括上下文。加 `--out` 后按原始字节和换行导出，非空结果保留文件 BOM。替换已有目标另加 `--overwrite`，禁止覆盖源文件和硬链接。字面条件支持分块扫描超长行，正则和时间条件要求单条记录不超过 200 MiB。
 
 `--tail` 按文件编码读取最后几行，保留实际空行。CAN 命令逐行读取 UTF-8 文件或标准输入，默认预览 20 帧。指定 `--out jsonl` 或 `--out csv` 后默认输出全部帧，也可以用 `--limit` 限制输出。设为 0 时只做统计，CSV 仍保留表头。统计始终覆盖整份输入，写在 JSONL 最后一行或 CSV 的标准错误流中。
 
@@ -242,12 +250,20 @@ Run `cargo build -p lumelog-core -p lumelog-can --bins` at the repository root. 
 lumelog open --file bench.log --tail 20
 lumelog search --file bench.log --pattern "sensor error" --max 10
 lumelog search --file ecu.log --encoding utf16le --regex --pattern "DTC=[0-9]+" --max 0
+lumelog filter --file bench.log --include ERROR --include WARN --any --exclude DEBUG --context 3 --out faults.log
+lumelog filter --file ecu.log --time-format clock --since 23:59:59.900 --until 00:00:00.100
 lumelog-can decode --log bus.log --format candump --out csv --limit 100 > sample.csv
 lumelog-can decode --log bench.blf --format blf --dbc bench.dbc --out jsonl > frames.jsonl
 lumelog-can decode --log - --format candump --limit 0 < bus.log
 ```
 
 `search` matches decoded text in windows, including regexes over UTF-16 and legacy encodings. Line numbers and byte offsets within lines start at zero. Offsets and lengths refer to the original bytes. Use `--max 0` to count only and `--pattern=-ERR` for a leading dash. Regex matches spanning more than the 64 KiB decoded overlap may be missed at a window boundary.
+
+`filter` combines repeated `--include` or `--include-regex` clauses with AND, or OR with `--any`. Exclusions (`--exclude` or `--exclude-regex`), one-based `--from-line` / `--to-line` and time bounds also apply to context. Use `--context N` for both directions or `--before` and `--after` separately. Overlapping context is emitted once.
+
+`--time-format` accepts `iso`, `clock` (including midnight crossings), `epoch_s` and `epoch_ms`. Override the first timestamp of that format with a named capture such as `--time-pattern "time=(?<ts>[0-9]+)"`. `--since` and `--until` are inclusive. Use `--keep-untimed` to keep records with missing or unreadable timestamps.
+
+By default the command prints JSON counts. `matched` counts direct hits and `selected` includes context. Add `--out` to preserve original bytes and line endings, including the original BOM for nonempty results. Existing outputs require `--overwrite`. The source and hard links to it are protected. Literal filters stream long lines. Regex and time filters require individual records of 200 MiB or less.
 
 `--tail` preserves blank records and uses the file's encoding. The CAN decoder streams UTF-8 files or stdin and previews 20 frames by default. With `--out jsonl` or `--out csv`, it prints all frames unless you set `--limit`. A zero limit skips frame output and keeps the CSV header. Totals cover the entire input and appear on the final JSONL line or on stderr for CSV.
 

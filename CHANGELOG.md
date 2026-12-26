@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-27 — 日志多条件流式筛选、纳秒时间范围、故障上下文与命令行导出
+
+**Files:** `crates/lumelog-core/src/{filter,filter/scan,export,doc/source,doc/selection,doc/mod,bin/lumelog,bin/lumelog/filter}.rs`、`crates/lumelog-core/tests/cli_filter.rs`、`README.md`、`docs/features.md`、`CHANGELOG.md`。
+**Why:** 原先每个高亮从行首重算 UTF-16 偏移，时间比较接收 NaN 并丢失亚毫秒采样，导出逐行回读且跳过第一行会丢 BOM。改为一次前向换算、整数纳秒、独立磁盘快照与分块扫描，原始字节导出复用读缓冲。新增 `lumelog filter`，支持全部 / 任一、排除、正则、前后文去重、行号、ISO / epoch / 跨午夜时分秒，默认只输出 JSON 计数。可见和导出数据共用判断，范围与排除约束同样作用于上下文。命令行显式覆盖前保护源文件及硬链接，按同目录暂存协议发布。
+**验证:** 先复现 `reject_invalid_bounds_and_do_not_match_nonfinite_log_timestamps` 与 `adjacent_nanosecond_samples_at_modern_epoch_are_distinct` 失败，修后与 `block_edges_match_whole_decoding_including_crlf_blank_and_utf16_alignment`、`literal_search_spans_huge_records_carrying_multibyte_boundaries_and_excludes`、`cli_filter` 等通过。Windows release CLI 实测 228,000,012 字节日志 3,000,001 行全量筛选导出约 0.47 秒、峰值工作集约 5.9 MiB，逐字节相同。UTF-16LE 上下文保留 BOM。212,992,025 字节单行首尾条件、尾部排除正确，峰值约 11.6 MiB。4,294,967,460 字节日志筛选最后两行约 2.45 秒、峰值约 5.5 MiB，限制前 5 行时计数 640 源字节后结束。`cargo test --locked --workspace` 553 通过、1 个手动基准忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings` 通过。未测 macOS/Linux。字面条件支持超长记录，正则和时间条件对单条记录保留 200 MiB 上限。
+
 ## 2026-12-27 — 分页查看完整长行，只复制、提取或原样导出选中的可见行
 
 **Files:** `crates/lumelog-core/src/doc/{selection,file,mod}.rs`、`app/src-tauri/src/{selection,lib,commands,dto}.rs`、`app/frontend/src/{recordview,recordview.test,listview,listview-dom.test,ipc,ipc-doc.test,main}.ts`、`app/frontend/src/{recordview,styles}.css`、`README.md`、`docs/features.md`、`CHANGELOG.md`。
