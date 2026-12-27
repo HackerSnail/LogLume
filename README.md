@@ -108,6 +108,7 @@ cargo test --workspace
 lumelog open --file bench.log --tail 20
 lumelog search --file bench.log --pattern "传感器异常" --max 10
 lumelog search --file ecu.log --encoding utf16le --regex --pattern "故障码=[0-9]+" --max 0
+lumelog find --dir logs --pattern "DTC-P6104" --include "*.log;*.txt" --exclude "backup;*_bak.*" --word
 lumelog filter --file bench.log --include ERROR --include WARN --any --exclude DEBUG --context 3 --out faults.log
 lumelog filter --file ecu.log --time-format clock --since 23:59:59.900 --until 00:00:00.100
 lumelog table --file sensors.csv --head 5
@@ -118,6 +119,10 @@ lumelog-can decode --log - --format candump --limit 0 < bus.log
 ```
 
 `search` 按文档编码分块匹配，支持 UTF-16 大小端和 GBK 等编码的中文正则。输出行号和行内原文件字节偏移从 0 开始，长度按源文件字节计算。`--max 0` 只计数，`--pattern=-ERR` 可查以短横线开头的内容。跨窗口正则保留 64 KiB 解码文本，超过这个跨度的跨块匹配可能遗漏。
+
+`find` 递归搜索目录中的磁盘文件，各文件独立识别编码，也可用 `--encoding` 指定。`--include` 和 `--exclude` 是文件名或相对路径通配符，忽略大小写，可重复或以分号分隔。`*`、`?` 不跨目录，`**/` 匹配零层或多层目录。`--no-recursive` 只查当前层，`--hidden-dirs` 包含点目录。始终略过 `.git`、`target`、`node_modules` 和目录内的链接。`--max-mib N` 可限制单个文件的大小。
+
+每行只报告首次命中，JSONL 提供相对路径、绝对路径、从 1 开始的行和列、上下文与编码。列和长度按 UTF-16 单元计，`mark` 为预览中从 0 开始、右端不含的高亮范围。默认最多 10,000 行，`truncated` 为真时扫描提前结束。`--max 0` 仅统计全部命中行。最后一条汇总跳过的二进制文件、超限文件和解码异常。读取失败或正则遇到超过 200 MiB 的行时继续搜索其他记录，打印诊断并以状态码 1 退出。字面查找可分块搜索超长行。
 
 `filter` 按行查找。`--include`、`--include-regex` 可以重复，默认要求全部命中，`--any` 改为任一命中。`--exclude`、`--exclude-regex`、从 1 开始的 `--from-line` / `--to-line` 和时间范围也会约束上下文。`--context N` 取前后各 N 行，也可以分别给 `--before` 和 `--after`。重叠只取一次。
 
@@ -272,6 +277,7 @@ Run `cargo build -p lumelog-core -p lumelog-can --bins` at the repository root. 
 lumelog open --file bench.log --tail 20
 lumelog search --file bench.log --pattern "sensor error" --max 10
 lumelog search --file ecu.log --encoding utf16le --regex --pattern "DTC=[0-9]+" --max 0
+lumelog find --dir logs --pattern "DTC-P6104" --include "*.log;*.txt" --exclude "backup;*_bak.*" --word
 lumelog filter --file bench.log --include ERROR --include WARN --any --exclude DEBUG --context 3 --out faults.log
 lumelog filter --file ecu.log --time-format clock --since 23:59:59.900 --until 00:00:00.100
 lumelog table --file sensors.csv --head 5
@@ -282,6 +288,10 @@ lumelog-can decode --log - --format candump --limit 0 < bus.log
 ```
 
 `search` matches decoded text in windows, including regexes over UTF-16 and legacy encodings. Line numbers and byte offsets within lines start at zero. Offsets and lengths refer to the original bytes. Use `--max 0` to count only and `--pattern=-ERR` for a leading dash. Regex matches spanning more than the 64 KiB decoded overlap may be missed at a window boundary.
+
+`find` searches files on disk recursively, detecting the encoding of each file unless you specify `--encoding`. Repeat `--include` and `--exclude` or separate masks with a semicolon. Masks match names or root-relative paths case-insensitively. `*` and `?` stay within one component. `**/` matches zero or more directories. Use `--no-recursive` for the top level, `--hidden-dirs` to include dot directories and `--max-mib N` for a per-file size limit. The scanner skips links, `.git`, `target` and `node_modules`.
+
+JSONL reports the first match on each line with both paths, one-based line and column, context and encoding. Columns and lengths use UTF-16 units. `mark` is a zero-based half-open range in the preview. The default cap is 10,000 matching lines. A true `truncated` means scanning stopped early. `--max 0` counts all matching lines. The last object summarizes binary and oversized files and decode errors. Read failures and regex lines over 200 MiB produce diagnostics and exit status 1 after scanning the remaining records. Literal search streams even longer lines.
 
 `filter` combines repeated `--include` or `--include-regex` clauses with AND, or OR with `--any`. Exclusions (`--exclude` or `--exclude-regex`), one-based `--from-line` / `--to-line` and time bounds also apply to context. Use `--context N` for both directions or `--before` and `--after` separately. Overlapping context is emitted once.
 

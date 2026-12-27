@@ -6,6 +6,7 @@
 //! ```text
 //! lumelog open   --file PATH [--encoding LABEL] [--line-count | --head N | --tail N]
 //! lumelog search --file PATH --pattern STR [--encoding LABEL] [--regex] [--ignore-case] [--max N]
+//! lumelog find   --dir PATH --pattern STR [--include GLOB] [--exclude GLOB] [--word]
 //! lumelog filter --file PATH [--include TEXT] [--exclude TEXT] [--context N] [--out PATH]
 //! lumelog table  --file PATH [--where 2:ge:10] [--sort 2] [--head N] [--out PATH]
 //! lumelog save   --file PATH [--encoding LABEL] [--eol LF|CRLF] [--out PATH]   (new text on stdin)
@@ -17,6 +18,8 @@
 
 #[path = "lumelog/filter.rs"]
 mod filter;
+#[path = "lumelog/find.rs"]
+mod find;
 #[path = "lumelog/table.rs"]
 mod table;
 #[path = "lumelog/output.rs"]
@@ -34,6 +37,10 @@ use lumelog_core::search::{search_stream_capped, Match, Mode, SearchQuery};
 use lumelog_core::doc::file::MAX_DOCUMENT_BYTES as SIZE_LIMIT;
 
 const USAGE: &str = "usage: lumelog <open|search|filter|table|save> --file PATH [options]\n\
+       lumelog find --dir PATH --pattern STR [--regex] [--ignore-case] [--word] [--encoding LABEL]\n\
+              [--include GLOB]... [--exclude GLOB]... [--no-recursive] [--hidden-dirs] [--max N] [--max-mib N]\n\
+              JSONL, first hit per line, 1-based lines and UTF-16 columns. Default cap 10000 lines.\n\
+              Separate masks with ';'. Use * or ? for names and **/ for zero or more directories.\n\
        open   [--encoding LABEL] [--line-count | --head N | --tail N]\n\
        search --pattern STR [--encoding LABEL] [--regex] [--ignore-case] [--max N]\n\
        filter [--include STR | --include-regex RE]... [--exclude STR | --exclude-regex RE]...\n\
@@ -96,6 +103,7 @@ impl Args {
     fn validate(&self) -> Result<(), String> {
         let allowed: &[&str] = match self.sub.as_str() {
             "filter" => filter::OPTIONS,
+            "find" => find::OPTIONS,
             "table" => table::OPTIONS,
             "open" => &["file", "encoding", "line-count", "head", "tail"],
             "search" => &[
@@ -120,7 +128,7 @@ impl Args {
                 ));
             }
             let switch = matches!(key.as_str(), "line-count" | "regex" | "ignore-case" | "stdin" | "any" | "keep-untimed" | "overwrite"
-                | "no-header" | "desc" | "text-sort" | "line-numbers" | "no-bom");
+                | "no-header" | "desc" | "text-sort" | "line-numbers" | "no-bom" | "word" | "no-recursive" | "hidden-dirs");
             if switch && value.is_some() {
                 return Err(format!("--{key} does not take a value"));
             }
@@ -142,7 +150,7 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
     if matches!(argv[0].as_str(), "help" | "-h" | "--help")
-        || (matches!(argv[0].as_str(), "open" | "search" | "filter" | "table" | "save")
+        || (matches!(argv[0].as_str(), "open" | "search" | "find" | "filter" | "table" | "save")
             && argv[1..].iter().any(|s| matches!(s.as_str(), "-h" | "--help")))
     {
         print!("{USAGE}");
@@ -165,6 +173,7 @@ fn main() -> ExitCode {
         "open" => cmd_open(&args, &mut lock),
         "search" => cmd_search(&args, &mut lock),
         "filter" => filter::run(&args, &mut lock),
+        "find" => find::run(&args, &mut lock),
         "table" => table::run(&args, &mut lock),
         "save" => cmd_save(&args, &mut lock),
         other => {

@@ -1,86 +1,333 @@
-//! Find-in-Files (Plan 44): recursive directory scan with LumeLog's encoding
-//! detection, so GBK/GB18030 bench logs match exactly like an open document.
-//! Pure/std only — no Tauri types — so every rule is unit-testable.
+//! Recursive, line-oriented search. Paths for display are relative to the
+//! selected root. Every result also carries the actual path to open.
+mod matcher;
+mod scope;
+pub use matcher::FifMatcher;
+pub use scope::Masks;
 
-use crate::encoding;
-use regex::Regex;
-use std::fs;
+use crate::doc::{RecordReader, MAX_TEXT_BYTES};
+use crate::encoding::{self, EncodingLabel};
+use crate::error::CoreError;
+use matcher::{LineSearch, Outcome};
+use std::fs::{self, File};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 const DETECT_HEAD: usize = 64 * 1024;
 const BATCH: usize = 200;
-const LINE_TEXT_CAP: usize = 500;
-
-/// What to match, built from the front end's pattern + mode + case flag.
-pub enum FifMatcher {
-    Literal { needle: String, case_sensitive: bool },
-    Regex(Regex),
-}
-
-impl FifMatcher {
-    /// `mode`: "literal" | "regex" (anything else is an error).
-    pub fn build(pattern: &str, mode: &str, case_sensitive: bool) -> Result<Self, String> {
-        if pattern.is_empty() {
-            return Err("查找内容为空".to_string());
-        }
-        match mode {
-            "literal" => Ok(Self::Literal {
-                needle: pattern.to_string(),
-                case_sensitive,
-            }),
-            "regex" => Regex::new(pattern)
-                .map(|r| {
-                    if case_sensitive {
-                        Self::Regex(r)
-                    } else {
-                        // Rebuild case-insensitively; the pattern itself may
-                        // not carry flags.
-                        Self::Regex(
-                            Regex::new(&format!("(?i){pattern}"))
-                                .unwrap_or(r),
-                        )
-                    }
-                })
-                .map_err(|e| format!("正则无效：{e}")),
-            other => Err(format!("未知匹配模式 {other}")),
-        }
-    }
-
-    fn matches(&self, line: &str) -> bool {
-        match self {
-            Self::Literal { needle, case_sensitive } => {
-                if *case_sensitive {
-                    line.contains(needle.as_str())
-                } else {
-                    line.to_lowercase().contains(&needle.to_lowercase())
-                }
-            }
-            Self::Regex(re) => re.is_match(line),
-        }
-    }
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FifHit {
-    /// Path relative to the scan root, `/`-separated.
+    /// Relative to the scan root, '/'-separated on every platform.
     pub path: String,
-    /// 1-based line number.
+    pub absolute: String,
     pub line: u64,
+    pub column: u64,
+    pub length: u64,
     pub text: String,
+    pub mark: [usize; 2],
+    pub encoding: EncodingLabel,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct FifStats {
     pub files: u64,
+    pub matched_files: u64,
+    pub bytes: u64,
     pub skipped: u64,
     pub hits: u64,
     pub truncated: bool,
+    pub cancelled: bool,
+    pub binary: u64,
+    pub oversized: u64,
+    pub errors: u64,
+    pub invalid_files: u64,
+    pub long_lines: u64,
 }
 
-const SKIP_DIRS: &[&str] = &[".git", "target", "node_modules"];
+#[derive(Debug, Clone)]
+pub struct Options {
+    pub masks: Masks,
+    pub recursive: bool,
+    pub hidden_dirs: bool,
+    pub max_file_bytes: u64,
+    /// Zero counts all matching lines without building previews.
+    pub max_hits: usize,
+    pub encoding: Option<EncodingLabel>,
+}
 
-/// Recursively scan `root`. `cancelled` is checked between files; the scan
-/// stops as soon as `max_hits` matches are found (`truncated = true`).
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            masks: Masks::default(),
+            recursive: true,
+            hidden_dirs: false,
+            max_file_bytes: u64::MAX,
+            max_hits: 10_000,
+            encoding: None,
+        }
+    }
+}
+
+pub enum Event<'a> {
+    Hit(FifHit),
+    Progress { path: &'a str, stats: FifStats },
+    Issue { path: &'a str, reason: String },
+}
+
+fn looks_binary(head: &[u8], label: EncodingLabel) -> bool {
+    (!matches!(label, EncodingLabel::Utf16Le | EncodingLabel::Utf16Be) && head.contains(&0))
+        || head.starts_with(b"%PDF-")
+        || head.starts_with(b"\x89PNG\r\n\x1a\n")
+        || head.starts_with(b"PK\x03\x04")
+        || head.starts_with(b"\x7fELF")
+        || head.starts_with(b"\x1f\x8b\x08")
+        || head.starts_with(b"\xff\xd8\xff")
+}
+
+#[cfg(windows)]
+fn linked(entry: &fs::DirEntry, kind: fs::FileType) -> io::Result<bool> {
+    use std::os::windows::fs::MetadataExt;
+    // Windows junctions can create cycles without the symlink bit.
+    Ok(kind.is_symlink() || entry.metadata()?.file_attributes() & 0x400 != 0)
+}
+
+#[cfg(not(windows))]
+fn linked(_: &fs::DirEntry, kind: fs::FileType) -> io::Result<bool> {
+    Ok(kind.is_symlink())
+}
+
+struct Search<'a, F, C> {
+    root: PathBuf,
+    matcher: &'a FifMatcher,
+    options: &'a Options,
+    stats: FifStats,
+    send: F,
+    cancel: C,
+}
+
+pub fn scan(
+    root: &Path,
+    matcher: &FifMatcher,
+    options: &Options,
+    send: impl FnMut(Event<'_>) -> Result<(), CoreError>,
+    cancel: impl Fn() -> bool,
+) -> Result<FifStats, CoreError> {
+    if root.as_os_str().is_empty() || !root.is_dir() {
+        return Err(CoreError::InvalidPattern(format!(
+            "请选择可读取的目录：{}",
+            root.display()
+        )));
+    }
+    let root = std::path::absolute(root)?;
+    let mut search = Search {
+        root: root.clone(),
+        matcher,
+        options,
+        stats: FifStats::default(),
+        send,
+        cancel,
+    };
+    let mut stack = vec![root];
+    while let Some(dir) = stack.pop() {
+        if search.stopped() {
+            break;
+        }
+        search.directory(&dir, &mut stack)?;
+    }
+    Ok(search.stats)
+}
+
+impl<F, C> Search<'_, F, C>
+where
+    F: FnMut(Event<'_>) -> Result<(), CoreError>,
+    C: Fn() -> bool,
+{
+    fn stopped(&mut self) -> bool {
+        self.stats.cancelled |= (self.cancel)();
+        self.stats.cancelled || self.stats.truncated
+    }
+
+    fn problem(&mut self, path: &str, reason: impl ToString) -> Result<(), CoreError> {
+        self.stats.skipped += 1;
+        self.stats.errors += 1;
+        (self.send)(Event::Issue {
+            path,
+            reason: reason.to_string(),
+        })
+    }
+
+    fn directory(&mut self, dir: &Path, stack: &mut Vec<PathBuf>) -> Result<(), CoreError> {
+        let read = match fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(e) if dir == self.root => return Err(e.into()),
+            Err(e) => return self.problem(&dir.to_string_lossy(), e),
+        };
+        let mut entries = Vec::new();
+        for entry in read {
+            if self.stopped() {
+                return Ok(());
+            }
+            match entry {
+                Ok(e) => entries.push(e),
+                Err(e) => self.problem(&dir.to_string_lossy(), e)?,
+            }
+        }
+        entries.sort_by_cached_key(fs::DirEntry::file_name);
+        let old = stack.len();
+        for entry in entries {
+            if self.stopped() {
+                break;
+            }
+            let path = entry.path();
+            let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+                self.problem(&path.to_string_lossy(), "文件名无法表示为 Unicode")?;
+                continue;
+            };
+            let kind = match entry.file_type().and_then(|k| Ok((k, linked(&entry, k)?))) {
+                Ok((_, true)) => continue,
+                Ok((k, false)) => k,
+                Err(e) => {
+                    self.problem(&path.to_string_lossy(), e)?;
+                    continue;
+                }
+            };
+            let rel = path.strip_prefix(&self.root).unwrap_or(&path);
+            let Some(relative) = rel.to_str() else {
+                self.problem(&path.to_string_lossy(), "路径无法表示为 Unicode")?;
+                continue;
+            };
+            #[cfg(windows)]
+            let relative_path = relative.replace('\\', "/");
+            #[cfg(windows)]
+            let relative = &relative_path;
+            let opts = self.options;
+            if opts.masks.excluded(name, relative, kind.is_dir()) {
+                continue;
+            }
+            if kind.is_dir() {
+                if opts.recursive
+                    && !matches!(name, ".git" | "target" | "node_modules")
+                    && (opts.hidden_dirs || !name.starts_with('.'))
+                {
+                    stack.push(path);
+                }
+                continue;
+            }
+            if !kind.is_file() || !opts.masks.included(name, relative) {
+                continue;
+            }
+            (self.send)(Event::Progress {
+                path: relative,
+                stats: self.stats,
+            })?;
+            self.file(&path, relative)?;
+        }
+        // A depth-first, stable order makes capped and repeated runs predictable.
+        stack[old..].reverse();
+        Ok(())
+    }
+
+    fn file(&mut self, path: &Path, relative: &str) -> Result<(), CoreError> {
+        let opts = self.options;
+        let open = || -> io::Result<_> {
+            let mut file = File::open(path)?;
+            let size = file.metadata()?.len();
+            if size > opts.max_file_bytes {
+                return Ok(None);
+            }
+            let mut head = vec![0; size.min(DETECT_HEAD as u64) as usize];
+            file.read_exact(&mut head)?;
+            Ok(Some((file, size, head)))
+        };
+        let (file, size, head) = match open() {
+            Ok(Some(v)) => v,
+            Ok(None) => {
+                self.stats.skipped += 1;
+                self.stats.oversized += 1;
+                return Ok(());
+            }
+            Err(e) => return self.problem(relative, e),
+        };
+        let label = opts.encoding.unwrap_or_else(|| encoding::detect(&head));
+        if looks_binary(&head, label) {
+            self.stats.skipped += 1;
+            self.stats.binary += 1;
+            return Ok(());
+        }
+        let bom = encoding::leading_bom_len(label, &head);
+        let mut reader = match RecordReader::new(file, size, label, bom, MAX_TEXT_BYTES as usize) {
+            Ok(r) => r,
+            Err(e) => return self.problem(relative, e),
+        };
+        self.stats.files += 1;
+        let previous = self.stats.bytes;
+        self.stats.bytes += bom as u64;
+        let mut next = 1024 * 1024;
+        let mut matched = false;
+        let mut search = LineSearch::new(self.matcher, label, opts.max_hits == 0);
+        while !self.stopped() {
+            let part = match reader.next_fragment() {
+                Ok(Some(p)) => p,
+                Ok(None) => break,
+                Err(e) => {
+                    self.problem(relative, e)?;
+                    break;
+                }
+            };
+            self.stats.bytes = previous + part.end;
+            if part.end >= next {
+                (self.send)(Event::Progress {
+                    path: relative,
+                    stats: self.stats,
+                })?;
+                next = part.end.saturating_add(1024 * 1024);
+            }
+            match search.push(part.bytes, part.complete)? {
+                Outcome::Pending | Outcome::Miss => {}
+                Outcome::TooLong => {
+                    self.stats.long_lines += 1;
+                    (self.send)(Event::Issue {
+                        path: relative,
+                        reason: format!(
+                            "第 {} 行超过 200 MiB，已跳过该行。可改用字面量查找",
+                            part.number
+                        ),
+                    })?;
+                }
+                Outcome::Hit(hit) => {
+                    if opts.max_hits != 0 && self.stats.hits >= opts.max_hits as u64 {
+                        self.stats.truncated = true;
+                        break;
+                    }
+                    self.stats.hits += 1;
+                    if !matched {
+                        self.stats.matched_files += 1;
+                        matched = true;
+                    }
+                    if opts.max_hits != 0 {
+                        (self.send)(Event::Hit(FifHit {
+                            path: relative.to_owned(),
+                            absolute: path.to_string_lossy().into_owned(),
+                            line: part.number,
+                            column: hit.column,
+                            length: hit.length,
+                            text: hit.text,
+                            mark: hit.mark,
+                            encoding: label,
+                        }))?;
+                    }
+                }
+            }
+        }
+        if search.invalid {
+            self.stats.invalid_files += 1;
+        }
+        Ok(())
+    }
+}
+
+/// Compatibility adapter for existing callers with an explicit file-size cap.
 pub fn scan_dir(
     root: &Path,
     matcher: &FifMatcher,
@@ -89,210 +336,36 @@ pub fn scan_dir(
     on_batch: &mut dyn FnMut(Vec<FifHit>),
     cancelled: &dyn Fn() -> bool,
 ) -> FifStats {
-    let mut stats = FifStats {
-        files: 0,
-        skipped: 0,
-        hits: 0,
-        truncated: false,
+    let options = Options {
+        max_hits,
+        max_file_bytes,
+        ..Options::default()
     };
-    let mut batch: Vec<FifHit> = Vec::new();
-    let mut stack: Vec<PathBuf> = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        if cancelled() || stats.truncated {
-            break;
-        }
-        let entries = match fs::read_dir(&dir) {
-            Ok(e) => e,
-            Err(_) => {
-                stats.skipped += 1;
-                continue;
-            }
-        };
-        for entry in entries.flatten() {
-            if cancelled() || stats.truncated {
-                break;
-            }
-            let path = entry.path();
-            let Ok(ft) = entry.file_type() else { continue };
-            if ft.is_symlink() {
-                continue;
-            }
-            if ft.is_dir() {
-                let name = entry.file_name();
-                let name = name.to_string_lossy();
-                if name.starts_with('.') || SKIP_DIRS.contains(&name.as_ref()) {
-                    continue;
+    let mut batch = Vec::new();
+    let result = scan(
+        root,
+        matcher,
+        &options,
+        |event| {
+            if let Event::Hit(hit) = event {
+                batch.push(hit);
+                if batch.len() >= BATCH {
+                    on_batch(std::mem::take(&mut batch));
                 }
-                stack.push(path);
-                continue;
             }
-            let Ok(meta) = entry.metadata() else { continue };
-            if meta.len() > max_file_bytes {
-                stats.skipped += 1;
-                continue;
-            }
-            stats.files += 1;
-            scan_file(&path, root, matcher, max_hits, &mut batch, &mut stats, on_batch);
-            if stats.hits >= max_hits as u64 {
-                stats.truncated = true;
-                break;
-            }
-        }
-    }
+            Ok(())
+        },
+        cancelled,
+    );
     if !batch.is_empty() {
-        on_batch(std::mem::take(&mut batch));
+        on_batch(batch);
     }
-    stats
-}
-
-fn scan_file(
-    path: &Path,
-    root: &Path,
-    matcher: &FifMatcher,
-    max_hits: usize,
-    batch: &mut Vec<FifHit>,
-    stats: &mut FifStats,
-    on_batch: &mut dyn FnMut(Vec<FifHit>),
-) {
-    let Ok(bytes) = fs::read(path) else {
-        stats.skipped += 1;
-        return;
-    };
-    let head = &bytes[..bytes.len().min(DETECT_HEAD)];
-    let label = encoding::detect(head);
-    let text = encoding::decode_all(label, &bytes).text;
-    let rel = path
-        .strip_prefix(root)
-        .unwrap_or(path)
-        .to_string_lossy()
-        .replace('\\', "/");
-    for (i, line) in text.split('\n').enumerate() {
-        if matcher.matches(line) {
-            let mut t = line.trim_end_matches('\r').to_string();
-            if t.len() > LINE_TEXT_CAP {
-                // `truncate` requires a UTF-8 char boundary; step back from the
-                // byte cap so a multi-byte character is never cut in half.
-                let mut end = LINE_TEXT_CAP;
-                while !t.is_char_boundary(end) {
-                    end -= 1;
-                }
-                t.truncate(end);
-            }
-            batch.push(FifHit {
-                path: rel.clone(),
-                line: i as u64 + 1,
-                text: t,
-            });
-            stats.hits += 1;
-            if batch.len() >= BATCH {
-                on_batch(std::mem::take(batch));
-            }
-            if stats.hits >= max_hits as u64 {
-                stats.truncated = true;
-                return;
-            }
-        }
-    }
+    result.unwrap_or_else(|_| FifStats {
+        errors: 1,
+        skipped: 1,
+        ..Default::default()
+    })
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::fs;
-
-    fn write(path: &Path, bytes: &[u8]) {
-        if let Some(p) = path.parent() {
-            fs::create_dir_all(p).unwrap();
-        }
-        fs::write(path, bytes).unwrap();
-    }
-
-    #[test]
-    fn literal_and_case_modes_over_mixed_encodings() {
-        let dir = std::env::temp_dir().join(format!("fif-mixed-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        write(&dir.join("a.log"), b"start\nCAN tx id=1\nend\n");
-        // GBK sample big enough for chardetng to call GBK plausible (a 13-byte
-        // file reads as 1252/UTF-8 noise). Encoded via encoding_rs, not hand-
-        // assembled bytes.
-        let (gbk_bytes, _, _) = encoding_rs::GBK.encode(
-            "时间 出错 报警 id=7\n重复 数据 报警 路径\n更多 信息 报警 记录\n数据 报警 时间 记录\n",
-        );
-        write(&dir.join("gbk.log"), &gbk_bytes);
-        write(&dir.join(".hide").join("x.log"), b"CAN tx hidden\n");
-        write(&dir.join(".gitless.log"), b"CAN tx in dotfile\n");
-
-        // Case-sensitive literal misses; insensitive hits.
-        let cs = FifMatcher::build("can tx", "literal", true).unwrap();
-        let stats = scan_dir(&dir, &cs, 10_000, 1 << 20, &mut |_| {}, &|| false);
-        assert_eq!(stats.hits, 0);
-        let ci = FifMatcher::build("can tx", "literal", false).unwrap();
-        let mut hits: Vec<FifHit> = Vec::new();
-        let stats = scan_dir(&dir, &ci, 10_000, 1 << 20, &mut |b| hits.extend(b), &|| false);
-        // a.log + .gitless.log (dot FILES are scanned; dot DIRS are skipped)
-        assert_eq!(stats.hits, 2);
-        assert!(hits.iter().all(|h| !h.path.contains('\\')));
-
-        // GBK content matches after decode (literal "报警").
-        let gbk = FifMatcher::build("报警", "literal", true).unwrap();
-        let mut ghits: Vec<FifHit> = Vec::new();
-        scan_dir(&dir, &gbk, 10_000, 1 << 20, &mut |b| ghits.extend(b), &|| false);
-        assert_eq!(ghits.len(), 4, "all four GBK lines contain 报警");
-        assert!(ghits[0].path.starts_with("gbk.log"));
-        assert!(ghits[0].text.contains("id=7"));
-        fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn regex_mode_and_truncation() {
-        let dir = std::env::temp_dir().join(format!("fif-re-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        let mut big = String::new();
-        for i in 0..300 {
-            big.push_str(&format!("row {i} val={i}\n"));
-        }
-        write(&dir.join("big.log"), big.as_bytes());
-        let re = FifMatcher::build("val=\\d+", "regex", true).unwrap();
-        let stats = scan_dir(&dir, &re, 10, 1 << 20, &mut |_| {}, &|| false);
-        assert_eq!(stats.hits, 10);
-        assert!(stats.truncated);
-
-        assert!(FifMatcher::build("([", "regex", true).is_err());
-        assert!(FifMatcher::build("", "literal", true).is_err());
-        fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn unicode_long_line_truncates_at_char_boundary() {
-        let dir = std::env::temp_dir().join(format!("fif-utf8-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        // 167 x "中" is 501 bytes, so byte 500 falls inside the last char;
-        // "LogLume" makes the line a hit before truncation.
-        let line = format!("{}LogLume", "中".repeat(167));
-        write(&dir.join("cn.log"), line.as_bytes());
-        let m = FifMatcher::build("LogLume", "literal", true).unwrap();
-        let mut hits: Vec<FifHit> = Vec::new();
-        let stats = scan_dir(&dir, &m, 10_000, 1 << 20, &mut |b| hits.extend(b), &|| false);
-        assert_eq!(stats.hits, 1);
-        assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].text, "中".repeat(166));
-        fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn skips_oversize_files_dot_dirs_and_respects_cancel() {
-        let dir = std::env::temp_dir().join(format!("fif-skip-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        write(&dir.join("small.log"), b"needle\n");
-        write(&dir.join("huge.log"), &[b'x'; 100]);
-        write(&dir.join("target").join("in.log"), b"needle\n");
-        let m = FifMatcher::build("needle", "literal", true).unwrap();
-        let stats = scan_dir(&dir, &m, 10_000, 50, &mut |_| {}, &|| false);
-        assert_eq!(stats.hits, 1); // only small.log; huge skipped, target dir skipped
-        assert_eq!(stats.skipped, 1);
-
-        let stats = scan_dir(&dir, &m, 10_000, 50, &mut |_| {}, &|| true);
-        assert_eq!(stats.hits, 0, "cancelled before any file");
-        fs::remove_dir_all(&dir).ok();
-    }
-}
+mod tests;

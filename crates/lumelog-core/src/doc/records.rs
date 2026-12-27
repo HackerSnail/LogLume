@@ -24,6 +24,15 @@ impl DecodedLine<'_> {
     }
 }
 
+/// A physical line can span many blocks. Consumers that only need a
+/// bounded substring can use next_fragment instead of buffering the line.
+pub(crate) struct Fragment<'a> {
+    pub number: u64,
+    pub end: u64,
+    pub bytes: &'a [u8],
+    pub complete: bool,
+}
+
 pub struct RecordReader<R> {
     reader: R,
     label: EncodingLabel,
@@ -64,6 +73,39 @@ impl<R: Read + Seek> RecordReader<R> {
         })
     }
 
+    fn advance(&mut self) -> Result<(std::ops::Range<usize>, bool), CoreError> {
+        if self.consumed == self.filled {
+            self.consumed = 0;
+            self.filled = (self.size - self.offset).min(self.block.len() as u64) as usize;
+            self.reader.read_exact(&mut self.block[..self.filled])?;
+        }
+        let from = self.consumed;
+        let bytes = &self.block[from..self.filled];
+        let lf = line_end(bytes, self.label);
+        let n = lf.unwrap_or(bytes.len());
+        self.consumed += n;
+        self.offset += n as u64;
+        let complete = lf.is_some() || self.offset == self.size;
+        if complete {
+            self.line += 1;
+        }
+        Ok((from..self.consumed, complete))
+    }
+
+    pub(crate) fn next_fragment(&mut self) -> Result<Option<Fragment<'_>>, CoreError> {
+        if self.offset == self.size {
+            return Ok(None);
+        }
+        let number = self.line + 1;
+        let (range, complete) = self.advance()?;
+        Ok(Some(Fragment {
+            number,
+            end: self.offset,
+            bytes: &self.block[range],
+            complete,
+        }))
+    }
+
     /// A borrowed line stays valid until the next refill. Common UTF-8 lines
     /// entirely inside a block need neither a copy nor a per-line allocation.
     pub fn next_line(&mut self) -> Result<Option<DecodedLine<'_>>, CoreError> {
@@ -72,29 +114,19 @@ impl<R: Read + Seek> RecordReader<R> {
         }
         self.partial.clear();
         let start = self.offset;
-        self.line += 1;
+        let number = self.line + 1;
         let in_block = loop {
-            if self.consumed == self.filled {
-                self.consumed = 0;
-                self.filled = (self.size - self.offset).min(self.block.len() as u64) as usize;
-                self.reader.read_exact(&mut self.block[..self.filled])?;
-            }
-            let bytes = &self.block[self.consumed..self.filled];
-            let lf = line_end(bytes, self.label);
-            let n = lf.unwrap_or(bytes.len());
-            if n > self.limit.saturating_sub(self.partial.len()) {
+            let (range, complete) = self.advance()?;
+            if range.len() > self.limit.saturating_sub(self.partial.len()) {
                 return Err(CoreError::Encoding(format!(
                     "第 {} 行超过 {} 字节，无法作为单条记录读取",
-                    self.line, self.limit
+                    number, self.limit
                 )));
             }
-            self.consumed += n;
-            self.offset += n as u64;
-            let complete = lf.is_some() || self.offset == self.size;
             if complete && self.partial.is_empty() {
-                break Some(self.consumed - n);
+                break Some(range.start);
             }
-            self.partial.extend_from_slice(&bytes[..n]);
+            self.partial.extend_from_slice(&self.block[range]);
             if complete {
                 break None;
             }

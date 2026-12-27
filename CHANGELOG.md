@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-27 — 目录查找分块扫描混合编码大日志，命令行输出命中位置与跳过原因
+
+**Files:** `crates/lumelog-core/src/{fif,fif/matcher,fif/scope,fif/tests,doc/records,bin/lumelog,bin/lumelog/find}.rs`、`crates/lumelog-core/tests/cli_find.rs`、`README.md`、`docs/features.md`、`CHANGELOG.md`。
+**Why:** 原目录查找整文件读取、只返回相对路径和行首，超长行看不见关键词且单文件内不能取消。新增分块读取和行内解码，保留实际命中附近的预览、UTF-16 高亮范围、原行列、绝对路径和编码。支持文件名及路径通配符、整词、正则、逐文件编码识别、取消、限制与分类诊断。`lumelog find` 默认不限制文件大小，输出每行首处命中及汇总。`--max 0` 扫描全部并只统计。保留原适配器供旧桌面接口过渡。
+**验证:** `fif::` 14 项、`cli_find` 4 项通过，含 UTF-16 拆字、跨块整词边界、长行、真实 U+FFFD 和解码错误、二进制、精确上限、取消和参数校验。`cargo test --locked --workspace` 594 通过、1 个手动基准忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings`、`cargo build --release --locked -p lumelog-core --bin lumelog` 通过。Windows 自建样本按 JSONL 核对嵌套目录第 950001 行与 UTF-16 第 2 行第 762 列、212992025 字节单行第 85196813 列、4294967460 字节文件第 33554435 行。后者本机单次 3.78 秒、峰值工作集 5.15 MiB。300 万命中只计数正确。正则单条上限 200 MiB，超出时实测提示并继续命中末行，退出码 1。未测 macOS/Linux 和网络盘，本批未更新桌面调用。
+
 ## 2026-12-27 — 桌面表格按需读取可见行列，按标签筛选、排序、选区提取和导出
 
 **Files:** `app/src-tauri/src/{table,table/tests,commands,dto,lib,menu}.rs`、`app/frontend/src/{tablemodel,tablemodel.test,tablegrid,tableview,tableview.test,ipc,main,querypanel,querypanel.test}.ts`、`app/frontend/src/tableview.css`、`crates/lumelog-core/src/{csv/index,csv/predicate,bin/lumelog/table}.rs`、`README.md`、`docs/features.md`、`CHANGELOG.md`。
