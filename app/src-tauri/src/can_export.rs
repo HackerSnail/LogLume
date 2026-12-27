@@ -5,13 +5,16 @@
 
 use std::collections::HashMap;
 use std::io::Write;
+#[cfg(test)]
 use std::sync::{Arc, Mutex};
 
 use lumelog_can::dbc::Database;
 use lumelog_can::source::FrameSource;
+#[cfg(test)]
 use lumelog_core::doc::DocFile;
 
-use crate::commands::{build_frame_source, DocLines};
+use crate::commands::build_frame_source;
+use crate::input::DocLines;
 use crate::dto::{frame_json, CanFilterJson, FrameJson, SignalOp};
 
 /// Qualified signal-column header shared by the CSV builder and the column index.
@@ -222,12 +225,11 @@ pub fn export_frames<W: Write>(
 }
 
 /// Stream a CAN log's filtered frames to `writer` as CSV (`wide=true`) or JSONL.
-/// Reuses `can_parse`'s per-chunk `DocLines` reader + `build_frame_source`, so it
-/// does NOT hold the doc lock for the whole run (concurrent `doc_chunk` reads
-/// interleave); the actual frame→row loop lives in [`export_frames`].
+/// Uses the same immutable input as the panel. The caller must check
+/// `lines.finish()` before publishing the staged output.
 #[allow(clippy::too_many_arguments)] // scan inputs (doc/dbc/source/filter/sink/callbacks)
 pub fn export_can<W: Write>(
-    doc_arc: &Arc<Mutex<DocFile>>,
+    lines: &mut DocLines,
     dbc: Option<&Database>,
     kind: &str,
     regex: &Option<String>,
@@ -237,8 +239,6 @@ pub fn export_can<W: Write>(
     cancel: &dyn Fn() -> bool,
     wide: bool,
 ) -> CanExportStats {
-    let lines = DocLines::new(doc_arc.clone());
-    let read_failed = lines.read_failed.clone();
     let mut src = match build_frame_source(kind, regex, lines) {
         Ok(s) => s,
         Err(_) => {
@@ -250,9 +250,7 @@ pub fn export_can<W: Write>(
             }
         }
     };
-    let mut stats = export_frames(&mut *src, dbc, filter, writer, on_progress, cancel, wide);
-    stats.errored |= read_failed.load(std::sync::atomic::Ordering::Relaxed);
-    stats
+    export_frames(&mut *src, dbc, filter, writer, on_progress, cancel, wide)
 }
 
 /// True iff `fj` satisfies every active axis of `f` (AND), matching
@@ -567,12 +565,17 @@ mod tests {
     }
     const CANDUMP: &str = "can0 100#DEADBEEF\ncan0 101#CAFEBEEF\n";
 
+    fn disk(arc: &Arc<Mutex<DocFile>>) -> DocLines {
+        DocLines::capture(arc.clone(), None, None).unwrap()
+    }
+
     #[test]
     fn truncated_can_source_is_not_reported_as_a_successful_export() {
         let (file, arc) = doc_arc(CANDUMP);
+        let mut lines = disk(&arc);
         file.as_file().set_len(1).unwrap();
-        let stats = export_can(&arc, None, "candump", &None, &f(), &mut Vec::new(), &mut |_| {}, &|| false, false);
-        assert!(stats.errored);
+        let stats = export_can(&mut lines, None, "candump", &None, &f(), &mut Vec::new(), &mut |_| {}, &|| false, false);
+        assert!(lines.finish().is_err());
         assert_eq!(stats.written, 0);
     }
 
@@ -580,7 +583,7 @@ mod tests {
     fn export_jsonl_writes_valid_frame_lines() {
         let (_k, arc) = doc_arc(CANDUMP);
         let mut out: Vec<u8> = Vec::new();
-        let s = export_can(&arc, None, "candump", &None, &f(), &mut out, &mut |_| {}, &|| false, false);
+        let s = export_can(&mut disk(&arc), None, "candump", &None, &f(), &mut out, &mut |_| {}, &|| false, false);
         let text = String::from_utf8(out).unwrap();
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines.len(), 2);
@@ -602,7 +605,7 @@ mod tests {
         ).unwrap();
         for wide in [true, false] {
             let mut out = Vec::new();
-            let stats = export_can(&arc, None, "candump", &None, &filter, &mut out, &mut |_| {}, &|| false, wide);
+            let stats = export_can(&mut disk(&arc), None, "candump", &None, &filter, &mut out, &mut |_| {}, &|| false, wide);
             let body = String::from_utf8(out).unwrap();
             assert_eq!(stats.written, 2, "{body}");
             assert_eq!(stats.scanned, 6);
@@ -618,7 +621,7 @@ mod tests {
         flt.id_from = Some(0x101);
         flt.id_to = Some(0x101);
         let mut out: Vec<u8> = Vec::new();
-        let s = export_can(&arc, None, "candump", &None, &flt, &mut out, &mut |_| {}, &|| false, true);
+        let s = export_can(&mut disk(&arc), None, "candump", &None, &flt, &mut out, &mut |_| {}, &|| false, true);
         let text = String::from_utf8(out).unwrap();
         assert!(text.starts_with("lineNumber,timestampMs,channel,canIdHex,msgName,dlc,dataHex\r\n"));
         // only the 0x101 (257) frame survives the id filter
@@ -633,7 +636,7 @@ mod tests {
         let mut db = sample_db(); // A(1){Speed,Temp}, B(2){Speed}
         db.messages[0].id = 1;
         let mut out: Vec<u8> = Vec::new();
-        let s = export_can(&arc, Some(&db), "candump", &None, &f(), &mut out, &mut |_| {}, &|| false, true);
+        let s = export_can(&mut disk(&arc), Some(&db), "candump", &None, &f(), &mut out, &mut |_| {}, &|| false, true);
         let text = String::from_utf8(out).unwrap();
         assert!(text.starts_with("lineNumber,timestampMs,channel,canIdHex,msgName,dlc,dataHex,A.Speed,A.Temp,B.Speed\r\n"), "{text}");
         assert_eq!(s.written, 1);
@@ -649,7 +652,7 @@ mod tests {
             " SG_ Temp m1 : 16|16@1+ (0.1,-20) [-20|200] \"\" R\n",
         )).unwrap();
         let mut out = Vec::new();
-        let s = export_can(&arc, Some(&db), "candump", &None, &f(), &mut out, &mut |_| {}, &|| false, true);
+        let s = export_can(&mut disk(&arc), Some(&db), "candump", &None, &f(), &mut out, &mut |_| {}, &|| false, true);
         assert_eq!(s.written, 3);
         let text = String::from_utf8(out).unwrap();
         let rows: Vec<_> = text.lines().collect();
@@ -665,7 +668,7 @@ mod tests {
         let seen = std::cell::Cell::new(0u32);
         let mut out: Vec<u8> = Vec::new();
         let s = export_can(
-            &arc,
+            &mut disk(&arc),
             None,
             "candump",
             &None,

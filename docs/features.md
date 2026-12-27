@@ -22,6 +22,8 @@ LumeLog 功能规划与交付记录。`[x]` 已交付，`[ ]` 待做；`↳` 为
       ↳ M1 已交付：`DocFile::chunk_at` 分块解码 + 64MB LRU + 前端只读虚拟列表按需取窗。
       ↳ Plan 37 `feat/bg-index` 后台流式索引：readonly 打开即首屏（估算行数 + 待索引占位），`open_deferred` + 后台线程逐 8MiB 块 `index_step`（每步短暂持锁，取块请求可穿插），tick 推进占位分界（前端 120ms 节流刷新），done 校正真实行数；UTF-16 经 `extend_u16` 偶对齐增量扫描（1 字节跨块 carry）；半截索引下 try_append 免疫、越界行拒绝。
 - [x] DBC 文件导入，CAN 报文翻译、信号查看
+      ↳ CAN 文本解析和 CSV / JSONL 导出、逐行脚本、JS 和 Wasm 解析插件共用同一套输入规则。草稿、未保存改动和换行已规范化的文本使用启动时的编辑器内容。其他文件使用独立游标顺序读取，支持后台索引尚未完成的日志。每条记录上限 200 MiB，读取中断、源版本变化或结果缺批会报告失败。编辑后清除过期表格，更换 DBC 后需要重新解析。
+      ↳ CAN、BLF 和脚本输出在启动及提交前检查其他已打开文档（包括硬链接）。停止解析可在连续无效行和超长行内生效。
       ↳ 桌面导入 DBC 沿用文档编码探测。支持单选择器复用信号的 `Mode M :`、`Speed m0 :` 写法和旧版冒号后标记。仅解码当前分支，选择器缺失或截断时保留普通信号。区分同号标准帧和扩展帧，远程请求保留请求长度、数据与信号为空。支持带点号字节、单/双位 FD 标志及 `#R8` 的 candump，支持 `base dec/hex` 和带可选消息名的 ASC CANFD 记录。命令行可用 `--format blf` 读取 BLF 文件。
       ↳ M2 引擎已交付（Plan 2 `feat/m2-can-engine`，纯 Rust `lumelog-can`）：DBC 子集解析 + Intel/Motorola 信号位序解码（cantools golden 对拍）+ candump/ASC/正则三源 + 解码 CLI（10 万帧验收）。Plan 3 `feat/m2-can-panel` 已交付 IPC 命令层与 CanPanel 报文表格 UI：`can_parse` 后台流式解码（`spawn_blocking` + 惰性分块，边解边填、可中途 `can_cancel`）+ `dbc_import` 宽容导入 + `can_decode_snippet` 选中识别；前端固定表头虚拟表格，按标签页保留解析源和过滤条件，自动识别 .asc。按 ID 范围、标准/扩展、通道、帧类型、完整字节、消息、信号和时间窗组合筛选，导出复用相同条件。点行定位并高亮与同组上个可见帧的字节差异。ID 统计按通道、ID、格式、类型分组，列出帧数和平均/最小/最大间隔。缺时间戳的相邻对不计，时间倒退单独计数。支持下钻、返回、复制 TSV 和面板放大。
 - [x] 日志行过滤、高亮标记、时序筛选
@@ -84,7 +86,6 @@ LumeLog 功能规划与交付记录。`[x]` 已交付，`[ ]` 待做；`↳` 为
       ↳ Plan 33 `feat/inspector-tags` 检查器分区 + 文档标签（对齐 NoteLume）：「文档属性」「标签」两小节，属性补大小与修改时间（存 `DocState`，外部重载刷新；tail 增长不回刷）；标签按路径存 `localStorage["lumelog.doc-tags.v1"]`（每文档 ≤20 个、单个 32 字符、坏数据逐文档丢弃），chips + 回车添加、× 删除即落盘，纯函数在 `doctags.ts`。
       ↳ Plan 34 `feat/inspector-git` 检查器 Git 小节：仓库探测（rev-parse/symbolic-ref/status/log 走系统 git CLI，零新依赖）显示仓库根/分支/文件状态（porcelain XY 中文映射）/最近提交；无仓库给「初始化仓库」按钮（ask 确认后 `git init`）；只读不做 add/commit，探测无超时（on-demand 触发，不进热路径）。
       ↳ Plan 35 `feat/git-commit` Git 内置化 + 暂存并提交：探测层从 git CLI 换成编译期内置的 `git2`（libgit2，不再依赖 PATH；release exe +约1.6MB）；新增「暂存并提交…」——对话框（信息必填 + 作者预填仓库配置，缺身份报 `git_identity` 引导），index add 当前文件后提交整个暂存区（与命令行语义一致），空仓库首提交兼容；不跑仓库钩子、不支持 GPG 签名。
-- [x] 脚本引擎（QuickJS 逐行变换）
 - [x] 脚本引擎（QuickJS 逐行变换）
       ↳ Plan 12 `feat/roadmap-script`：工具栏/面板“脚本…”开启脚本管理器（`$APP_CONFIG/LumeLog/scripts/*.js`，列表/新建模板/保存/删除 + 控制台）；`onLine(line, ctx)` 对当前文档**逐行流式**变换（返回 string 保留/改写、null 丢弃），输出 UTF-8/LF 新文件；`rquickjs 0.14` 沙箱（无 fs/net/require，64MiB 内存/1MiB 栈/300s 超时/4GiB 输出上限、可取消），workspace MSRV 1.79→1.87。
 - [x] 插件接口，支持用户扩展解析器：冷门编程语言的高亮/解析、冷门日志与报文格式，都应能以插件形式补入，不改主程序

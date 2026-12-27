@@ -120,10 +120,19 @@ export interface DbcInfo {
   errors: DbcErrorJson[];
 }
 
+/** A present text value, including "", refers to the unsaved editor buffer. */
+export interface LineInput {
+  revision: number;
+  encoding: string;
+  text: string | null;
+}
+
 /** Terminal `can_parse` tally (Rust `CanStatsJson`). */
 export interface CanStatsJson {
   decoded: number;
   skipped: number;
+  cancelled: boolean;
+  error: string | null;
 }
 
 // ---- M3 filter DTOs (spec §6.4 / §9). camelCase to match dto.rs -------------
@@ -738,6 +747,46 @@ export function dbcImport(path: string): Promise<DbcInfo> {
   return call<DbcInfo>("dbc_import", { path });
 }
 
+/** Two separate Tauri channels can deliver the completion tally before
+ * the last large batch. Publish a success only after every row arrived. */
+function batchChannels<T, S extends { cancelled: boolean; error: string | null }>(
+  sink: { onBatch: (batch: T[]) => void; onDone: (stats: S) => void },
+  count: (s: S) => number,
+) {
+  const batchCh = new Channel<T[]>();
+  const doneCh = new Channel<S>();
+  let total: S | undefined;
+  let received = 0;
+  let ended = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const finish = (stats: S) => {
+    if (ended) return;
+    ended = true;
+    clearTimeout(timer);
+    sink.onDone(stats);
+  };
+  const check = (stats: S) => {
+    const wanted = count(stats);
+    if (stats.error || stats.cancelled || received === wanted) return finish(stats);
+    const incomplete = () => finish({ ...stats, error: "解析结果传输不完整，请重新解析" });
+    if (!Number.isSafeInteger(wanted) || received > wanted) return incomplete();
+    clearTimeout(timer);
+    timer = setTimeout(incomplete, 10_000);
+  };
+  batchCh.onmessage = batch => {
+    if (ended) return;
+    received += batch.length;
+    sink.onBatch(batch);
+    if (total) check(total);
+  };
+  doneCh.onmessage = stats => {
+    if (total || ended) return;
+    total = stats;
+    check(stats);
+  };
+  return { batchCh, doneCh };
+}
+
 /**
  * Stream a CAN decode of `docId`. Frames arrive in batches on `onBatch`; the
  * tally arrives once on `onDone`. Resolves with the job id for `canCancel`.
@@ -745,18 +794,17 @@ export function dbcImport(path: string): Promise<DbcInfo> {
  */
 export function canParse(args: {
   docId: number;
+  input: LineInput;
   dbcId?: number | null;
   sourceKind: string;
   regex?: string | null;
   onBatch: (f: FrameJson[]) => void;
   onDone: (s: CanStatsJson) => void;
 }): Promise<number> {
-  const batchCh = new Channel<FrameJson[]>();
-  batchCh.onmessage = args.onBatch;
-  const doneCh = new Channel<CanStatsJson>();
-  doneCh.onmessage = args.onDone;
+  const { batchCh, doneCh } = batchChannels(args, s => s.decoded);
   return call<number>("can_parse", {
     docId: args.docId,
+    input: args.input,
     dbcId: args.dbcId ?? null,
     sourceKind: args.sourceKind,
     regex: args.regex ?? null,
@@ -775,6 +823,7 @@ export function canCancel(requestId: number): Promise<void> {
 /** Terminal `canParseBlf` tally (Rust `BlfStatsJson`). */
 export interface BlfStats {
   decoded: number;
+  cancelled: boolean;
   skipped: number;
   /** Fatal parse error after the stream stopped (frames already shown stay). */
   error: string | null;
@@ -787,10 +836,7 @@ export function canParseBlf(args: {
   onBatch: (f: FrameJson[]) => void;
   onDone: (s: BlfStats) => void;
 }): Promise<number> {
-  const batchCh = new Channel<FrameJson[]>();
-  batchCh.onmessage = args.onBatch;
-  const doneCh = new Channel<BlfStats>();
-  doneCh.onmessage = args.onDone;
+  const { batchCh, doneCh } = batchChannels(args, s => s.decoded);
   return call<number>("can_parse_blf", {
     path: args.path,
     dbcId: args.dbcId ?? null,
@@ -973,6 +1019,7 @@ export interface CanExportStats {
 function exportCan(args: {
   cmd: "export_csv" | "export_jsonl";
   docId: number;
+  input: LineInput;
   dbcId?: number | null;
   sourceKind: string;
   regex?: string | null;
@@ -987,6 +1034,7 @@ function exportCan(args: {
   doneCh.onmessage = args.onDone;
   return call<number>(args.cmd, {
     docId: args.docId,
+    input: args.input,
     dbcId: args.dbcId ?? null,
     sourceKind: args.sourceKind,
     regex: args.regex ?? null,
@@ -1288,19 +1336,18 @@ export function parserPluginsList(): Promise<ParserPluginsReply> {
  */
 export function parserRun(args: {
   docId: number;
+  input: LineInput;
   pluginId: string;
   onBatch: (rows: ParserRow[]) => void;
   onConsole: (m: { level: string; text: string }) => void;
   onDone: (s: ParserStats) => void;
 }): Promise<number> {
-  const batchCh = new Channel<ParserRow[]>();
-  batchCh.onmessage = args.onBatch;
+  const { batchCh, doneCh } = batchChannels(args, s => s.rows);
   const consoleCh = new Channel<{ level: string; text: string }>();
   consoleCh.onmessage = args.onConsole;
-  const doneCh = new Channel<ParserStats>();
-  doneCh.onmessage = args.onDone;
   return call<number>("parser_run", {
     docId: args.docId,
+    input: args.input,
     pluginId: args.pluginId,
     onBatch: batchCh,
     onConsole: consoleCh,
@@ -1469,6 +1516,7 @@ export function scriptDelete(name: string): Promise<void> {
 /** Run `code` over a document's lines; cancel via `scriptCancel`. */
 export function scriptRun(args: {
   docId: number;
+  input: LineInput;
   code: string;
   targetPath: string;
   onConsole: (m: ScriptConsole) => void;
@@ -1483,6 +1531,7 @@ export function scriptRun(args: {
   doneCh.onmessage = args.onDone;
   return call<number>("script_run", {
     docId: args.docId,
+    input: args.input,
     code: args.code,
     targetPath: args.targetPath,
     onConsole: consoleCh,

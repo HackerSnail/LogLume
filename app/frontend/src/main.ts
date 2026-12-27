@@ -64,7 +64,6 @@ import {
   type DocInfo,
   type SaveReportJson,
   type IndexProgress,
-  type FrameJson,
   type DbcInfo,
   type QuerySpec,
   type CanExportStats,
@@ -123,6 +122,7 @@ import { ListView, isNearBottom } from "./listview";
 import { columnOffset, parseJump } from "./jump";
 import type { RecordPoint } from "./recordindex";
 import { CanPanel, FrameStore } from "./canpanel";
+import { lineInput, StreamJob } from "./lineinput";
 import { CanFilterBar } from "./canfields";
 import { type CanFilter } from "./canfilter";
 import { TabStrip } from "./tabs";
@@ -245,17 +245,16 @@ let lastDbcId: number | null = null; // most-recently imported DBC, reused per p
 let canPanel: CanPanel | null = null; // lazily built on first dock open
 let canDockEl: HTMLElement | null = null;
 let canDockVisible = false;
-let canParsing = false;
-let canReqId: number | null = null; // job id from the (now early) can_parse resolve, for Stop
+let canJob: StreamJob | undefined;
 // Dock controls, resolved in layout(); guarded null until then.
 let canSrcSel: HTMLSelectElement | null = null;
 let canRegexInput: HTMLInputElement | null = null;
 let canRegexRow: HTMLElement | null = null;
 let canDbcLine: HTMLElement | null = null;
 // CAN export (spec §7.5): shares the dock's single-flight with parsing.
-let canExportBusy = false;
-let canExportReqId: number | null = null;
+let canExportJob: StreamJob | undefined;
 let canExportStatus: HTMLElement | null = null;
+let canExportOwner: number | undefined;
 let canExportCancelBtn: HTMLButtonElement | null = null;
 let canExportBtns: HTMLButtonElement[] = [];
 let canRunBtn: HTMLButtonElement | null = null;
@@ -300,6 +299,7 @@ const tabs = new TabStrip(tabsEl, {
     tables?.activate(id);
     saveSession();
     if (id >= 0 && blfView) {
+      invalidateCan(BLF_KEY);
       blfView = null; // switching to a real document leaves the BLF view
       canFilters.delete(BLF_KEY);
     }
@@ -1576,7 +1576,7 @@ function buildCanDock(): HTMLElement {
   canExportStatus.className = "can-export-status";
 
   const leaveBlf = mkBtn("返回日志", "关闭 BLF 并返回当前文档的报文", () => {
-    if (canParsing || canExportBusy) return toastMsg("请等待当前任务完成，或先停止任务");
+    if (canJob || canExportJob) return toastMsg("请等待当前任务完成，或先停止任务");
     blfView = null;
     canFilters.delete(BLF_KEY);
     switchCanView();
@@ -1799,6 +1799,7 @@ const pendingSourceLines = new Map<number, { line: number; point?: RecordPoint; 
 
 function invalidateDocumentTools(id: number, afterEdit = false): void {
   pendingSourceLines.delete(id);
+  invalidateCan(id);
   logFindBars.get(id)?.invalidate();
   queries?.invalidate(id, afterEdit);
   tables?.invalidate(id);
@@ -2010,6 +2011,7 @@ async function onParserRunClick(): Promise<void> {
   try {
     const request = await parserRun({
       docId: parserOwner, pluginId: plugin.id,
+      input: lineInput(docStates.get(parserOwner), editors.get(parserOwner)),
       onBatch: rows => {
         if (parserJob !== job) return;
         parserStore?.push(rows);
@@ -2020,6 +2022,10 @@ async function onParserRunClick(): Promise<void> {
         if (parserJob !== job) return;
         parserJob = undefined;
         setParserBusy(false);
+        if (s.error) {
+          parserStore?.clear();
+          parserPanel?.render();
+        }
         parserPanel?.setStatus(s.error ? `解析失败：${s.error}` : s.cancelled ? "已取消" :
           `已解析 ${s.rows} 行 · 跳过 ${s.skipped} 行 · 共扫描 ${s.lines} 行`);
       },
@@ -2495,13 +2501,15 @@ function ensurePanel(): void {
 /** Show the active document's store+filter in the shared panel. */
 function switchCanView(): void {
   syncCanSource();
+  const current = blfView ? BLF_KEY : tabs.active()?.info.docId;
+  if (canExportOwner !== current) clearCanExportMessage();
   if (!canPanel) return;
   if (blfView) {
     canPanel.attachStore(blfView.store);
     const f = canFilters.get(BLF_KEY) ?? {};
     canPanel.setFilter(f);
     restoreFilterInputs(f);
-    if (canRunBtn && !canParsing) canRunBtn.textContent = "重新解析 BLF";
+    if (canRunBtn && !canJob) canRunBtn.textContent = "重新解析 BLF";
     return;
   }
   const a = tabs.active();
@@ -2516,7 +2524,7 @@ function switchCanView(): void {
   canPanel.attachStore(store);
   canPanel.setFilter((docId >= 0 && canFilters.get(docId)) || {});
   restoreFilterInputs(docId >= 0 ? canFilters.get(docId) : undefined);
-  if (canRunBtn && !canParsing) canRunBtn.textContent = "解析报文";
+  if (canRunBtn && !canJob) canRunBtn.textContent = "解析报文";
 }
 
 /** Frame row click → jump the matching source line (list 0-based, CM 1-based). */
@@ -2527,9 +2535,7 @@ function revealSourceLine(lineNumber: number): void {
   }
   const a = tabs.active();
   if (!a) return;
-  const list = lists.get(a.info.docId);
-  if (list) list.revealLine(lineNumber - 1);
-  else editors.get(a.info.docId)?.revealLine(lineNumber);
+  locateRecord(a.info.docId, lineNumber);
 }
 
 async function importDbc(): Promise<void> {
@@ -2540,15 +2546,24 @@ async function importDbc(): Promise<void> {
   if (typeof picked !== "string") return;
   try {
     const info: DbcInfo = await dbcImport(picked);
+    const hadFrames = (blfView?.store.length ?? 0) > 0 ||
+      Array.from(canStores.values()).some(store => store.length > 0) || !!canJob;
+    for (const id of canStores.keys()) invalidateCan(id);
+    if (blfView) {
+      invalidateCan(BLF_KEY);
+      blfView.store.clear();
+      switchCanView();
+    }
     lastDbcId = info.dbcId;
+    const hint = hadFrames ? "，请重新解析报文" : "";
     const name = basenameOf(picked);
     canDbcLine!.textContent = `DBC：${name}（${info.messages.length} 报文）`;
     canDbcLine!.title = canDbcLine!.textContent;
     canDbcLine!.hidden = false;
     if (info.errors.length > 0) {
-      toastMsg(`已宽容导入 ${name}，${info.errors.length} 处告警（坏信号行已跳过）`);
+      toastMsg(`已宽容导入 ${name}，${info.errors.length} 处告警（坏信号行已跳过）${hint}`);
     } else {
-      toastMsg(`已导入 ${name}`);
+      toastMsg(`已导入 ${name}${hint}`);
     }
   } catch (err) {
     reportError(err);
@@ -2566,8 +2581,8 @@ async function openBlfFile(): Promise<void> {
 }
 
 async function startBlfParse(path: string): Promise<void> {
-  if (canParsing || canExportBusy) {
-    toastMsg(canParsing ? "解析进行中，请稍候…" : "导出进行中，请稍候…");
+  if (canJob || canExportJob) {
+    toastMsg(canJob ? "解析进行中，请稍候…" : "导出进行中，请稍候…");
     return;
   }
   if (!canDockVisible) toggleCanDock();
@@ -2581,57 +2596,78 @@ async function startBlfParse(path: string): Promise<void> {
   const f = canFilters.get(BLF_KEY) ?? {};
   canPanel!.setFilter(f);
   restoreFilterInputs(f);
-  setCanParsing(true);
-  canReqId = null;
+  const job = new StreamJob(BLF_KEY, canCancel);
+  setCanJob(job);
   try {
-    canReqId = await canParseBlf({
+    job.bind(await canParseBlf({
       path,
       dbcId: lastDbcId,
-      onBatch: (frames) => {
+      onBatch: frames => {
+        if (canJob !== job || job.stopped || blfView?.store !== store) return;
         store.push(frames);
         canPanel?.render();
       },
-      onDone: (s) => {
-        toastMsg(`BLF 解码 ${s.decoded} 帧，跳过 ${s.skipped} 个对象`);
+      onDone: s => {
+        if (canJob !== job) return;
+        job.finish();
+        setCanJob(undefined);
+        if (blfView?.store !== store) return;
         if (s.error) toastMsg(`BLF 解析中断：${s.error}`);
+        else if (job.stopped || s.cancelled) toastMsg(`已停止，保留 ${store.length} 帧`);
+        else toastMsg(`BLF 解码 ${s.decoded} 帧，跳过 ${s.skipped} 个对象`);
         canPanel?.render();
-        setCanParsing(false);
       },
-    });
-    if (canParsing && canRunBtn) canRunBtn.textContent = "停止";
+    }));
   } catch (err) {
+    if (canJob !== job) return;
     blfView = null;
     reportError(err);
-    setCanParsing(false);
-    switchCanView(); // put the previous document's table back
+    setCanJob(undefined);
+    switchCanView();
   }
 }
 
 function onCanRunClick(): void {
-  if (blfView) {
-    if (canParsing) {
-      if (canReqId !== null) canCancel(canReqId).catch((e) => reportError(e));
-    } else {
-      void startBlfParse(blfView.path);
-    }
-    return;
-  }
-  if (canParsing) {
-    // `can_parse` now returns its job id up front, so Stop is real: flip the
-    // shared cancel flag the worker checks per frame. The tally still arrives on
-    // `onDone` (a cancelled run sends partial stats), which resets the button.
-    if (canReqId !== null) {
-      canCancel(canReqId).catch((e) => reportError(e));
-    }
-    return;
-  }
-  void parseActive();
+  if (canJob) {
+    canJob.stop();
+    if (canRunBtn) canRunBtn.textContent = "停止中…";
+  } else if (blfView) void startBlfParse(blfView.path);
+  else void parseActive();
 }
 
-function updateCanExportUi(busy: boolean): void {
-  canExportBusy = busy;
-  for (const b of canExportBtns) b.disabled = busy || canParsing;
-  if (canExportCancelBtn) canExportCancelBtn.style.display = busy ? "" : "none";
+function setCanJob(job: StreamJob | undefined): void {
+  canJob = job;
+  if (canRunBtn) canRunBtn.textContent = job ? "停止" : blfView ? "重新解析 BLF" : "解析报文";
+  updateCanExportUi(canExportJob);
+}
+
+function clearCanExportMessage(): void {
+  if (!canExportStatus || canExportJob) return;
+  canExportStatus.textContent = "";
+  canExportStatus.title = "";
+  canExportOwner = undefined;
+}
+
+function invalidateCan(id: number): void {
+  if (canExportOwner === id) clearCanExportMessage();
+  if (canJob?.owner === id) {
+    canJob.stop();
+    setCanJob(undefined);
+  }
+  const store = canStores.get(id);
+  if (store?.length) {
+    store.clear();
+    if (id === tabs.active()?.info.docId && !blfView) {
+      canPanel?.attachStore(store);
+      canPanel?.setFilter(canFilters.get(id) ?? {});
+    }
+  }
+}
+
+function updateCanExportUi(job: StreamJob | undefined): void {
+  canExportJob = job;
+  for (const b of canExportBtns) b.disabled = !!job || !!canJob;
+  if (canExportCancelBtn) canExportCancelBtn.style.display = job ? "" : "none";
 }
 
 function exportResult(
@@ -2654,7 +2690,7 @@ async function onCanExport(format: "csv" | "jsonl"): Promise<void> {
     toastMsg("请先打开一个文档");
     return;
   }
-  if (canExportBusy || canParsing) {
+  if (canExportJob || canJob) {
     toastMsg("CAN 任务进行中，请稍候…");
     return;
   }
@@ -2669,34 +2705,49 @@ async function onCanExport(format: "csv" | "jsonl"): Promise<void> {
   const sourceKind = canSrcSel!.value;
   const regex = sourceKind === "regex" ? canRegexInput!.value : null;
   const ds = docId !== null ? docStates.get(docId) : undefined;
+  const origin = docId === null || blf ? undefined : editors.get(docId);
+  const before = origin?.snapshot();
+  const revision = ds?.revision;
+  const encoding = ds?.encoding;
   const base = blf ? basenameOf(blf.path) : ds ? basenameOf(ds.path) : "can";
   const path = await save({
     defaultPath: `${base}.${format}`,
     filters: [{ name: format === "csv" ? "CSV" : "JSONL", extensions: [format] }],
   });
   if (typeof path !== "string") return;
-  updateCanExportUi(true);
-  canExportReqId = null;
+  if (canJob || canExportJob) return toastMsg("CAN 任务进行中，请稍候…");
+  if (blf ? blfView !== blf : !ds || docStates.get(docId!) !== ds ||
+      ds.revision !== revision || ds.encoding !== encoding || (before && !origin?.unchanged(before))) {
+    return toastMsg("源文档已变化，请重新导出");
+  }
+  const job = new StreamJob(blf ? BLF_KEY : docId!, exportCanCancel);
+  canExportOwner = job.owner;
+  updateCanExportUi(job);
   if (canExportStatus) canExportStatus.textContent = "导出中…";
   const onProgress = (p: { written: number }): void => {
+    if (canExportJob !== job || job.stopped) return;
     if (canExportStatus) canExportStatus.textContent = `导出中… ${p.written} 帧`;
   };
   const onDone = (s: CanExportStats): void => {
-    updateCanExportUi(false);
+    if (canExportJob !== job) return;
+    job.finish();
+    updateCanExportUi(undefined);
     const msg = exportResult(s, "帧", path);
     if (canExportStatus) {
       canExportStatus.textContent = msg;
       canExportStatus.title = msg;
     }
+    if (job.owner !== (blfView ? BLF_KEY : tabs.active()?.info.docId)) clearCanExportMessage();
     toastMsg(msg);
   };
   try {
     if (blf) {
       const args = { path: blf.path, dbcId, filter, targetPath: path, onProgress, onDone };
-      canExportReqId = format === "csv" ? await exportBlfCsv(args) : await exportBlfJsonl(args);
+      job.bind(format === "csv" ? await exportBlfCsv(args) : await exportBlfJsonl(args));
     } else {
       const args = {
         docId: docId!,
+        input: lineInput(ds, origin),
         dbcId,
         sourceKind,
         regex,
@@ -2705,26 +2756,27 @@ async function onCanExport(format: "csv" | "jsonl"): Promise<void> {
         onProgress,
         onDone,
       };
-      canExportReqId = format === "csv" ? await exportCsv(args) : await exportJsonl(args);
+      job.bind(format === "csv" ? await exportCsv(args) : await exportJsonl(args));
     }
   } catch (err) {
-    updateCanExportUi(false);
+    if (canExportJob !== job) return;
+    updateCanExportUi(undefined);
+    if (canExportStatus) canExportStatus.textContent = "导出失败";
     reportError(err);
   }
 }
 
 function cancelCanExport(): void {
-  if (canExportReqId !== null) {
-    exportCanCancel(canExportReqId).catch((e) => reportError(e));
-  }
+  canExportJob?.stop();
+  if (canExportStatus) canExportStatus.textContent = "正在取消导出…";
 }
 
 async function parseActive(): Promise<void> {
   // Re-entrancy guard lives here (not only in the button handler) so the command
   // palette's `can-parse` entry can't start a second run that double-fills the
   // table while one is already streaming. Shares the dock's single-flight with export.
-  if (canParsing || canExportBusy) {
-    toastMsg(canParsing ? "解析进行中，请稍候…" : "导出进行中，请稍候…");
+  if (canJob || canExportJob) {
+    toastMsg(canJob ? "解析进行中，请稍候…" : "导出进行中，请稍候…");
     return;
   }
   const a = tabs.active();
@@ -2750,47 +2802,50 @@ async function parseActive(): Promise<void> {
     return;
   }
 
-  const store = canStores.get(docId) ?? new FrameStore();
-  canStores.set(docId, store);
-  store.clear(); // a re-parse replaces the table wholesale
-  canPanel!.attachStore(store);
-  canPanel!.setFilter(canFilters.get(docId) ?? {});
-  setCanParsing(true);
-  canReqId = null;
+  const store = new FrameStore();
+  const job = new StreamJob(docId, canCancel);
+  setCanJob(job);
+  // Keep the last table if validation rejects this request. A new stream
+  // takes ownership only on its first batch or a successful empty result.
+  const attach = () => {
+    if (canStores.get(docId) === store) return;
+    canStores.set(docId, store);
+    if (tabs.active()?.info.docId === docId && !blfView) {
+      canPanel?.attachStore(store);
+      canPanel?.setFilter(canFilters.get(docId) ?? {});
+    }
+  };
   try {
-    // Resolves as soon as the shell has validated + spawned the worker (frames
-    // keep streaming on the channels afterward), giving us the id for Stop.
-    canReqId = await canParse({
-      docId,
-      dbcId: lastDbcId,
-      sourceKind,
-      regex,
-      onBatch: (frames: FrameJson[]) => {
+    const input = lineInput(docStates.get(docId), editors.get(docId));
+    job.bind(await canParse({
+      docId, input, dbcId: lastDbcId, sourceKind, regex,
+      onBatch: frames => {
+        if (canJob !== job || job.stopped) return;
         store.push(frames);
-        canPanel?.render();
+        attach();
+        if (tabs.active()?.info.docId === docId) canPanel?.render();
       },
-      onDone: (s) => {
-        toastMsg(`解码 ${s.decoded} 帧，跳过 ${s.skipped} 行`);
-        canPanel?.render();
-        // Completion (including a cancelled run) is the only place parsing ends;
-        // the promise itself resolves early, so `finally` must not reset here.
-        setCanParsing(false);
+      onDone: s => {
+        if (canJob !== job) return;
+        job.finish();
+        setCanJob(undefined);
+        if (s.error) {
+          if (canStores.get(docId) === store) invalidateCan(docId);
+          toastMsg(`解析失败：${s.error}`);
+        } else if (job.stopped || s.cancelled) {
+          toastMsg(store.length ? `已停止，保留 ${store.length} 帧` : "已停止解析");
+        } else {
+          attach();
+          const source = input.text !== null ? "编辑器内容 · " : "";
+          toastMsg(`${source}解码 ${s.decoded} 帧，跳过 ${s.skipped} 行`);
+        }
+        if (tabs.active()?.info.docId === docId) canPanel?.render();
       },
-    });
-    // Only flip to Stop if the run is still going (a tiny file can finish before
-    // this line, where onDone has already reset the button).
-    if (canParsing && canRunBtn) canRunBtn.textContent = "停止";
+    }));
   } catch (err) {
+    if (canJob !== job) return;
     reportError(err);
-    setCanParsing(false); // a rejected start never streams, so reset here
-  }
-}
-
-function setCanParsing(b: boolean): void {
-  canParsing = b;
-  if (!b) canReqId = null;
-  if (canRunBtn) {
-    canRunBtn.textContent = b ? "解析中…" : blfView ? "重新解析 BLF" : "解析报文";
+    setCanJob(undefined);
   }
 }
 
@@ -4554,6 +4609,7 @@ function removeDocument(docId: number): void {
   pendingTail.delete(docId);
   if (followResumeOwner === docId) hideFollowResume();
   dropLogFind(docId);
+  invalidateCan(docId);
   tabs.remove(docId);
   docStates.delete(docId);
   editors.delete(docId);
@@ -5324,6 +5380,7 @@ function openScriptManager(): void {
       if (!active) return Promise.reject(new Error("请先打开一个文档"));
       return scriptRun({
         docId: active.info.docId,
+        input: lineInput(docStates.get(active.info.docId), editors.get(active.info.docId)),
         code: a.code,
         targetPath: a.targetPath,
         onConsole: a.onConsole,

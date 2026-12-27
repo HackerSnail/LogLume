@@ -109,6 +109,15 @@ impl<R: Read + Seek> RecordReader<R> {
     /// A borrowed line stays valid until the next refill. Common UTF-8 lines
     /// entirely inside a block need neither a copy nor a per-line allocation.
     pub fn next_line(&mut self) -> Result<Option<DecodedLine<'_>>, CoreError> {
+        self.next_line_while(|| true)
+    }
+
+    /// Check cancellation even inside a single huge record. Once stopped
+    /// this reader is exhausted, so the suffix cannot become a new record.
+    pub fn next_line_while(
+        &mut self,
+        mut running: impl FnMut() -> bool,
+    ) -> Result<Option<DecodedLine<'_>>, CoreError> {
         if self.offset == self.size {
             return Ok(None);
         }
@@ -116,6 +125,10 @@ impl<R: Read + Seek> RecordReader<R> {
         let start = self.offset;
         let number = self.line + 1;
         let in_block = loop {
+            if !running() {
+                self.offset = self.size;
+                return Ok(None);
+            }
             let (range, complete) = self.advance()?;
             if range.len() > self.limit.saturating_sub(self.partial.len()) {
                 return Err(CoreError::Encoding(format!(
@@ -205,6 +218,29 @@ mod tests {
                 assert!(r.next_line().unwrap().is_none());
             }
         }
+    }
+
+    #[test]
+    fn cancellation_inside_a_record_does_not_return_its_suffix_as_a_new_line() {
+        let data = vec![b'x'; BLOCK * 8];
+        let mut r = RecordReader::new(
+            Cursor::new(&data),
+            data.len() as u64,
+            EncodingLabel::Utf8,
+            0,
+            data.len(),
+        )
+        .unwrap();
+        let mut blocks = 0;
+        let row = r
+            .next_line_while(|| {
+                blocks += 1;
+                blocks <= 2
+            })
+            .unwrap();
+        assert!(row.is_none());
+        assert_eq!(r.reader.position(), (BLOCK * 2) as u64);
+        assert!(r.next_line().unwrap().is_none());
     }
 
     #[test]

@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-27 — CAN、脚本与解析插件使用当前文档，并完整读取索引中的文件
+
+**Files:** `crates/lumelog-core/src/doc/{records,source}.rs`、`app/src-tauri/src/{input,input/tests,lib,commands,dto,can_export,plugins,script,wasmi_host}.rs`、`app/frontend/src/{main,lineinput,lineinput.test,ipc,ipc-doc.test}.ts`、`README.md`、`docs/features.md`、`CHANGELOG.md`。
+**Why:** 原先编辑器已将 0x101 改为 0x202 和 0x303 时，CAN 面板和导出仍读出 0x101。原读行器还会把索引前缀当作全文。现在草稿、未保存文本或单独 CR 规范化后的文档走编辑器快照，其余使用独立文件游标读取完整记录，取消可中断无效行和长行，结束检查版本和读错误。CAN 停止支持早于请求编号，任务间隔离旧回调，成功须收齐帧或插件行。编辑和更换 DBC 后清除旧表格。CAN、BLF 与脚本输出启动时及发布前保护其他已打开文档。
+**验证:** Windows 独立 WebView2 复现旧值并确认修复，未保存文本、草稿的帧 ID 与原行号、ASC 筛选 CSV / JSONL、切换标签、编辑失效和覆盖其他标签保护通过。实际运行自建 JS 插件和 QuickJS 脚本，中文、表情、空行及行号一致。256000015 字节自建日志在索引中启动解析，跳过 100 万行后找到末帧，停止约 16 ms，取消导出保留旧目标并另存部分结果，完整导出原行号 1000001。`input::tests`、`cancellation_inside_a_record_does_not_return_its_suffix_as_a_new_line`、`lineinput.test.ts`、`ipc-doc.test.ts` 等通过。`cargo test --locked --workspace` 623 通过、1 个手动基准忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings`、前端 `npm run build` 和 `npm test` 465 项通过。未实测 macOS/Linux 和第三方 Wasm 桌面插件，Wasm 运行器由 Rust 测试覆盖。每条源记录限 200 MiB。
+
 ## 2026-12-27 — 只读大日志逐处查找、附近预览和序号直达
 
 **Files:** `crates/lumelog-core/src/{search.rs,search/navigation.rs,search/navigation/{capture,nearby,tests}.rs}`、`app/src-tauri/src/{lib,commands,logfind,logfind/tests}.rs`、`app/frontend/src/{main,listview,ipc,ipc-doc.test,logfind,logfind.test}.ts`、`app/frontend/src/logfind.css`、`README.md`、`docs/features.md`、`CHANGELOG.md`。

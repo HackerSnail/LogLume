@@ -7,7 +7,7 @@
 //! (`StreamLanguage`), where CodeMirror lives.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -575,7 +575,7 @@ enum ParseStop {
 /// the plugin file is loaded and metadata re-validated here so a run never
 /// depends on a previous listing.
 pub(crate) fn run_parser_plugin(
-    doc: Arc<Mutex<lumelog_core::doc::DocFile>>,
+    mut lines: crate::input::DocLines,
     plugin_path: &Path,
     on_batch: &mut dyn FnMut(Vec<ParserRowJson>),
     on_console: &mut dyn FnMut(crate::script::ScriptConsole),
@@ -583,7 +583,6 @@ pub(crate) fn run_parser_plugin(
 ) -> ParserStats {
     use rquickjs::{Array, Context, Function, Object, Runtime, Value};
     use rquickjs::function::Func;
-    use crate::commands::DocLines;
 
     let mut stats = ParserStats::default();
     if let Ok(meta) = std::fs::metadata(plugin_path) {
@@ -599,13 +598,7 @@ pub(crate) fn run_parser_plugin(
             return stats;
         }
     };
-    let source_path = doc
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .path()
-        .to_string_lossy()
-        .into_owned();
-    let mut lines = DocLines::new(doc);
+    let source_path = lines.path().to_string_lossy().into_owned();
 
     let rt = match Runtime::new() {
         Ok(rt) => rt,
@@ -798,8 +791,8 @@ pub(crate) fn run_parser_plugin(
             ParseStop::Cancelled => cancelled = true,
         }
     }
-    stats.cancelled = cancelled;
-    stats.error = script_error;
+    stats.cancelled = cancelled || lines.cancelled();
+    stats.error = lines.finish().err().map(|e| e.message).or(script_error);
     stats
 }
 
@@ -1108,7 +1101,7 @@ mod tests {
         let consoles: RefCell<Vec<crate::script::ScriptConsole>> = RefCell::new(Vec::new());
         let cancel: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(|| false);
         let stats = run_parser_plugin(
-            open_doc(&doc_path),
+            crate::input::DocLines::capture(open_doc(&doc_path), None, None).unwrap(),
             &dir.join("p.js"),
             &mut |rows| batches.borrow_mut().push(rows),
             &mut |m| consoles.borrow_mut().push(m),
@@ -1153,7 +1146,7 @@ mod tests {
         });
         let batches: RefCell<Vec<Vec<ParserRowJson>>> = RefCell::new(Vec::new());
         let stats = run_parser_plugin(
-            open_doc(&doc_path),
+            crate::input::DocLines::capture(open_doc(&doc_path), None, None).unwrap(),
             &dir.join("p.js"),
             &mut |rows| batches.borrow_mut().push(rows),
             &mut |_| {},
@@ -1178,7 +1171,7 @@ mod tests {
         );
         let consoles: RefCell<Vec<crate::script::ScriptConsole>> = RefCell::new(Vec::new());
         let stats = run_parser_plugin(
-            open_doc(&doc_path),
+            crate::input::DocLines::capture(open_doc(&doc_path), None, None).unwrap(),
             &dir.join("p.js"),
             &mut |_| {},
             &mut |m| consoles.borrow_mut().push(m),

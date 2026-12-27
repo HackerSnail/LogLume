@@ -4,11 +4,12 @@
 //! non-blocking indexing model is exercised by the large-file UI in Task 10.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 #[cfg(test)]
 use std::io::Write;
-use crate::export_file::{same_path, ExportFile};
+use crate::export_file::{reject_open_target, same_path, ExportFile};
+use crate::input::{DocLines, LineInput};
 use std::time::UNIX_EPOCH;
 
 use lumelog_can::BlfSource;
@@ -845,96 +846,6 @@ pub fn dbc_import(
 /// Frames flushed to the front end per `can_parse` `on_batch` message (spec §9
 /// "每 ≤2ms 或 4096 条聚合" — bounded well under a storm; tuned for smooth table fill).
 const PARSE_BATCH: usize = 512;
-/// Split one `chunk_at` window into `(1-based line number, text)` pairs, dropping
-/// the window's trailing terminator so the split yields `count` lines, not a
-/// trailing empty one. Shared by the streaming reader and the line-order test.
-fn chunk_to_lines(base: usize, text: &str) -> Vec<Line> {
-    let mut body = text;
-    if let Some(b) = body.strip_suffix("\r\n") {
-        body = b;
-    } else if let Some(b) = body.strip_suffix('\n') {
-        body = b;
-    }
-    body.split('\n')
-        .enumerate()
-        .map(|(i, raw)| {
-            let t = raw.strip_suffix('\r').unwrap_or(raw).to_string();
-            ((base + i) as u64 + 1, t)
-        })
-        .collect()
-}
-
-/// Lazy, chunk-held line reader feeding a `FrameSource` (spec §3 "never hand the
-/// whole file over"). Pulls one `MAX_CHUNK_LINES` window at a time from the
-/// document, so peak memory is a single chunk regardless of file size — the
-/// eager `Vec` of every line is gone. The `Arc<Mutex<..>>` is locked only for the
-/// duration of each read, released before the source consumes the buffer.
-pub struct DocLines {
-    doc: Arc<Mutex<DocFile>>,
-    total: usize,
-    start: usize,
-    buf: std::vec::IntoIter<Line>,
-    pub(crate) read_failed: Arc<AtomicBool>,
-}
-
-impl DocLines {
-    /// Line count is read once up front; the body is never materialized here.
-    pub(crate) fn new(doc: Arc<Mutex<DocFile>>) -> Self {
-        let total = doc
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .line_count();
-        Self {
-            doc,
-            total,
-            start: 0,
-            buf: Vec::new().into_iter(),
-            read_failed: Arc::new(AtomicBool::new(false)),
-        }
-    }
-
-    /// Refill `buf` from the next chunk window, advancing `start`. An I/O error
-    /// (or reaching the end) simply stops the stream rather than poisoning it.
-    fn refill(&mut self) {
-        if self.start >= self.total {
-            self.buf = Vec::new().into_iter();
-            return;
-        }
-        let wanted = (MAX_CHUNK_LINES as usize).min(self.total - self.start);
-        let (count, chunk) = {
-            let mut g = self.doc.lock().unwrap_or_else(|p| p.into_inner());
-            let count = g.lines_fitting(self.start, wanted, 8 * 1024 * 1024);
-            (count, g.text_at(self.start, count))
-        };
-        match chunk {
-            Ok(c) => {
-                self.buf = chunk_to_lines(self.start, &c.text).into_iter();
-                self.start += count;
-            }
-            Err(_) => {
-                self.read_failed.store(true, Ordering::Relaxed);
-                self.start = self.total;
-                self.buf = Vec::new().into_iter();
-            }
-        }
-    }
-}
-
-impl Iterator for DocLines {
-    type Item = Line;
-    fn next(&mut self) -> Option<Line> {
-        loop {
-            if let Some(l) = self.buf.next() {
-                return Some(l);
-            }
-            if self.start >= self.total {
-                return None;
-            }
-            self.refill();
-        }
-    }
-}
-
 /// Drain a source into batched `FrameJson`, checking `cancelled` per frame and
 /// flushing at most every `PARSE_BATCH` frames. Returns the source's tallies.
 fn parse_frames(
@@ -987,11 +898,11 @@ pub(crate) fn validate_source_kind_regex(
 /// must have run first (the regex is compile-checked there). Created and consumed
 /// entirely on one blocking thread, so the returned `Box<dyn FrameSource>` never
 /// needs to be `Send`. Shared by `can_parse` and the export commands.
-pub(crate) fn build_frame_source(
+pub(crate) fn build_frame_source<'a>(
     kind: &str,
     regex: &Option<String>,
-    lines: DocLines,
-) -> Result<Box<dyn FrameSource>, IpcError> {
+    lines: &'a mut DocLines,
+) -> Result<Box<dyn FrameSource + 'a>, IpcError> {
     match kind {
         "asc" => Ok(Box::new(AscSource::new(lines))),
         "regex" => {
@@ -1065,6 +976,7 @@ pub fn can_parse(
     state: tauri::State<'_, AppDocs>,
     app: AppHandle,
     doc_id: u64,
+    input: Option<LineInput>,
     dbc_id: Option<u64>,
     source_kind: String,
     regex: Option<String>,
@@ -1087,21 +999,28 @@ pub fn can_parse(
     // `AppHandle` is `'static` + `Clone`, so the worker can re-fetch the managed
     // `AppDocs` to `end_search` when it finishes (a borrowed `State<'_>` cannot
     // cross into the `'static` blocking closure).
-    let kind = source_kind.clone();
+    let mut lines = DocLines::capture(doc_arc, input, Some(cancel.clone())).map_err(fail)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let lines = DocLines::new(doc_arc);
-        // The `Box<dyn FrameSource>` is created and consumed entirely on this one
-        // blocking thread, so it never needs to be `Send` across the boundary.
-        let mut src = build_frame_source(&kind, &regex, lines).expect("validated in prologue");
-        let db = db_arc.as_deref();
-        let mut emit = |batch: Vec<FrameJson>| {
-            // A send error means the front end detached; the per-frame
-            // `cancelled` check drains the remainder rather than aborting.
-            let _ = on_batch.send(batch);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut src = build_frame_source(&source_kind, &regex, &mut lines)?;
+            let mut emit = |batch| {
+                if on_batch.send(batch).is_err() {
+                    cancel.store(true, Ordering::Relaxed);
+                }
+            };
+            let cancelled = || cancel.load(Ordering::Relaxed);
+            let (decoded, skipped) = parse_frames(&mut *src, db_arc.as_deref(), &mut emit, &cancelled);
+            drop(src);
+            lines.finish()?;
+            Ok::<_, IpcError>((decoded, skipped))
+        })).unwrap_or_else(|_| Err(IpcError::new("io", "报文解析器内部异常")));
+        let (decoded, skipped, error) = match result {
+            Ok((decoded, skipped)) => (decoded, skipped, None),
+            Err(e) => (0, 0, Some(e.message)),
         };
-        let cancelled = || cancel.load(Ordering::Relaxed);
-        let (decoded, skipped) = parse_frames(&mut *src, db, &mut emit, &cancelled);
-        let _ = on_done.send(CanStatsJson { decoded, skipped });
+        let _ = on_done.send(CanStatsJson {
+            decoded, skipped, error, cancelled: cancel.load(Ordering::Relaxed),
+        });
         app.state::<AppDocs>().end_search(req_id);
     });
     Ok(req_id)
@@ -1145,12 +1064,13 @@ pub fn can_parse_blf(
     tauri::async_runtime::spawn_blocking(move || {
         let db = db_arc.as_deref();
         let mut emit = |batch: Vec<FrameJson>| {
-            let _ = on_batch.send(batch);
+            if on_batch.send(batch).is_err() { cancel.store(true, Ordering::Relaxed); }
         };
         let cancelled = || cancel.load(Ordering::Relaxed);
         let (decoded, skipped) = parse_frames(&mut src, db, &mut emit, &cancelled);
         let error = src.take_error().map(|e| e.to_string());
         let _ = on_done.send(BlfStatsJson {
+            cancelled: cancel.load(Ordering::Relaxed),
             decoded,
             skipped,
             error,
@@ -1207,17 +1127,10 @@ pub fn filter_cancel(state: tauri::State<'_, AppDocs>, request_id: u64) -> Resul
     }
 }
 
-/// Fail before launching a worker if a path aliases its source or the
-/// document's index would silently limit the export to an initial prefix.
-fn open_export_target(doc: &Mutex<DocFile>, path: &str) -> Result<ExportFile, IpcError> {
-    let source = {
-        let doc = doc.lock().unwrap_or_else(|p| p.into_inner());
-        if !doc.index_done() {
-            return Err(IpcError::new("indexing", "索引尚未完成，请稍后再导出"));
-        }
-        doc.path().to_path_buf()
-    };
-    ExportFile::create(&source, Path::new(path))
+/// Check destination aliases at launch and again before publication.
+fn open_export_target(docs: &AppDocs, doc_id: u64, source: &Path, path: &Path) -> Result<ExportFile, IpcError> {
+    reject_open_target(docs, doc_id, path)?;
+    ExportFile::create(source, path)
 }
 
 /// Ask an in-flight `export_lines` to stop (shares the generic cancel registry).
@@ -1242,6 +1155,7 @@ fn run_can_export(
     state: tauri::State<'_, AppDocs>,
     app: AppHandle,
     doc_id: u64,
+    input: Option<LineInput>,
     dbc_id: Option<u64>,
     source_kind: String,
     regex: Option<String>,
@@ -1262,16 +1176,17 @@ fn run_can_export(
     };
     validate_source_kind_regex(&source_kind, &regex).map_err(fail)?;
     let db_arc = dbc_id.and_then(|i| state.get_dbc(i));
-    let mut output = open_export_target(&doc_arc, &target_path).map_err(fail)?;
-    let kind = source_kind.clone();
+    let mut lines = DocLines::capture(doc_arc, input, Some(cancel.clone())).map_err(fail)?;
+    let target = PathBuf::from(target_path);
+    let mut output = open_export_target(&state, doc_id, lines.path(), &target).map_err(fail)?;
     tauri::async_runtime::spawn_blocking(move || {
         let mut prog = |written: u64| {
             let _ = on_progress.send(CanExportProgress { written });
         };
         let stats = export_can(
-            &doc_arc,
+            &mut lines,
             db_arc.as_deref(),
-            &kind,
+            &source_kind,
             &regex,
             &filter,
             &mut output.writer,
@@ -1280,9 +1195,17 @@ fn run_can_export(
             wide,
         );
         let mut stats: CanExportStatsJson = stats.into();
-        stats.output_message = output.complete(stats.cancelled, &mut stats.errored);
+        stats.cancelled |= cancel.load(Ordering::Relaxed);
+        let docs = app.state::<AppDocs>();
+        let checked = lines.finish().and_then(|_| reject_open_target(&docs, u64::MAX, &target));
+        if let Err(e) = checked {
+            stats.errored = true;
+            stats.output_message = Some(format!("{}，未保存导出文件", e.message));
+        } else {
+            stats.output_message = output.complete(stats.cancelled, &mut stats.errored);
+        }
         let _ = on_done.send(stats);
-        app.state::<AppDocs>().end_search(req_id);
+        docs.end_search(req_id);
     });
     Ok(req_id)
 }
@@ -1294,6 +1217,7 @@ pub fn export_csv(
     state: tauri::State<'_, AppDocs>,
     app: AppHandle,
     doc_id: u64,
+    input: Option<LineInput>,
     dbc_id: Option<u64>,
     source_kind: String,
     regex: Option<String>,
@@ -1306,6 +1230,7 @@ pub fn export_csv(
         state,
         app,
         doc_id,
+        input,
         dbc_id,
         source_kind,
         regex,
@@ -1324,6 +1249,7 @@ pub fn export_jsonl(
     state: tauri::State<'_, AppDocs>,
     app: AppHandle,
     doc_id: u64,
+    input: Option<LineInput>,
     dbc_id: Option<u64>,
     source_kind: String,
     regex: Option<String>,
@@ -1336,6 +1262,7 @@ pub fn export_jsonl(
         state,
         app,
         doc_id,
+        input,
         dbc_id,
         source_kind,
         regex,
@@ -1367,7 +1294,8 @@ fn run_blf_export(
     };
     let src = BlfSource::open(Path::new(&path)).map_err(|e| fail(IpcError::from_can(e)))?;
     let db_arc = dbc_id.and_then(|i| state.get_dbc(i));
-    let mut output = ExportFile::create(Path::new(&path), Path::new(&target_path)).map_err(fail)?;
+    let target = PathBuf::from(target_path);
+    let mut output = open_export_target(&state, u64::MAX, Path::new(&path), &target).map_err(fail)?;
     tauri::async_runtime::spawn_blocking(move || {
         let mut src = src;
         let mut prog = |written: u64| {
@@ -1386,7 +1314,13 @@ fn run_blf_export(
             stats.errored = true; // corrupt source after some rows were written
         }
         let mut stats: CanExportStatsJson = stats.into();
-        stats.output_message = output.complete(stats.cancelled, &mut stats.errored);
+        stats.cancelled |= cancel.load(Ordering::Relaxed);
+        if let Err(e) = reject_open_target(&app.state::<AppDocs>(), u64::MAX, &target) {
+            stats.errored = true;
+            stats.output_message = Some(e.message);
+        } else {
+            stats.output_message = output.complete(stats.cancelled, &mut stats.errored);
+        }
         let _ = on_done.send(stats);
         app.state::<AppDocs>().end_search(req_id);
     });
@@ -1919,6 +1853,7 @@ pub fn script_run(
     state: tauri::State<'_, AppDocs>,
     app: AppHandle,
     doc_id: u64,
+    input: Option<LineInput>,
     code: String,
     target_path: String,
     on_console: Channel<ScriptConsole>,
@@ -1934,13 +1869,10 @@ pub fn script_run(
         Some(a) => a,
         None => return Err(fail(IpcError::new("unknown_doc", format!("no document {doc_id}")))),
     };
-    let source = doc_arc
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .path()
-        .to_path_buf();
+    let lines = DocLines::capture(doc_arc, input, Some(cancel.clone())).map_err(fail)?;
     let target = PathBuf::from(&target_path);
-    if same_path(&source, &target) {
+    reject_open_target(&state, doc_id, &target).map_err(fail)?;
+    if same_path(lines.path(), &target) {
         return Err(fail(IpcError::new(
             "invalid_argument",
             "输出文件不能是源文档本身",
@@ -1959,7 +1891,9 @@ pub fn script_run(
         // A panic inside the runner must still release the cancel registration
         // and answer the front end, or the modal stays locked forever.
         let stats = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            run_script(doc_arc, &code, &target, &mut console, &mut prog, cancel_fn)
+            run_script(lines, &code, &target,
+                || reject_open_target(&app.state::<AppDocs>(), u64::MAX, &target),
+                &mut console, &mut prog, cancel_fn)
         }))
         .unwrap_or_else(|_| ScriptStats {
             error: Some("脚本运行器内部异常".into()),
@@ -1994,6 +1928,7 @@ pub fn parser_run(
     state: tauri::State<'_, AppDocs>,
     app: AppHandle,
     doc_id: u64,
+    input: Option<LineInput>,
     plugin_id: String,
     on_batch: Channel<Vec<crate::plugins::ParserRowJson>>,
     on_console: Channel<crate::script::ScriptConsole>,
@@ -2008,6 +1943,7 @@ pub fn parser_run(
         Some(a) => a,
         None => return Err(fail(IpcError::new("unknown_doc", format!("no document {doc_id}")))),
     };
+    let lines = DocLines::capture(doc_arc, input, Some(cancel.clone())).map_err(fail)?;
     // The frontend names the plugin by id; the path is resolved backend-side.
     let dir = match crate::plugins::plugins_dir(&app) {
         Ok(d) => d,
@@ -2018,9 +1954,10 @@ pub fn parser_run(
         Err(e) => return Err(fail(e)),
     };
     let _handle = tauri::async_runtime::spawn_blocking(move || {
-        let cancel_fn = Arc::new(move || cancel.load(Ordering::Relaxed));
+        let flag = cancel.clone();
+        let cancel_fn = Arc::new(move || flag.load(Ordering::Relaxed));
         let mut batch = |rows| {
-            let _ = on_batch.send(rows);
+            if on_batch.send(rows).is_err() { cancel.store(true, Ordering::Relaxed); }
         };
         let mut console = |m| {
             let _ = on_console.send(m);
@@ -2030,10 +1967,10 @@ pub fn parser_run(
         let stats = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let is_wasm = plugin_path.extension().and_then(|e| e.to_str()) == Some("wasm");
             if is_wasm {
-                crate::wasmi_host::run_wasm_parser(doc_arc, &plugin_path, &mut batch, cancel_fn)
+                crate::wasmi_host::run_wasm_parser(lines, &plugin_path, &mut batch, cancel_fn)
             } else {
                 crate::plugins::run_parser_plugin(
-                    doc_arc,
+                    lines,
                     &plugin_path,
                     &mut batch,
                     &mut console,
@@ -2334,13 +2271,12 @@ mod export_cmd_tests {
         let source = dir.path().join("source.log");
         std::fs::write(&source, "original").unwrap();
         let p = dir.path().join("out.log");
-        let doc = Mutex::new(DocFile::open_deferred(&source, 100).unwrap());
-        assert_eq!(open_export_target(&doc, p.to_str().unwrap()).unwrap_err().code, "indexing");
-        doc.lock().unwrap().index_step(100).unwrap();
-        let err = open_export_target(&doc, source.to_str().unwrap()).unwrap_err();
+        let docs = AppDocs::default();
+        let id = docs.insert(DocFile::open_deferred(&source, 100).unwrap());
+        let err = open_export_target(&docs, id, &source, &source).unwrap_err();
         assert_eq!(err.code, "invalid_argument");
-        assert_eq!(std::fs::read_to_string(source).unwrap(), "original");
-        let mut f = open_export_target(&doc, p.to_str().unwrap()).unwrap();
+        assert_eq!(std::fs::read_to_string(&source).unwrap(), "original");
+        let mut f = open_export_target(&docs, id, &source, &p).unwrap();
         assert!(!p.exists());
         f.writer.write_all(b"finished").unwrap();
         f.finish(false).unwrap();
@@ -2584,7 +2520,7 @@ mod can_parse_tests {
     #[test]
     fn doc_lines_preserves_line_order() {
         let (_keep, doc) = doc_of("alpha\r\nbravo\r\ncharlie\r\n");
-        let lines: Vec<Line> = DocLines::new(Arc::new(Mutex::new(doc))).collect();
+        let lines: Vec<Line> = DocLines::capture(Arc::new(Mutex::new(doc)), None, None).unwrap().collect();
         assert_eq!(lines.len(), 3, "three \r\n-terminated lines");
         assert_eq!(lines[0], (1, "alpha".to_string()));
         assert_eq!(lines[1], (2, "bravo".to_string()));
@@ -2595,7 +2531,7 @@ mod can_parse_tests {
     fn parse_frames_decodes_candump_and_counts_skips() {
         let content = " (1.5) can0 100#0000960012340000\nnot-a-frame\ncan0 100#DEADBEEF\n";
         let (_k, doc) = doc_of(content);
-        let lines: Vec<Line> = DocLines::new(Arc::new(Mutex::new(doc))).collect();
+        let lines: Vec<Line> = DocLines::capture(Arc::new(Mutex::new(doc)), None, None).unwrap().collect();
         let mut src = CandumpSource::new(lines.into_iter());
         let mut got: Vec<FrameJson> = Vec::new();
         let (decoded, skipped) = parse_frames(&mut src, None, &mut |b| got.extend(b), &|| false);
@@ -2613,7 +2549,7 @@ mod can_parse_tests {
             content.push_str(&format!("can0 100#{:02X}DEADBEEF\n", i));
         }
         let (_k, doc) = doc_of(&content);
-        let lines: Vec<Line> = DocLines::new(Arc::new(Mutex::new(doc))).collect();
+        let lines: Vec<Line> = DocLines::capture(Arc::new(Mutex::new(doc)), None, None).unwrap().collect();
         let mut src = CandumpSource::new(lines.into_iter());
         let seen = std::cell::Cell::new(0u32);
         let mut got: Vec<FrameJson> = Vec::new();

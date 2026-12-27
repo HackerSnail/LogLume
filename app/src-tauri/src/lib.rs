@@ -10,6 +10,7 @@ mod dto;
 mod export_file;
 mod fif;
 mod gitinfo;
+mod input;
 mod keymap;
 mod launch;
 mod logfind;

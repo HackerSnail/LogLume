@@ -267,6 +267,8 @@ pub struct DbcInfo {
 pub struct CanStatsJson {
     pub decoded: u64,
     pub skipped: u64,
+    pub cancelled: bool,
+    pub error: Option<String>,
 }
 
 // ---- CAN export DTOs (spec §7.5 / §9). camelCase to match ipc.ts -------------
@@ -392,6 +394,7 @@ pub struct TailAppendJson {
 #[serde(rename_all = "camelCase")]
 pub struct BlfStatsJson {
     pub decoded: u64,
+    pub cancelled: bool,
     /// Unsupported/unknown objects skipped (LIN, statistics, ...).
     pub skipped: u64,
     /// Fatal parse error after the stream stopped (frames already sent stay).
@@ -603,6 +606,7 @@ mod blf_stats_tests {
     #[test]
     fn blf_stats_camel_case() {
         let ok = serde_json::to_value(BlfStatsJson {
+            cancelled: false,
             decoded: 12,
             skipped: 3,
             error: None,
@@ -613,6 +617,7 @@ mod blf_stats_tests {
         assert!(ok["error"].is_null());
 
         let bad = serde_json::to_value(BlfStatsJson {
+            cancelled: false,
             decoded: 1,
             skipped: 0,
             error: Some("blf: bad".into()),

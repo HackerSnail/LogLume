@@ -7,16 +7,19 @@ use std::cell::RefCell;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+#[cfg(test)]
+use std::sync::Mutex;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
+#[cfg(test)]
 use lumelog_core::doc::DocFile;
 use rquickjs::function::Func;
 use rquickjs::{Context, FromJs, Function, Object, Runtime, Value};
 use serde::Serialize;
 use tauri::AppHandle;
 
-use crate::commands::DocLines;
+use crate::input::DocLines;
 use crate::dto::IpcError;
 
 pub(crate) const MAX_CONSOLE_MESSAGES: usize = 200;
@@ -271,22 +274,16 @@ pub(crate) fn catch_message(ctx: &rquickjs::Ctx<'_>, err: rquickjs::Error) -> St
 /// prefix in a separate file if the original target already exists.
 #[allow(clippy::too_many_arguments)] // doc/code/target/callbacks/cancel
 pub fn run_script(
-    doc: Arc<Mutex<DocFile>>,
+    mut lines: DocLines,
     code: &str,
     target: &Path,
+    check_target: impl FnOnce() -> Result<(), IpcError>,
     on_console: &mut dyn FnMut(ScriptConsole),
     on_progress: &mut dyn FnMut(ScriptProgress),
     cancel: Arc<dyn Fn() -> bool + Send + Sync>,
 ) -> ScriptStats {
     let mut stats = ScriptStats::default();
-    let source = {
-        let guard = doc.lock().unwrap_or_else(|p| p.into_inner());
-        if !guard.index_done() {
-            stats.error = Some("索引尚未完成，请稍后再运行脚本".into());
-            return stats;
-        }
-        guard.path().to_path_buf()
-    };
+    let source = lines.path().to_owned();
     let mut output = match crate::export_file::ExportFile::create(&source, target) {
         Ok(file) => file,
         Err(e) => {
@@ -296,7 +293,6 @@ pub fn run_script(
     };
     let writer = &mut output.writer;
     let source_path = source.to_string_lossy().into_owned();
-    let mut lines = DocLines::new(doc);
 
     let rt = match Runtime::new() {
         Ok(rt) => rt,
@@ -465,9 +461,10 @@ pub fn run_script(
             }
         }
     }
+    cancelled |= lines.cancelled();
     stats.cancelled = cancelled;
-    if lines.read_failed.load(std::sync::atomic::Ordering::Relaxed) {
-        stats.error = Some("源文件读取中断，未保存脚本结果".into());
+    if let Err(e) = lines.finish().and_then(|_| check_target()) {
+        stats.error = Some(format!("{}，未保存脚本结果", e.message));
         return stats;
     }
     stats.error = script_error;
@@ -499,9 +496,10 @@ mod run_tests {
         let mut msgs = Vec::new();
         let mut no_progress = |_p: ScriptProgress| {};
         let stats = run_script(
-            doc,
+            DocLines::capture(doc, None, None).unwrap(),
             code,
             &target,
+            || Ok(()),
             &mut |m| msgs.push(m),
             &mut no_progress,
             Arc::new(|| false),
@@ -545,9 +543,9 @@ mod run_tests {
         std::fs::write(&target, "previous").unwrap();
         let doc = Arc::new(Mutex::new(DocFile::open(&source, 1 << 20).unwrap()));
         let stats = run_script(
-            doc,
+            DocLines::capture(doc, None, None).unwrap(),
             "function onLine(line) { if (line === 'b') throw new Error('stop'); return line; }",
-            &target, &mut |_| {}, &mut |_| {}, Arc::new(|| false),
+            &target, || Ok(()), &mut |_| {}, &mut |_| {}, Arc::new(|| false),
         );
         assert!(stats.error.is_some());
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "previous");
@@ -628,9 +626,10 @@ mod run_tests {
         let mut none = |_m: ScriptConsole| {};
         let mut nop = |_p: ScriptProgress| {};
         let stats = run_script(
-            doc,
+            DocLines::capture(doc, None, None).unwrap(),
             "function onLine(l) { return l; }",
             &target,
+            || Ok(()),
             &mut none,
             &mut nop,
             Arc::new(|| false),

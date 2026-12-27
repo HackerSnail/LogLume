@@ -9,12 +9,14 @@
 //! runaway plugins; the run loop checks cancel/deadline between chunks.
 
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+#[cfg(test)]
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use wasmi::{Config, Engine, Linker, Module, Store, StoreLimits, StoreLimitsBuilder, TypedFunc, Memory};
 
-use crate::commands::DocLines;
+use crate::input::DocLines;
 use crate::plugins::{ParserPluginInfo, ParserRowJson, PARSER_BATCH, RUN_SECONDS};
 
 /// Source wasm modules are small; refuse anything bigger.
@@ -221,7 +223,7 @@ impl<'a> RunCtx<'a> {
 /// 256KB chunks, `parse` each, `finish` at EOF. Same batching/limits contract
 /// as `run_parser_plugin` (script engine).
 pub(crate) fn run_wasm_parser(
-    doc: Arc<Mutex<lumelog_core::doc::DocFile>>,
+    mut lines: DocLines,
     plugin_path: &Path,
     on_batch: &mut dyn FnMut(Vec<ParserRowJson>),
     cancel: Arc<dyn Fn() -> bool + Send + Sync>,
@@ -247,7 +249,6 @@ pub(crate) fn run_wasm_parser(
             return stats;
         }
     };
-    let mut lines = DocLines::new(doc);
     let mut ctx = RunCtx {
         stats: &mut stats,
         batch: &mut Vec::new(),
@@ -283,6 +284,8 @@ pub(crate) fn run_wasm_parser(
             on_batch(std::mem::take(&mut *ctx.batch));
         }
     }
+    ctx.cancelled |= lines.cancelled();
+    if let Err(e) = lines.finish() { script_error = Some(e.message); }
     // EOF: flush the tail chunk, then let the plugin flush its own buffer.
     if script_error.is_none() && !ctx.cancelled && !buf.is_empty() {
         ctx.flush(&mut plugin, Some(&buf), base_line, &mut script_error);
@@ -414,7 +417,7 @@ mod tests {
         assert_eq!(found, plugin_path);
 
         let stats = run_wasm_parser(
-            open_doc(&dir, "hello\n"),
+            DocLines::capture(open_doc(&dir, "hello\n"), None, None).unwrap(),
             &plugin_path,
             &mut |rows| assert!(!rows.is_empty()),
             Arc::new(|| false),
@@ -440,7 +443,7 @@ mod tests {
         assert!(errors[0].starts_with("b-bad.wasm:"), "{errors:?}");
 
         let stats = run_wasm_parser(
-            open_doc(&dir, "a\nb\n"),
+            DocLines::capture(open_doc(&dir, "a\nb\n"), None, None).unwrap(),
             &good,
             &mut |_| {},
             Arc::new(|| false),

@@ -84,6 +84,18 @@ impl ReadSnapshot {
         Ok(file)
     }
 
+    /// Start a sequential scan without waiting for the display index. Call
+    /// verify on the snapshot before publishing the result of the scan.
+    pub fn records(&self, limit: usize) -> Result<super::RecordReader<File>, CoreError> {
+        super::RecordReader::new(
+            self.copy_reader()?,
+            self.size(),
+            self.label,
+            self.bom_len,
+            limit,
+        )
+    }
+
     /// Give an independent job its own cursor and check that it referred to
     /// the same source both before and after the read. Page fetches need not
     /// wait behind a long export, even if they read the same table.

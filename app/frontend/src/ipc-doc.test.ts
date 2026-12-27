@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { canParse, canParseBlf, exportCsv, exportJsonl, parserRun, scriptRun } from "./ipc";
 import { logFind, logFindClose, logFindPage, docOpen, recentCatalog, recentPin, recentRemove, recentClear, docLinesAt, fifRun, type FifRequest, filterRun, exportLines, type QueryRequest, type QueryBatch, docSelectionExport, docSelectionText, docLinePage, loadAllText, loadWindow, ocrImage, type ChunkPayload, type OcrProgress } from "./ipc";
 
 const ipc = vi.hoisted(() => ({ invoke: vi.fn() }));
@@ -289,5 +290,63 @@ describe("directory search IPC", () => {
     expect(ipc.invoke).toHaveBeenCalledTimes(2);
     expect(ipc.invoke).toHaveBeenLastCalledWith("search_cancel", { requestId: 93 });
     expect(tick).not.toHaveBeenCalled();
+  });
+});
+
+describe("streamed local analysis", () => {
+  const input = { revision: 4, encoding: "UTF-16 BE", text: "" };
+  const can = { docId: 2, sourceKind: "candump", input };
+  const stats = { decoded: 3, skipped: 2, cancelled: false, error: null };
+
+  it("sends the empty editor text rather than falling back to disk across all tools", async () => {
+    ipc.invoke.mockResolvedValue(1);
+    const events = { onBatch: vi.fn(), onDone: vi.fn(), onConsole: vi.fn(), onProgress: vi.fn() };
+    await canParse({ ...can, ...events });
+    await exportCsv({ ...can, ...events, targetPath: "a.csv", filter: {} });
+    await exportJsonl({ ...can, ...events, targetPath: "b.jsonl", filter: {} });
+    await scriptRun({ ...can, ...events, targetPath: "c.txt", code: "function onLine(l){return l;}" });
+    await parserRun({ ...can, ...events, pluginId: "fields" });
+    expect(ipc.invoke.mock.calls.map(([cmd]) => cmd)).toEqual([
+      "can_parse", "export_csv", "export_jsonl", "script_run", "parser_run",
+    ]);
+    for (const [, args] of ipc.invoke.mock.calls) expect(args).toMatchObject({ input, docId: 2 });
+  });
+
+  it("waits for the last batch, suppresses duplicate completion and ignores late frames", async () => {
+    vi.useFakeTimers();
+    ipc.invoke.mockResolvedValue(0);
+    const onBatch = vi.fn();
+    const onDone = vi.fn();
+    await canParse({ ...can, onBatch, onDone });
+    const args = ipc.invoke.mock.calls[0][1];
+    args.onDone.onmessage(stats);
+    args.onBatch.onmessage([{}, {}]);
+    expect(onDone).not.toHaveBeenCalled();
+    args.onBatch.onmessage([{}]);
+    args.onDone.onmessage(stats);
+    args.onBatch.onmessage([{}]);
+    expect(onDone.mock.calls).toEqual([[stats]]);
+    expect(onBatch).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("rejects a lost or excessive batch, while cancellation needs no missing rows", async () => {
+    vi.useFakeTimers();
+    ipc.invoke.mockResolvedValue(7);
+    const events = { onBatch: vi.fn(), onConsole: vi.fn(), onDone: vi.fn() };
+    await parserRun({ docId: 1, input, pluginId: "p", ...events });
+    const first = ipc.invoke.mock.calls[0][1];
+    first.onDone.onmessage({ ...stats, lines: 3, rows: 2 });
+    await vi.advanceTimersByTimeAsync(10001);
+    expect(events.onDone.mock.calls[0][0].error).toContain("传输不完整");
+    await canParseBlf({ path: "f.blf", ...events });
+    const second = ipc.invoke.mock.calls[1][1];
+    second.onBatch.onmessage([1, 2, 3, 4]);
+    second.onDone.onmessage(stats);
+    expect(events.onDone.mock.calls[1][0].error).toContain("传输不完整");
+    await canParse({ ...can, ...events });
+    ipc.invoke.mock.calls[2][1].onDone.onmessage({ ...stats, cancelled: true });
+    expect(events.onDone).toHaveBeenLastCalledWith({ ...stats, cancelled: true });
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
