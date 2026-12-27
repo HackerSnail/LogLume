@@ -90,12 +90,37 @@ export function savePath(path: string): HTMLElement {
   return file;
 }
 
-export function confirmExternalConflict(path: string, detail: string): Promise<"reload" | "overwrite" | "cancel"> {
+export type SaveConflictChoice = "reload" | "copy" | "overwrite" | "cancel" | "utf8" | "locate";
+
+export function confirmExternalConflict(
+  path: string, detail: string, loss?: string,
+): Promise<SaveConflictChoice> {
+  const buttons: Choice<SaveConflictChoice>[] = [
+    { id: "copy", label: loss ? "另存为 UTF-8…" : "另存为…", hint: "保留磁盘上的文件，另存当前编辑并切换到新文件" },
+  ];
+  if (loss) {
+    buttons.push({ id: "locate", label: "定位首处" }, { id: "utf8", label: "用 UTF-8 覆盖" });
+  }
+  buttons.push(
+    { id: "reload", label: "重新加载", hint: "丢弃我的修改，载入磁盘内容" },
+    { id: "overwrite", label: loss ? "写入 ? 并覆盖" : "强制覆盖", hint: "用我的修改覆盖磁盘" },
+    { id: "cancel", label: "取消", hint: "返回编辑" },
+  );
   return saveDecision("save-conflict", "文件已被外部修改",
-    `${detail}\n\n重新加载会丢弃当前编辑。强制覆盖会用你的版本替换磁盘内容。`,
+    [detail, loss, "另存为可以保留两个版本。重新加载会丢弃当前编辑，覆盖会替换磁盘内容。"]
+      .filter(Boolean).join("\n\n"), buttons, "cancel", savePath(path));
+}
+
+export function confirmEncodingLoss(
+  path: string, encoding: string, summary: string,
+): Promise<SaveConflictChoice> {
+  return saveDecision<SaveConflictChoice>("save-loss", `${encoding} 无法表示部分字符`,
+    `${summary}\n\nUTF-8 可保留全部文字。写入 ? 后，可在当前标签撤销。`,
     [
-      { id: "reload", label: "重新加载", hint: "丢弃我的修改，载入磁盘内容" },
-      { id: "overwrite", label: "强制覆盖", hint: "用我的修改覆盖磁盘" },
-      { id: "cancel", label: "取消", hint: "返回编辑" },
+      { id: "locate", label: "定位首处" },
+      { id: "copy", label: "另存为 UTF-8…" },
+      { id: "utf8", label: "改用 UTF-8 保存" },
+      { id: "overwrite", label: "仍写入 ?" },
+      { id: "cancel", label: "取消" },
     ], "cancel", savePath(path));
 }

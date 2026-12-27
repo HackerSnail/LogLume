@@ -11,6 +11,7 @@
 //!   (`CoreError::Unmappable`).
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::fs;
 use std::hash::{BuildHasher, Hash, Hasher, RandomState};
 use std::io::Write;
@@ -22,7 +23,7 @@ use std::time::SystemTime;
 
 use crate::doc::file::DocFile;
 use crate::doc::OutputTarget;
-use crate::encoding::{encode_all, EncodingLabel};
+use crate::encoding::{encode_all, encode_tracking, EncodingLabel};
 use crate::error::CoreError;
 
 /// Dominant line-ending style of a document.
@@ -193,6 +194,16 @@ pub fn save_text_at_revision(
 pub struct SaveFailure {
     pub error: CoreError,
     pub confirmation: Option<String>,
+    pub loss: Option<SaveLoss>,
+}
+
+#[derive(Debug)]
+pub struct SaveLoss {
+    pub count: usize,
+    /// Distinct scalars in order of appearance. This stays compact even for
+    /// millions of repetitions of one emoji. The editor already owns the text.
+    pub characters: String,
+    pub utf8_confirmation: String,
 }
 
 impl From<CoreError> for SaveFailure {
@@ -200,6 +211,7 @@ impl From<CoreError> for SaveFailure {
         Self {
             error,
             confirmation: None,
+            loss: None,
         }
     }
 }
@@ -271,7 +283,17 @@ fn save_inner(
     // confirmed" guarantee. The plan pins one `overwrite_policy` knob, so the UI
     // folds both gates into a single informed confirmation instead of two.
     let with_eol = apply_eol(text, opts.eol);
-    let enc = encode_all(opts.encoding, &with_eol);
+    let mut characters = String::new();
+    let enc = if matches!(mode, SaveMode::Interactive(None)) {
+        let mut seen = HashSet::new();
+        encode_tracking(opts.encoding, &with_eol, |c| {
+            if seen.insert(c) {
+                characters.push(c);
+            }
+        })
+    } else {
+        encode_all(opts.encoding, &with_eol)
+    };
     drop(with_eol);
 
     let reason = if conflict {
@@ -289,10 +311,11 @@ fn save_inner(
             static STATE: LazyLock<RandomState> = LazyLock::new(RandomState::new);
             let mut hash = STATE.build_hasher();
             doc.revision().hash(&mut hash);
+            doc.encoding().as_str().hash(&mut hash);
+            doc.bom_len().hash(&mut hash);
             expected_revision.hash(&mut hash);
             target.hash(&mut hash);
             real_target.hash(&mut hash);
-            opts.encoding.as_str().hash(&mut hash);
             opts.eol.hash(&mut hash);
             text.hash(&mut hash);
             conflict.hash(&mut hash);
@@ -300,15 +323,26 @@ fn save_inner(
                 .track_contents()
                 .map_err(map_write_error)?
                 .hash(&mut hash);
-            let version = format!("{:016x}", hash.finish());
+            // An explicit lossless alternative must protect the very same
+            // destination, including when the original prompt was Save As.
+            let version = |encoding: EncodingLabel| {
+                let mut specific = hash.clone();
+                encoding.as_str().hash(&mut specific);
+                format!("{:016x}", specific.finish())
+            };
             if let Some(expected) = previous {
-                if expected != version || reason.is_none() {
+                if expected != version(opts.encoding) {
                     return Err(CoreError::SaveChanged.into());
                 }
             } else if let Some(error) = reason {
                 return Err(SaveFailure {
                     error,
-                    confirmation: Some(version),
+                    confirmation: Some(version(opts.encoding)),
+                    loss: (enc.replace_count > 0).then(|| SaveLoss {
+                        count: enc.replace_count,
+                        characters,
+                        utf8_confirmation: version(EncodingLabel::Utf8),
+                    }),
                 });
             }
         }
@@ -596,6 +630,40 @@ mod tests {
         reject(&opt, "🚘", rev, yes);
         assert_eq!(fs::read(&path).unwrap(), b"new owner");
         assert!(doc.is_draft());
+    }
+
+    #[test]
+    fn utf8_alternative_preserves_all_scalars_but_rechecks_the_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("existing.txt");
+        let mut doc = DocFile::draft("", 1024).unwrap();
+        let text = "台架🚘\n💧🚘";
+        let mut opt = opts(Some(path.clone()), EncodingLabel::Gbk, EolStyle::Crlf);
+        fs::write(&path, "original").unwrap();
+        let prompt = save_text_interactive(&mut doc, text, &opt, None, None).unwrap_err();
+        let loss = prompt.loss.unwrap();
+        assert_eq!(loss.count, 3);
+        assert_eq!(loss.characters, "🚘💧");
+        let version = Some(loss.utf8_confirmation.as_str());
+        opt.overwrite_policy = OverwritePolicy::Force;
+        opt.encoding = EncodingLabel::Utf8;
+        fs::write(&path, "changed!").unwrap();
+        let err = save_text_interactive(&mut doc, text, &opt, None, version).unwrap_err();
+        assert!(matches!(err.error, CoreError::SaveChanged));
+        assert_eq!(fs::read(&path).unwrap(), b"changed!");
+        opt.overwrite_policy = OverwritePolicy::SafetyConfirm;
+        opt.encoding = EncodingLabel::Gbk;
+        let loss = save_text_interactive(&mut doc, text, &opt, None, None)
+            .unwrap_err()
+            .loss
+            .unwrap();
+        opt.encoding = EncodingLabel::Utf8;
+        opt.overwrite_policy = OverwritePolicy::Force;
+        let save = save_text_interactive(&mut doc, text, &opt, None, Some(&loss.utf8_confirmation))
+            .unwrap();
+        assert_eq!(save.replace_count, 0);
+        assert!(!save.conflict);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "台架🚘\r\n💧🚘");
     }
 
     #[test]

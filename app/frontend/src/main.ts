@@ -12,7 +12,6 @@ import {
   docOpen,
   docNew,
   docClose,
-  docSave,
   docSetEncoding,
   loadAllText,
   loadWindow,
@@ -93,7 +92,8 @@ import { ParserPanel, RowStore } from "./parserpanel";
 import { PdfView, clampPage, stepZoom } from "./pdfview";
 import { Debouncer, formatSavedAt, humanSize, RecoveryQueue } from "./recovery";
 import { confirmUnsaved, documentTitle, draftKey, isDraft, nextDraftName } from "./drafts";
-import { confirmExternalConflict } from "./save-dialog";
+import { writeSnapshot } from "./save-flow";
+import { savedSnapshot } from "./save-loss";
 import { eventToAccel, DEFAULT_BINDINGS, mergeBindings, type ActionId } from "./keymap";
 import { openKeymapModal } from "./keymap-ui";
 import { openAiSettingsModal } from "./aisettings";
@@ -4162,40 +4162,20 @@ async function saveDocument(docId: number, saveAs = false): Promise<boolean> {
     if (docStates.get(docId) !== ds || editors.get(docId) !== handle) return false;
     const snapshot = handle.snapshot();
     const marks = handle.bookmarkLines();
-    const request = {
-      docId, text: snapshot.doc.toString(), path: target,
-      encoding: ds.encoding, eol: snapshot.eol, expectedRevision: ds.revision,
-      openDocs: target === prevPath ? [] : tabs.list().map((tab) => tab.docId),
-    };
-    let report: SaveReportJson;
-    try {
-      report = await docSave({ ...request, force: false });
-    } catch (err) {
-      if (!(err instanceof IpcError)) throw err;
-      const { code, confirmation } = err.payload;
-      if (!confirmation) throw err;
-      if (code === "conflict") {
-        tabs.setExternalFlag(docId, true);
-        const choice = await confirmExternalConflict(target, err.zh);
-        if (choice === "reload") {
-          await reloadDocFromDisk(docId, prevPath, snapshot);
-          return false;
-        }
-        if (choice !== "overwrite") return false;
-      } else if (code === "unmappable") {
-        const go = await ask(`${err.zh}\n\n确定要强制覆盖吗？`, {
-          title: "编码无法表示", kind: "warning", okLabel: "强制覆盖", cancelLabel: "取消",
-        });
-        if (!go) return false;
-      } else throw err;
-      if (!handle.unchanged(snapshot) || docStates.get(docId) !== ds) {
-        toastMsg("确认期间文档有新改动，已取消覆盖，请重新保存");
-        return false;
-      }
-      report = await docSave({ ...request, force: true, confirmation });
-    }
-    if (docStates.get(docId) !== ds || editors.get(docId) !== handle) return false;
-    afterSave(docId, handle, ds, snapshot, report, target, marks);
+    const { revision, encoding } = ds;
+    const result = await writeSnapshot({
+      handle, snapshot, target, encoding, revision,
+      openDocs: path => path === prevPath ? [] : tabs.list().map(tab => tab.docId),
+      current: () => docStates.get(docId) === ds && editors.get(docId) === handle &&
+        ds.revision === revision && ds.encoding === encoding,
+      conflict: () => tabs.setExternalFlag(docId, true),
+      reload: () => reloadDocFromDisk(docId, prevPath, snapshot),
+      activate: () => tabs.activate(docId),
+      chooseCopy: defaultPath => save({ defaultPath, filters: [{ name: "日志/文本", extensions: ["*"] }] }),
+    });
+    if (!result || docStates.get(docId) !== ds || editors.get(docId) !== handle) return false;
+    const written = savedSnapshot(handle, snapshot, result.placeholders);
+    afterSave(docId, handle, ds, written, result.report, result.target, marks);
     return !handle.isDirty();
   } catch (err) {
     reportError(err);
@@ -4222,6 +4202,8 @@ function afterSave(
   const info = report.info;
   ds.path = target;
   ds.revision = info.revision;
+  const converted = ds.encoding !== info.encoding;
+  if (converted || ds.explicitEncoding || isDraft(prevPath)) ds.explicitEncoding = info.encoding;
   ds.encoding = info.encoding;
   ds.size = info.size;
   ds.mtime = info.mtimeMillis;
@@ -4242,14 +4224,16 @@ function afterSave(
     void refreshRecent();
     cancelRecovery(docId);
   }
+  if (converted && prevPath === target) saveSession();
   tabs.refreshDirty(docId);
   clearExternalWarning(docId);
   if (handle.isDirty()) {
     scheduleRecovery(docId);
-    toastMsg("已保存提交时的版本，后续编辑仍待保存");
+    toastMsg(report.replaceCount > 0 ? `磁盘有 ${report.replaceCount} 处写为 ?，已保留当前编辑，仍待保存` : "已保存提交时的版本，后续编辑仍待保存");
   } else {
     cancelRecovery(docId);
-    if (report.replaceCount > 0) toastMsg(`已保存，但 ${report.replaceCount} 个字符在当前编码中写为占位符 ?`);
+    if (report.replaceCount > 0) toastMsg(`已保存，${report.replaceCount} 处已写为 ?，可撤销找回原文`);
+    else if (converted) toastMsg(`已按 ${ds.encoding} 保存到 ${basenameOf(target)}`);
     else if (report.conflict) toastMsg("检测到外部修改，已按你的选择强制覆盖");
     else if (prevPath !== target) toastMsg(`已另存为 ${basenameOf(target)}`);
   }

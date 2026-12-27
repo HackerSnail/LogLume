@@ -453,6 +453,15 @@ pub struct Encoded {
 /// Encode `text` to `label`'s bytes. UTF variants are laid out by hand so byte
 /// order / BOM are deterministic; legacy codecs delegate to `encoding_rs`.
 pub fn encode_all(label: EncodingLabel, text: &str) -> Encoded {
+    encode_tracking(label, text, |_| {})
+}
+
+/// Report original scalars without constructing a full second copy of a log.
+pub(crate) fn encode_tracking(
+    label: EncodingLabel,
+    text: &str,
+    mut missing: impl FnMut(char),
+) -> Encoded {
     match label {
         EncodingLabel::Utf8 => Encoded {
             bytes: text.as_bytes().to_vec(),
@@ -506,7 +515,8 @@ pub fn encode_all(label: EncodingLabel, text: &str) -> Encoded {
                         // GB18030 may expand a three-byte scalar into four bytes.
                         bytes.resize(bytes.len() + input.len().clamp(16, 64 * 1024), 0);
                     }
-                    encoding_rs::EncoderResult::Unmappable(_) => {
+                    encoding_rs::EncoderResult::Unmappable(c) => {
+                        missing(c);
                         if written == bytes.len() {
                             bytes.push(b'?');
                         } else {

@@ -221,6 +221,14 @@ export function bookmarkPositions(view: EditorView): readonly number[] {
   return [...view.state.field(bookmarksPos).starts];
 }
 
+/** Large substitutions may be grouped, but never straddle a bookmarked
+ * character, selection end or cursor. Undo then maps each one exactly. */
+export function editorAnchors(view: EditorView): number[] {
+  const { state } = view;
+  return [...state.field(bookmarksPos).anchors,
+    ...state.selection.ranges.flatMap(r => [r.from, r.to])];
+}
+
 /** A batch can remove a line and later restore it. Keep the original offsets
  * (including multiple anchors on a joined line) until the editor changes. */
 export function bookmarkBatch(view: EditorView): (lines: number[]) => void {

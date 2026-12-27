@@ -899,6 +899,21 @@ html[data-tauri-platform="mac"] .win-btns {
   font-size: 13px;
   font-weight: 600;
 }
+.save-conflict .modal-3way-box, .save-loss .modal-3way-box {
+  width: min(580px, 90vw);
+}
+.save-conflict .modal-3way-actions:has([data-choice="utf8"]) {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.modal-3way-actions [data-choice="overwrite"] {
+  color: color-mix(in srgb, var(--danger) 70%, var(--fg));
+}
+@media (max-width: 530px) {
+  .save-conflict .modal-3way-actions:has([data-choice="utf8"]) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
 .modal-3way-msg {
   margin: 0;
   color: color-mix(in srgb, var(--fg) 45%, var(--muted));

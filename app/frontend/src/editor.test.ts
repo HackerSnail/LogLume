@@ -5,6 +5,7 @@ import { EditorSelection, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { undo, redo } from "@codemirror/commands";
 import type { DocInfo } from "./ipc";
+import { planPlaceholders, savedSnapshot } from "./save-loss";
 
 // The mocked document text — most tests use "b\na", the multi-cursor ones
 // need a longer buffer.
@@ -14,7 +15,7 @@ vi.mock("./ipc", () => ({
   loadAllText: async () => ({ text: mockState.text, invalidCount: 0 }),
 }));
 
-const { openEditable, bookmarkBatch, bookmarkPositions } = await import("./editor");
+const { openEditable, bookmarkBatch, bookmarkPositions, editorAnchors } = await import("./editor");
 const { resolveLanguage } = await import("./language");
 
 beforeAll(() => {
@@ -97,6 +98,45 @@ describe("EditorHandle parity commands (Plan 27)", () => {
     expect(handle.eol()).toBe("CRLF");
     expect(handle.isDirty()).toBe(false);
     handle.destroy();
+  });
+
+  it("makes a confirmed lossy save reversible with its own save point and stable bookmarks", async () => {
+    const h = await mount("txt");
+    const text = "台架🚘\n".repeat(5000);
+    h.replaceText(text, [5, 130, 4300]);
+    const pos = h.view.state.doc.line(2500).from + 2;
+    h.view.dispatch({ selection: { anchor: pos } });
+    const before = h.snapshot();
+    const loss = { count: 5000, characters: "🚘", utf8Confirmation: "v" };
+    const changes = planPlaceholders(text, loss, editorAnchors(h.view));
+    h.markSaved(savedSnapshot(h, before, changes));
+    expect(h.getText()).toBe(text.replaceAll("🚘", "?"));
+    expect(h.view.state.selection.main.head).toBe(h.view.state.doc.line(2500).from + 2);
+    expect(h.bookmarkLines()).toEqual([5, 130, 4300]);
+    expect(h.isDirty()).toBe(false);
+    expect(undo(h.view)).toBe(true);
+    expect(h.getText()).toBe(text);
+    expect(h.bookmarkLines()).toEqual([5, 130, 4300]);
+    expect(h.isDirty()).toBe(true);
+    expect(redo(h.view)).toBe(true);
+    expect(h.isDirty()).toBe(false);
+    h.destroy();
+  });
+
+  it("retains new edits made during a lossy write against the actual on-disk text", async () => {
+    const h = await mount("txt");
+    h.replaceText("A🚘");
+    const before = h.snapshot();
+    const changes = planPlaceholders("A🚘", { count: 1, characters: "🚘", utf8Confirmation: "v" });
+    h.replaceText("A🚘B");
+    h.markSaved(savedSnapshot(h, before, changes));
+    expect(h.getText()).toBe("A🚘B");
+    expect(h.isDirty()).toBe(true);
+    h.replaceText("A🚘");
+    expect(h.isDirty()).toBe(true);
+    h.replaceText("A?");
+    expect(h.isDirty()).toBe(false);
+    h.destroy();
   });
 
   it("lineOp sorts the whole document when nothing is selected", async () => {

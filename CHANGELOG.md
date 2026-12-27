@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-27 — 保存时定位编码损失、保留 UTF-8 副本和可撤销的问号替换
+
+**Files:** `crates/lumelog-core/src/{encoding/mod,doc/save}.rs`、`app/src-tauri/src/{commands,dto}.rs`、`app/frontend/src/{save-flow,save-loss,save-dialog,editor,ipc,main}.ts`、`{save-flow,save-loss,editor}.test.ts`、`styles.css`、`docs/features.md`。
+**Why:** 旧版确认后磁盘写为问号，编辑器仍显示原字且标成已保存。现在显示受影响的数量、首处行列、字符及 Unicode 编号，可直接定位、改用 UTF-8 或另存无损副本。UTF-8 确认同样核对磁盘和编辑版本，副本拒绝指回源文件或硬链接。显式选问号后同步保存点，一步撤销找回原文，写入期间继续录入的内容仍保持未保存。外部冲突可直接另存并切换至副本。
+**验证:** `cargo test --locked --workspace` 682 通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings`、`npm --prefix app/frontend run build` 通过，`npm --prefix app/frontend test` 578 通过。独立 Windows WebView2 实测首处定位、取消、GBK 两处替换及撤销重做、UTF-8 改存、二次外部写入拦截、拒绝同路径、Ctrl+Alt+S 冲突另存保留两个版本。自动测试覆盖 5000 行书签、2.5 万次密集替换、1024 种字符、二次选路径期间的编辑。文件选择器使用测试路径，未实测 macOS/Linux。
+
 ## 2026-12-27 — 大文本旧编码单遍转换和保存内存优化
 
 **Files:** `crates/lumelog-core/src/{encoding/mod,doc/save}.rs`、`crates/lumelog-core/benches/core_bench.rs`。

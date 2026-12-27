@@ -100,6 +100,14 @@ pub struct DocEntry {
     pub total_lines: u64,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveLossJson {
+    pub count: usize,
+    pub characters: String,
+    pub utf8_confirmation: String,
+}
+
 /// Structured IPC error. `code` is one of: `not_found`, `is_directory`,
 /// `permission_denied`, `too_large`, `io`, `conflict`, `unmappable`, `locked`,
 /// `line_out_of_range`, `encoding_unsupported`, `invalid_pattern`, `unknown_doc`.
@@ -113,6 +121,8 @@ pub struct IpcError {
     /// Returned only for a retryable document save prompt.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub confirmation: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub loss: Option<Box<SaveLossJson>>,
 }
 
 impl IpcError {
@@ -122,6 +132,7 @@ impl IpcError {
             message: message.into(),
             detail: None,
             confirmation: None,
+            loss: None,
         }
     }
 
@@ -142,7 +153,7 @@ impl IpcError {
                 // both gates the plan's single knob couples (final-review I-1).
                 let detail = if *unmappable > 0 {
                     format!(
-                        "磁盘现为 {size} 字节，且本次还将把 {unmappable} 处无法表示的字符写为 ?（不可恢复）"
+                        "磁盘现为 {size} 字节。按所选编码覆盖会把 {unmappable} 处字符写为 ?。"
                     )
                 } else {
                     format!("磁盘现为 {size} 字节")
@@ -161,6 +172,7 @@ impl IpcError {
             message: e.to_string(),
             detail,
             confirmation: None,
+            loss: None,
         }
     }
 
@@ -179,6 +191,7 @@ impl IpcError {
             message: r.to_string(),
             detail,
             confirmation: None,
+            loss: None,
         }
     }
 
@@ -202,6 +215,7 @@ impl IpcError {
             message: e.to_string(),
             detail,
             confirmation: None,
+            loss: None,
         }
     }
 }

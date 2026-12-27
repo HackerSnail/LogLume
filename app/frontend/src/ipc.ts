@@ -178,6 +178,13 @@ export interface IpcErrorPayload {
   message: string;
   detail?: string;
   confirmation?: string;
+  loss?: SaveLoss;
+}
+
+export interface SaveLoss {
+  count: number;
+  characters: string;
+  utf8Confirmation: string;
 }
 
 /**
@@ -242,7 +249,7 @@ const IPC_ERROR_ZH: Record<IpcErrorCode, string> = {
   io: "读写文件时发生错误",
   too_large: "文件大小、行数或读取范围超出支持的上限%s",
   conflict: "文件已被外部修改，保存会与磁盘改动冲突%s",
-  unmappable: "当前编码无法表示文本中的某些字符（%s 处）",
+  unmappable: "当前编码无法表示文本中的部分字符%s",
   locked: "文件正被其他程序占用，无法写入",
   line_out_of_range: "请求的行号超出范围",
   encoding_unsupported: "不支持的编码格式",
@@ -310,6 +317,10 @@ export function toIpcError(err: unknown): IpcErrorPayload {
     const e = err as IpcErrorPayload;
     const payload: IpcErrorPayload = { code: e.code, message: e.message, detail: e.detail };
     if (typeof e.confirmation === "string" && e.confirmation) payload.confirmation = e.confirmation;
+    const loss = e.loss;
+    if (loss && Number.isSafeInteger(loss.count) && loss.count > 0 &&
+        typeof loss.characters === "string" && loss.characters &&
+        typeof loss.utf8Confirmation === "string" && loss.utf8Confirmation) payload.loss = loss;
     return payload;
   }
   return { code: "unknown", message: String(err) };
@@ -591,6 +602,7 @@ export function docSave(args: {
   eol: string;
   expectedRevision: number;
   openDocs: number[];
+  preservePath?: string;
 } & ({ force: false } | { force: true; confirmation: string })): Promise<SaveReportJson> {
   return call<SaveReportJson>("doc_save", args);
 }

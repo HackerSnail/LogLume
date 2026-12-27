@@ -446,6 +446,7 @@ pub async fn doc_save(
     eol: String,
     force: bool,
     confirmation: Option<String>,
+    preserve_path: Option<String>,
     expected_revision: Option<u64>,
     open_docs: Option<Vec<u64>>,
 ) -> Result<SaveReportJson, IpcError> {
@@ -474,6 +475,9 @@ pub async fn doc_save(
         let (report, old_path) = {
             let mut doc = arc.lock().map_err(|_| IpcError::new("io", "document mutex poisoned"))?;
             let old = doc.path().to_owned();
+            if let Some(preserve) = preserve_path {
+                check_copy_target(&old, Path::new(&preserve), opts.path.as_deref())?;
+            }
             let report = save_document(doc_id, &mut doc, &text, &opts, expected_revision, confirmation.as_deref())?;
             (report, old)
         };
@@ -491,6 +495,15 @@ pub async fn doc_save(
     }).await.map_err(|e| IpcError::new("io", format!("保存失败：{e}")))?
 }
 
+fn check_copy_target(source: &Path, preserve: &Path, target: Option<&Path>) -> Result<(), IpcError> {
+    if target.is_none_or(|p| {
+        same_path(p, preserve) || (!source.as_os_str().is_empty() && same_path(p, source))
+    }) {
+        return Err(IpcError::new("invalid_argument", "请为副本选择不同的文件名，原文件未覆盖"));
+    }
+    Ok(())
+}
+
 fn save_document(
     id: u64,
     doc: &mut DocFile,
@@ -505,6 +518,11 @@ fn save_document(
     let report = save_text_interactive(doc, text, opts, expected_revision, confirmation)
         .map_err(|failure| IpcError {
             confirmation: failure.confirmation,
+            loss: failure.loss.map(|loss| Box::new(SaveLossJson {
+                count: loss.count,
+                characters: loss.characters,
+                utf8_confirmation: loss.utf8_confirmation,
+            })),
             ..IpcError::from_core(failure.error)
         })?;
     if let Some(path) = &opts.path {
@@ -1537,6 +1555,23 @@ mod reload_tests {
     }
 
     #[test]
+    fn saving_a_conflicted_copy_cannot_point_back_to_either_original() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("opened.log");
+        let preserve = dir.path().join("target.log");
+        std::fs::write(&source, "source").unwrap();
+        std::fs::write(&preserve, "conflicting").unwrap();
+        let alias = dir.path().join("alias.log");
+        std::fs::hard_link(&preserve, &alias).unwrap();
+        for target in [None, Some(&alias), Some(&source), Some(&preserve)] {
+            let error = check_copy_target(&source, &preserve, target.map(PathBuf::as_path)).unwrap_err();
+            assert_eq!(error.code, "invalid_argument");
+        }
+        check_copy_target(&source, &preserve, Some(&dir.path().join("new.txt"))).unwrap();
+        assert!(check_copy_target(Path::new(""), &preserve, Some(&alias)).is_err());
+    }
+
+    #[test]
     fn save_prompt_carries_a_version_and_rejects_unconfirmed_force() {
         let dir = tempfile::tempdir().unwrap();
         let saved = dir.path().join("device.log");
@@ -1551,6 +1586,9 @@ mod reload_tests {
         assert_eq!(prompt.code, "unmappable");
         let json = serde_json::to_value(&prompt).unwrap();
         assert_eq!(json["confirmation"].as_str().unwrap().len(), 16);
+        assert_eq!(json["loss"]["count"], 1);
+        assert_eq!(json["loss"]["characters"], "🚘");
+        assert_ne!(json["loss"]["utf8Confirmation"], json["confirmation"]);
         opts.overwrite_policy = OverwritePolicy::Force;
         let abort = save_document(5, &mut doc, "🚘", &opts, rev, None).unwrap_err();
         assert_eq!(abort.code, "invalid_argument");
@@ -2645,12 +2683,14 @@ fn git_err(e: String) -> IpcError {
             message: msg.trim().to_string(),
             detail: Some(msg.trim().to_string()),
             confirmation: None,
+            loss: None,
         },
         _ => IpcError {
             code: "git".to_string(),
             message: e.clone(),
             detail: Some(e),
             confirmation: None,
+            loss: None,
         },
     }
 }
