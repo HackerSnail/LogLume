@@ -16,7 +16,7 @@ use lumelog_can::BlfSource;
 use lumelog_can::dbc::{parse_lenient, ParseOutcome};
 use lumelog_can::error::CanError;
 use lumelog_can::source::{AscSource, CandumpSource, FrameSource, Line, RegexSource};
-use lumelog_core::doc::save::save_text_at_revision;
+use lumelog_core::doc::save::save_text_interactive;
 use lumelog_core::doc::{AppendOutcome, DocFile, EolStyle, OverwritePolicy, SaveOptions};
 use lumelog_core::encoding::EncodingLabel;
 use lumelog_core::search::{search_stream, Mode, SearchQuery};
@@ -445,6 +445,7 @@ pub async fn doc_save(
     encoding: String,
     eol: String,
     force: bool,
+    confirmation: Option<String>,
     expected_revision: Option<u64>,
     open_docs: Option<Vec<u64>>,
 ) -> Result<SaveReportJson, IpcError> {
@@ -473,7 +474,7 @@ pub async fn doc_save(
         let (report, old_path) = {
             let mut doc = arc.lock().map_err(|_| IpcError::new("io", "document mutex poisoned"))?;
             let old = doc.path().to_owned();
-            let report = save_document(doc_id, &mut doc, &text, &opts, expected_revision)?;
+            let report = save_document(doc_id, &mut doc, &text, &opts, expected_revision, confirmation.as_deref())?;
             (report, old)
         };
         if let Some(new) = opts.path.filter(|p| p != &old_path) {
@@ -496,13 +497,16 @@ fn save_document(
     text: &str,
     opts: &SaveOptions,
     expected_revision: Option<u64>,
+    confirmation: Option<&str>,
 ) -> Result<SaveReportJson, IpcError> {
     if doc.is_draft() && opts.path.as_deref().is_none_or(|p| p.as_os_str().is_empty()) {
         return Err(IpcError::new("invalid_argument", "首次保存请选择文件名"));
     }
-    let meta = doc.disk_meta();
-    let report = save_text_at_revision(doc, text, opts, meta, expected_revision)
-        .map_err(IpcError::from_core)?;
+    let report = save_text_interactive(doc, text, opts, expected_revision, confirmation)
+        .map_err(|failure| IpcError {
+            confirmation: failure.confirmation,
+            ..IpcError::from_core(failure.error)
+        })?;
     if let Some(path) = &opts.path {
         if path != doc.path() {
             // ASCII-only output has no reliable auto-detected encoding. Keep
@@ -1533,6 +1537,40 @@ mod reload_tests {
     }
 
     #[test]
+    fn save_prompt_carries_a_version_and_rejects_unconfirmed_force() {
+        let dir = tempfile::tempdir().unwrap();
+        let saved = dir.path().join("device.log");
+        std::fs::write(&saved, "old").unwrap();
+        let mut doc = DocFile::open(&saved, 1024).unwrap();
+        let rev = Some(doc.revision());
+        let mut opts = SaveOptions {
+            path: Some(saved.clone()), encoding: EncodingLabel::Gbk, eol: EolStyle::Lf,
+            overwrite_policy: OverwritePolicy::SafetyConfirm,
+        };
+        let prompt = save_document(5, &mut doc, "🚘", &opts, rev, None).unwrap_err();
+        assert_eq!(prompt.code, "unmappable");
+        let json = serde_json::to_value(&prompt).unwrap();
+        assert_eq!(json["confirmation"].as_str().unwrap().len(), 16);
+        opts.overwrite_policy = OverwritePolicy::Force;
+        let abort = save_document(5, &mut doc, "🚘", &opts, rev, None).unwrap_err();
+        assert_eq!(abort.code, "invalid_argument");
+        assert!(serde_json::to_value(&abort).unwrap().get("confirmation").is_none());
+        std::fs::write(&saved, "another").unwrap();
+        let abort = save_document(5, &mut doc, "🚘", &opts, rev, prompt.confirmation.as_deref()).unwrap_err();
+        assert!(abort.message.contains("停止覆盖"));
+        assert_eq!(std::fs::read(&saved).unwrap(), b"another");
+        opts.overwrite_policy = OverwritePolicy::SafetyConfirm;
+        let prompt = save_document(5, &mut doc, "🚘", &opts, rev, None).unwrap_err();
+        assert_eq!(prompt.code, "conflict");
+        assert!(prompt.detail.unwrap().contains("1 处"));
+        opts.overwrite_policy = OverwritePolicy::Force;
+        let report = save_document(5, &mut doc, "🚘", &opts, rev, prompt.confirmation.as_deref()).unwrap();
+        assert!(report.conflict);
+        assert_eq!(report.replace_count, 1);
+        assert_eq!(std::fs::read(&saved).unwrap(), b"?");
+    }
+
+    #[test]
     fn draft_needs_a_name_and_becomes_a_regular_file_after_saving() {
         let mut doc = DocFile::draft("电流\t2\n电压\t12", 1024).unwrap();
         assert!(doc.is_draft());
@@ -1543,18 +1581,18 @@ mod reload_tests {
             path: None, encoding: EncodingLabel::Utf8Bom, eol: EolStyle::Crlf,
             overwrite_policy: OverwritePolicy::SafetyConfirm,
         };
-        let err = save_document(5, &mut doc, "", &opts, None).unwrap_err();
+        let err = save_document(5, &mut doc, "", &opts, None, None).unwrap_err();
         assert_eq!(err.code, "invalid_argument");
         let dir = tempfile::tempdir().unwrap();
         let saved = dir.path().join("测量.tsv");
         opts.path = Some(saved.clone());
-        let report = save_document(5, &mut doc, "A\tB\n", &opts, Some(original)).unwrap();
+        let report = save_document(5, &mut doc, "A\tB\n", &opts, Some(original), None).unwrap();
         assert_ne!(original, report.info.revision);
         assert!(!doc.is_draft());
         assert_eq!(doc.path(), saved);
         assert_eq!(std::fs::read(&saved).unwrap(), b"\xef\xbb\xbfA\tB\r\n");
         opts.path = None;
-        save_document(5, &mut doc, "C", &opts, Some(report.info.revision)).unwrap();
+        save_document(5, &mut doc, "C", &opts, Some(report.info.revision), None).unwrap();
         assert_eq!(std::fs::read(&saved).unwrap(), b"\xef\xbb\xbfC");
         assert!(DocFile::draft("too long", 4).is_err());
     }
@@ -1573,7 +1611,7 @@ mod reload_tests {
             eol: EolStyle::Mixed,
             overwrite_policy: OverwritePolicy::SafetyConfirm,
         };
-        let report = save_document(7, &mut doc, "ASCII\nonly", &opts, Some(previous)).unwrap();
+        let report = save_document(7, &mut doc, "ASCII\nonly", &opts, Some(previous), None).unwrap();
         assert_ne!(previous, report.info.revision);
         assert_eq!(report.info.revision, doc.revision());
         assert_eq!(report.info.encoding, "GBK");
@@ -2606,11 +2644,13 @@ fn git_err(e: String) -> IpcError {
             code: code.to_string(),
             message: msg.trim().to_string(),
             detail: Some(msg.trim().to_string()),
+            confirmation: None,
         },
         _ => IpcError {
             code: "git".to_string(),
             message: e.clone(),
             detail: Some(e),
+            confirmation: None,
         },
     }
 }

@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-27 — 保存确认只覆盖用户看到的磁盘版本
+
+**Files:** `crates/lumelog-core/src/{doc/save,doc/output,error}.rs`、`app/src-tauri/src/{commands,dto}.rs`、`app/frontend/src/{ipc,ipc.test,main}.ts`、`docs/features.md`。
+**Why:** 复现用户确认覆盖第一个外部版本时又出现第二个同长度版本，旧的强制重试会覆盖第二版。交互保存的冲突和编码提示现在带有本次版本标识。重试核对文件身份、全文件内容、路径、正文、文档版本、编码及行尾，提交前再检查一次。条件变化时不写入，保留编辑并要求重新保存。仅需确认时增加全文件校验，普通保存和导出仍用元数据和首尾样本。
+**验证:** `cargo test --locked --workspace` 677 通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings`、`npm --prefix app/frontend run build` 通过，`npm --prefix app/frontend test` 565 通过。新增回归覆盖同大小同时间中部改写、写入中变化、删除重建、草稿另存时目标出现、编码提示和冲突并存、无版本及过期重试。独立 Windows WebView2 验证两次外部写入后第二版和脏标记保留，再次确认才成功；退出叠层、保存及重载时继续编辑、撤销均通过。未实测其他系统，最终检查与系统重命名之间仍有极短竞态窗口。
+
 ## 2026-12-27 — 修复工具弹窗遮挡退出保存与外部冲突确认
 
 **Files:** `app/frontend/src/{save-dialog,save-dialog.test,drafts,main}.ts`、`styles.css`。

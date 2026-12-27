@@ -4172,7 +4172,8 @@ async function saveDocument(docId: number, saveAs = false): Promise<boolean> {
       report = await docSave({ ...request, force: false });
     } catch (err) {
       if (!(err instanceof IpcError)) throw err;
-      const code = err.payload.code;
+      const { code, confirmation } = err.payload;
+      if (!confirmation) throw err;
       if (code === "conflict") {
         tabs.setExternalFlag(docId, true);
         const choice = await confirmExternalConflict(target, err.zh);
@@ -4191,7 +4192,7 @@ async function saveDocument(docId: number, saveAs = false): Promise<boolean> {
         toastMsg("确认期间文档有新改动，已取消覆盖，请重新保存");
         return false;
       }
-      report = await docSave({ ...request, force: true });
+      report = await docSave({ ...request, force: true, confirmation });
     }
     if (docStates.get(docId) !== ds || editors.get(docId) !== handle) return false;
     afterSave(docId, handle, ds, snapshot, report, target, marks);

@@ -177,6 +177,7 @@ export interface IpcErrorPayload {
   code: string;
   message: string;
   detail?: string;
+  confirmation?: string;
 }
 
 /**
@@ -307,7 +308,9 @@ export function toIpcError(err: unknown): IpcErrorPayload {
     "message" in err
   ) {
     const e = err as IpcErrorPayload;
-    return { code: e.code, message: e.message, detail: e.detail };
+    const payload: IpcErrorPayload = { code: e.code, message: e.message, detail: e.detail };
+    if (typeof e.confirmation === "string" && e.confirmation) payload.confirmation = e.confirmation;
+    return payload;
   }
   return { code: "unknown", message: String(err) };
 }
@@ -586,10 +589,9 @@ export function docSave(args: {
   path?: string | null;
   encoding: string;
   eol: string;
-  force: boolean;
   expectedRevision: number;
   openDocs: number[];
-}): Promise<SaveReportJson> {
+} & ({ force: false } | { force: true; confirmation: string })): Promise<SaveReportJson> {
   return call<SaveReportJson>("doc_save", args);
 }
 

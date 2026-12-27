@@ -3,8 +3,10 @@
 use super::file::{head_sig, DocFile};
 use same_file::Handle;
 use std::fs::{self, File};
+use std::hash::{BuildHasher, Hash, Hasher, RandomState};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::time::SystemTime;
 use tempfile::NamedTempFile;
 
@@ -19,6 +21,32 @@ struct Existing {
 }
 
 impl Existing {
+    /// Only for interactive overwrite prompts. Read from the handle we inspected,
+    /// never from a second open that could already name a replacement file.
+    fn version(&self) -> io::Result<u64> {
+        static STATE: LazyLock<RandomState> = LazyLock::new(RandomState::new);
+        let mut hash = STATE.build_hasher();
+        self.handle.hash(&mut hash);
+        self.len.hash(&mut hash);
+        self.modified.hash(&mut hash);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            self.permissions.mode().hash(&mut hash);
+        }
+        let mut file = self.handle.as_file();
+        file.rewind()?;
+        let mut buffer = vec![0; 128 * 1024];
+        let mut left = self.len;
+        while left > 0 {
+            let count = left.min(buffer.len() as u64) as usize;
+            file.read_exact(&mut buffer[..count])?;
+            hash.write(&buffer[..count]);
+            left -= count as u64;
+        }
+        Ok(hash.finish())
+    }
+
     fn inspect(path: &Path) -> io::Result<Option<Self>> {
         match path.symlink_metadata() {
             Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -71,6 +99,7 @@ impl Existing {
 pub struct OutputTarget {
     path: PathBuf,
     existing: Option<Existing>,
+    version: Option<u64>,
 }
 
 impl OutputTarget {
@@ -81,6 +110,7 @@ impl OutputTarget {
         Ok(Self {
             path: path.to_owned(),
             existing: Existing::inspect(path)?,
+            version: None,
         })
     }
 
@@ -90,6 +120,13 @@ impl OutputTarget {
 
     pub fn disk_meta(&self) -> Option<(u64, SystemTime)> {
         self.existing.as_ref().map(|file| (file.len, file.modified))
+    }
+
+    /// Opt in to checking even middle-only changes with restored timestamps.
+    /// Ordinary saves and streaming exports retain the inexpensive sample check.
+    pub(super) fn track_contents(&mut self) -> io::Result<Option<u64>> {
+        self.version = self.existing.as_ref().map(Existing::version).transpose()?;
+        Ok(self.version)
     }
 
     pub(super) fn matches_source(&self, doc: &DocFile) -> io::Result<bool> {
@@ -125,8 +162,12 @@ impl OutputTarget {
                 .set_permissions(fs::Permissions::from_mode(old.permissions.mode() & 0o777))?;
         }
         file.as_file().sync_all()?;
-        if self.existing.is_some() {
-            if Existing::inspect(&self.path)? != self.existing {
+        if let Some(old) = &self.existing {
+            let changed = match self.version {
+                Some(version) => old.version()? != version,
+                None => false,
+            };
+            if changed || Existing::inspect(&self.path)? != self.existing {
                 return Err(io::Error::new(
                     io::ErrorKind::AlreadyExists,
                     "写入期间目标文件已变动",
@@ -188,6 +229,32 @@ mod tests {
             assert_eq!(fs::read_to_string(&path).unwrap(), content);
             assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
         }
+    }
+
+    #[test]
+    fn tracked_target_rechecks_middle_bytes_before_publishing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("result.log");
+        let mut data = vec![b'a'; 4096];
+        fs::write(&path, &data).unwrap();
+        let mut target = OutputTarget::prepare(&path).unwrap();
+        let (_, mtime) = target.disk_meta().unwrap();
+        assert!(target.track_contents().unwrap().is_some());
+        let stage = target.stage().unwrap();
+        data[2048] = b'b';
+        fs::write(&path, &data).unwrap();
+        File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(mtime)
+            .unwrap();
+        assert_eq!(
+            target.publish(stage).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(fs::read(&path).unwrap(), data);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]

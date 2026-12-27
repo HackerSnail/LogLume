@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   IPC_ERROR_CODES,
   IpcError,
+  toIpcError,
   ipcErrorZh,
   dbcImport,
   canParse,
@@ -61,6 +62,14 @@ import {
 import { ENCODING_LABELS } from "./encoding-menu";
 
 describe("ipc error → Chinese text (spec §9)", () => {
+  it("preserves only a nonempty save confirmation through rejection normalization", () => {
+    const prompt = { code: "unmappable", message: "bad encoding", detail: "1" };
+    expect(toIpcError({ ...prompt, confirmation: "00a1" }).confirmation).toEqual("00a1");
+    for (const confirmation of [undefined, "", 42, {}]) {
+      expect(toIpcError({ ...prompt, confirmation }).confirmation).toBeUndefined();
+    }
+  });
+
   // The 8 codes plan Task 9 Step 3 pins; the table also carries the pre-open /
   // dispatch codes the shell can surface, so it is a superset of these.
   const PLAN_EIGHT = [

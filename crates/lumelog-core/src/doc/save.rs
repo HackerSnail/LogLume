@@ -11,10 +11,12 @@
 //!   (`CoreError::Unmappable`).
 
 use std::fs;
+use std::hash::{BuildHasher, Hash, Hasher, RandomState};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::LazyLock;
 use std::time::SystemTime;
 
 use crate::doc::file::DocFile;
@@ -23,7 +25,7 @@ use crate::encoding::{encode_all, EncodingLabel};
 use crate::error::CoreError;
 
 /// Dominant line-ending style of a document.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum EolStyle {
     Lf,
     Crlf,
@@ -158,6 +160,70 @@ pub fn save_text_at_revision(
     disk_meta: (u64, SystemTime),
     expected_revision: Option<u64>,
 ) -> Result<SaveReport, CoreError> {
+    save_inner(
+        doc,
+        text,
+        opts,
+        disk_meta,
+        expected_revision,
+        SaveMode::Direct,
+    )
+    .map_err(|failure| failure.error)
+}
+
+/// Only a pre-write prompt can be retried. A race during publication, or a
+/// changed request on retry, instead requires a fresh save.
+#[derive(Debug)]
+pub struct SaveFailure {
+    pub error: CoreError,
+    pub confirmation: Option<String>,
+}
+
+impl From<CoreError> for SaveFailure {
+    fn from(error: CoreError) -> Self {
+        Self {
+            error,
+            confirmation: None,
+        }
+    }
+}
+
+enum SaveMode<'a> {
+    Direct,
+    Interactive(Option<&'a str>),
+}
+
+/// Bind an interactive Force retry to the exact request and destination seen
+/// by the initial SafetyConfirm attempt. This process-local change detector is
+/// not a permission check. No open write handles outlive a save attempt.
+pub fn save_text_interactive(
+    doc: &mut DocFile,
+    text: &str,
+    opts: &SaveOptions,
+    expected_revision: Option<u64>,
+    confirmation: Option<&str>,
+) -> Result<SaveReport, SaveFailure> {
+    if (opts.overwrite_policy == OverwritePolicy::Force) != confirmation.is_some() {
+        return Err(CoreError::SaveChanged.into());
+    }
+    save_inner(
+        doc,
+        text,
+        opts,
+        doc.disk_meta(),
+        expected_revision,
+        SaveMode::Interactive(confirmation),
+    )
+}
+
+fn save_inner(
+    doc: &mut DocFile,
+    text: &str,
+    opts: &SaveOptions,
+    disk_meta: (u64, SystemTime),
+    expected_revision: Option<u64>,
+    mode: SaveMode<'_>,
+) -> Result<SaveReport, SaveFailure> {
     let target = opts
         .path
         .clone()
@@ -174,14 +240,14 @@ pub fn save_text_at_revision(
     let real_target = fs::canonicalize(&target).unwrap_or_else(|_| target.clone());
     // A hard link names the same original bytes, but atomic replacement
     // detaches that alias. Check its baseline without retargeting the source.
-    let shares_original = overwriting_original
-        || same_file::is_same_file(doc.path(), &real_target).unwrap_or(false);
-    let output = OutputTarget::prepare(&real_target).map_err(map_write_error)?;
+    let shares_original =
+        overwriting_original || same_file::is_same_file(doc.path(), &real_target).unwrap_or(false);
+    let mut output = OutputTarget::prepare(&real_target).map_err(map_write_error)?;
     let current = output.disk_meta();
     let conflict = shares_original
         && (expected_revision.is_some_and(|r| r != doc.revision())
             || current != Some(disk_meta)
-            || !output.matches_source(doc)?);
+            || !output.matches_source(doc).map_err(CoreError::from)?);
 
     // Encode *before* the conflict gate so a conflict response can also report
     // the unmappable consequence of forcing. `encode_all` is pure (no disk side
@@ -192,43 +258,80 @@ pub fn save_text_at_revision(
     let with_eol = apply_eol(&lf, opts.eol);
     let enc = encode_all(opts.encoding, &with_eol);
 
-    if conflict && opts.overwrite_policy == OverwritePolicy::SafetyConfirm {
-        // Hand back the *live* disk meta + the unmappable count so the UI can
-        // spell out exactly what a forced overwrite will do.
-        return Err(CoreError::Conflict {
+    let reason = if conflict {
+        Some(CoreError::Conflict {
             disk: current.unwrap_or((0, SystemTime::UNIX_EPOCH)),
             unmappable: enc.replace_count,
-        });
-    }
-
-    if enc.replace_count > 0 && opts.overwrite_policy != OverwritePolicy::Force {
-        // Unmappable characters would be written as a `?` placeholder — confirm
-        // first, and crucially leave the disk untouched (spec §4.4).
-        return Err(CoreError::Unmappable(enc.replace_count));
+        })
+    } else if enc.replace_count > 0 {
+        Some(CoreError::Unmappable(enc.replace_count))
+    } else {
+        None
+    };
+    if let SaveMode::Interactive(previous) = mode {
+        if reason.is_some() || previous.is_some() {
+            static STATE: LazyLock<RandomState> = LazyLock::new(RandomState::new);
+            let mut hash = STATE.build_hasher();
+            doc.revision().hash(&mut hash);
+            expected_revision.hash(&mut hash);
+            target.hash(&mut hash);
+            real_target.hash(&mut hash);
+            opts.encoding.as_str().hash(&mut hash);
+            opts.eol.hash(&mut hash);
+            text.hash(&mut hash);
+            conflict.hash(&mut hash);
+            output
+                .track_contents()
+                .map_err(map_write_error)?
+                .hash(&mut hash);
+            let version = format!("{:016x}", hash.finish());
+            if let Some(expected) = previous {
+                if expected != version || reason.is_none() {
+                    return Err(CoreError::SaveChanged.into());
+                }
+            } else if let Some(error) = reason {
+                return Err(SaveFailure {
+                    error,
+                    confirmation: Some(version),
+                });
+            }
+        }
+    } else if opts.overwrite_policy == OverwritePolicy::SafetyConfirm {
+        if let Some(error) = reason {
+            return Err(error.into());
+        }
     }
 
     // A UTF-16 conversion defaults to a BOM. An existing UTF-16 stream may
     // intentionally have none, so preserve its actual representation.
-    let skip = if matches!(opts.encoding, EncodingLabel::Utf16Le | EncodingLabel::Utf16Be)
-        && opts.encoding == doc.encoding() && doc.bom_len() == 0
+    let skip = if matches!(
+        opts.encoding,
+        EncodingLabel::Utf16Le | EncodingLabel::Utf16Be
+    ) && opts.encoding == doc.encoding()
+        && doc.bom_len() == 0
     {
         2
     } else {
         0
     };
     let mut file = output.stage().map_err(map_write_error)?;
-    file.write_all(&enc.bytes[skip..]).map_err(map_write_error)?;
+    file.write_all(&enc.bytes[skip..])
+        .map_err(map_write_error)?;
     if let Err(err) = output.publish(file) {
         if err.kind() == std::io::ErrorKind::AlreadyExists {
+            if matches!(mode, SaveMode::Interactive(_)) {
+                return Err(CoreError::SaveChanged.into());
+            }
             return Err(CoreError::Conflict {
                 disk: disk_state(&real_target).unwrap_or((0, SystemTime::UNIX_EPOCH)),
                 unmappable: enc.replace_count,
-            });
+            }
+            .into());
         }
         if is_locked(&real_target, &err) {
-            return Err(CoreError::Locked);
+            return Err(CoreError::Locked.into());
         }
-        return Err(map_write_error(err));
+        return Err(map_write_error(err).into());
     }
 
     // Rebind the doc only when we replaced the very file it reads. A Save-As
@@ -379,6 +482,114 @@ mod tests {
         assert_ne!(doc.revision(), before);
         assert_eq!(fs::read(&p).unwrap(), b"mine");
         fs::remove_file(p).unwrap();
+    }
+
+    #[test]
+    fn retry_rechecks_contents_even_when_size_time_and_edges_match() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("device.log");
+        fs::write(&path, "original").unwrap();
+        let mut doc = DocFile::open(&path, u64::MAX).unwrap();
+        let rev = Some(doc.revision());
+        let mut opt = opts(None, EncodingLabel::Utf8, EolStyle::Lf);
+        let mut data = vec![b'A'; 300_000];
+        fs::write(&path, &data).unwrap();
+        let err = save_text_interactive(&mut doc, "mine", &opt, rev, None).unwrap_err();
+        assert!(matches!(err.error, CoreError::Conflict { .. }));
+        let first = err.confirmation.unwrap();
+        let time = fs::metadata(&path).unwrap().modified().unwrap();
+        data[150_000] = b'B';
+        fs::write(&path, &data).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+        opt.overwrite_policy = OverwritePolicy::Force;
+        let err = save_text_interactive(&mut doc, "mine", &opt, rev, Some(&first)).unwrap_err();
+        assert!(matches!(err.error, CoreError::SaveChanged));
+        assert!(err.confirmation.is_none());
+        assert_eq!(fs::read(&path).unwrap(), data);
+        assert_eq!(Some(doc.revision()), rev);
+        opt.overwrite_policy = OverwritePolicy::SafetyConfirm;
+        let next = save_text_interactive(&mut doc, "mine", &opt, rev, None).unwrap_err();
+        assert_ne!(next.confirmation.as_deref(), Some(first.as_str()));
+        opt.overwrite_policy = OverwritePolicy::Force;
+        let saved =
+            save_text_interactive(&mut doc, "mine", &opt, rev, next.confirmation.as_deref())
+                .unwrap();
+        assert!(saved.conflict);
+        assert_eq!(fs::read(&path).unwrap(), b"mine");
+    }
+
+    #[test]
+    fn lossy_prompt_is_bound_to_document_encoding_text_destination_and_absence() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("copy.txt");
+        let mut doc = DocFile::draft("🚘", 1024).unwrap();
+        let rev = Some(doc.revision());
+        let mut opt = opts(Some(path.clone()), EncodingLabel::Gbk, EolStyle::Lf);
+        let err = save_text_interactive(&mut doc, "🚘", &opt, rev, None).unwrap_err();
+        assert!(matches!(err.error, CoreError::Unmappable(1)));
+        let version = err.confirmation.unwrap();
+        let yes = Some(version.as_str());
+        opt.overwrite_policy = OverwritePolicy::Force;
+        let mut reject = |opt: &SaveOptions, text: &str, expected, token: Option<&str>| {
+            let err = save_text_interactive(&mut doc, text, opt, expected, token).unwrap_err();
+            assert!(matches!(err.error, CoreError::SaveChanged));
+            assert!(err.confirmation.is_none());
+        };
+        reject(&opt, "🚘", rev, None);
+        reject(&opt, "🚘", rev, Some("invalid"));
+        reject(&opt, "🚗", rev, yes);
+        reject(&opt, "🚘", None, yes);
+        opt.eol = EolStyle::Crlf;
+        reject(&opt, "🚘", rev, yes);
+        opt.eol = EolStyle::Lf;
+        opt.encoding = EncodingLabel::Utf8;
+        reject(&opt, "🚘", rev, yes);
+        opt.encoding = EncodingLabel::Gbk;
+        opt.path = Some(dir.path().join("other.txt"));
+        reject(&opt, "🚘", rev, yes);
+        opt.path = Some(path.clone());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+        fs::write(&path, "new owner").unwrap();
+        reject(&opt, "🚘", rev, yes);
+        assert_eq!(fs::read(&path).unwrap(), b"new owner");
+        assert!(doc.is_draft());
+    }
+
+    #[test]
+    fn failed_confirmation_cannot_replace_a_recreated_file_or_a_new_document() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("device.log");
+        fs::write(&path, "old").unwrap();
+        let mut doc = DocFile::open(&path, 1024).unwrap();
+        let rev = Some(doc.revision());
+        fs::write(&path, "other").unwrap();
+        let mut opt = opts(None, EncodingLabel::Utf8, EolStyle::Lf);
+        let prompt = save_text_interactive(&mut doc, "mine", &opt, rev, None).unwrap_err();
+        opt.overwrite_policy = OverwritePolicy::Force;
+        let version = prompt.confirmation.as_deref();
+        let stale = |doc: &mut DocFile| {
+            let err = save_text_interactive(doc, "mine", &opt, rev, version).unwrap_err();
+            assert!(matches!(err.error, CoreError::SaveChanged));
+        };
+        stale(&mut DocFile::open(&path, 1024).unwrap());
+        let time = fs::metadata(&path).unwrap().modified().unwrap();
+        fs::rename(&path, dir.path().join("renamed.log")).unwrap();
+        stale(&mut doc);
+        assert!(!path.exists());
+        fs::write(&path, "other").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+        stale(&mut doc);
+        assert_eq!(fs::read(&path).unwrap(), b"other");
     }
 
     #[test]

@@ -36,6 +36,10 @@ pub enum CoreError {
     #[error("{0} characters are unmappable in the target encoding")]
     Unmappable(usize),
 
+    /// A previous overwrite confirmation no longer describes this save.
+    #[error("save target or document changed while awaiting confirmation")]
+    SaveChanged,
+
     /// The target exists but the OS refused the write: read-only attribute or
     /// missing permissions. Distinct from [`CoreError::Locked`] (another process
     /// holding the file) so the UI can tell the two causes apart (E23).

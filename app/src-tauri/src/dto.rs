@@ -110,6 +110,9 @@ pub struct IpcError {
     pub message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// Returned only for a retryable document save prompt.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub confirmation: Option<String>,
 }
 
 impl IpcError {
@@ -118,6 +121,7 @@ impl IpcError {
             code: code.to_string(),
             message: message.into(),
             detail: None,
+            confirmation: None,
         }
     }
 
@@ -146,6 +150,9 @@ impl IpcError {
                 ("conflict", Some(detail))
             }
             CoreError::Unmappable(n) => ("unmappable", Some(n.to_string())),
+            CoreError::SaveChanged => {
+                return Self::new("invalid_argument", "保存期间文件或文档再次变化，已停止覆盖，请重新保存");
+            }
             CoreError::PermissionDenied => ("permission_denied", None),
             CoreError::Locked => ("locked", None),
         };
@@ -153,6 +160,7 @@ impl IpcError {
             code: code.to_string(),
             message: e.to_string(),
             detail,
+            confirmation: None,
         }
     }
 
@@ -170,6 +178,7 @@ impl IpcError {
             code: code.to_string(),
             message: r.to_string(),
             detail,
+            confirmation: None,
         }
     }
 
@@ -192,6 +201,7 @@ impl IpcError {
             code: code.to_string(),
             message: e.to_string(),
             detail,
+            confirmation: None,
         }
     }
 }
