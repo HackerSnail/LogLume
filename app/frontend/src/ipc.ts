@@ -4,7 +4,6 @@
 //! the shell returns stable lowercase-snake codes, we map them to Chinese copy.
 
 import { invoke, Channel } from "@tauri-apps/api/core";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { CanFilter } from "./canfilter";
 
 /** Summary returned by `doc_open` (Rust `DocInfo`). */
@@ -2266,10 +2265,10 @@ export interface AiMessage {
   content: string;
 }
 
-/** One `ll:ai-event` payload. `error` is terminal, like `done`. */
+/** One request-scoped event. Error and done are terminal. */
 export interface AiStreamEvent {
   reqId: number;
-  kind: "chunk" | "reasoning" | "done" | "error";
+  kind: "ready" | "chunk" | "reasoning" | "done" | "error";
   delta?: string;
   code?: string;
   error?: string;
@@ -2278,18 +2277,46 @@ export interface AiStreamEvent {
 export type AiDestination = Pick<AiConfigView, "baseUrl" | "model">;
 
 /** Start a streamed completion. Pre-flight errors reject; remote errors arrive as events. */
-export function aiChatStream(args: {
+export async function aiChatStream(args: {
   reqId: number;
   destination: AiDestination;
   messages: AiMessage[];
   temperature?: number | null;
-}): Promise<void> {
-  return call<void>("ai_chat_stream", {
-    reqId: args.reqId,
-    destination: args.destination,
-    messages: args.messages,
-    temperature: args.temperature ?? null,
-  });
+}, receive: (event: AiStreamEvent) => void): Promise<void> {
+  const channel = new Channel<AiStreamEvent>();
+  let closed = false;
+  let resolve!: () => void;
+  const terminal = new Promise<void>((done) => { resolve = done; });
+  channel.onmessage = (event) => {
+    if (closed || event.reqId !== args.reqId) return;
+    if (event.kind === "done" || event.kind === "error") {
+      closed = true;
+      resolve();
+    }
+    receive(event);
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await call<void>("ai_chat_stream", {
+      reqId: args.reqId,
+      destination: args.destination,
+      messages: args.messages,
+      temperature: args.temperature ?? null,
+      onEvent: channel,
+    });
+    // The invoke may finish before WebView has drained the ordered channel.
+    if (!closed) await Promise.race([
+      terminal,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new IpcError({
+          code: "io", message: "未收到完整回复，已停止接收",
+        })), 5000);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    closed = true;
+  }
 }
 
 /** Ask an in-flight stream to stop; false when the id is unknown. */
@@ -2300,11 +2327,6 @@ export function aiChatCancel(reqId: number): Promise<boolean> {
 /** `GET /models` using the saved (enabled) config, filtered to chat models. */
 export function aiModelsList(destination: AiDestination): Promise<string[]> {
   return call<string[]>("ai_models_list", { destination });
-}
-
-/** Subscribe to streaming events; the caller unlistens on teardown. */
-export function listenAiEvents(cb: (ev: AiStreamEvent) => void): Promise<UnlistenFn> {
-  return listen<AiStreamEvent>("ll:ai-event", (e) => cb(e.payload));
 }
 
 /** Write an AI reply to a path chosen with the save dialog. */

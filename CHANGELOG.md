@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-27 — 助手可中断网络等待、识别中断回复并保护另存文件
+
+**Files:** `app/src-tauri/src/ai.rs`、`ai/transport.rs`、`ai/transport/{decoder,tests}.rs`、`ai/reply.rs`、`app/src-tauri/Cargo.toml`、`Cargo.lock`、`app/frontend/src/aipanel{,.test}.ts`、`ipc.ts`、`ipc-doc.test.ts`、`docs/features.md`。
+**Why:** 旧停止只在下一次读之前生效，响应头、正文或错误信息迟迟未到时界面继续等待。现在按请求注册可唤醒的取消句柄、独立通道和单次结束通知，本地回环不使用系统代理。分块合并渲染，限制响应、单行、正文及模型列表，接受完整 JSON，缺少结束标记和完成原因时提示不完整。中断的正文可复制、另存，不进入后续历史。回复另存在同目录暂存并检查目标、已打开文件和应用配置及其硬链接。
+**验证:** `cargo test --locked --workspace` 670 通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings`、`npm --prefix app/frontend run build`、`npm --prefix app/frontend test` 508 项通过。独立 Windows WebView2 配合 127.0.0.1 模拟服务，响应头、正文间隙与 401 正文停顿时取消由约 1.69 秒降为 12–15 毫秒，面板点击停止后 31 毫秒恢复，复制和另存均无状态标记。12000 段 132000 字节流和 1350000 字节完整 JSON 长度相符，截断与超长正文报错，已打开文件和配置硬链接未覆盖。未测试外部模型服务、真实代理或其他系统。
+
 ## 2026-12-27 — 共享设置防覆盖、保留手工配置和错误行提示
 
 **Files:** `app/src-tauri/src/config.rs`、`config/tests.rs`、`commands.rs`、`keymap.rs`、`recovery.rs`、`ai.rs`、`ai/endpoint/tests.rs`、`lib.rs`、`app/src-tauri/Cargo.toml`、`Cargo.lock`、`app/frontend/src/ipc{,.test}.ts`、`docs/features.md`。

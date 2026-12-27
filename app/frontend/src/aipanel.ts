@@ -13,7 +13,6 @@ import {
   aiSaveText,
   ipcErrorZh,
   IpcError,
-  listenAiEvents,
   type AiConfigView,
   type AiMessage,
   type AiStreamEvent,
@@ -106,11 +105,14 @@ export class AiPanel {
     reqId: number;
     generation: number;
     raw: string;
+    pending: string;
+    thinking: string;
     textEl: HTMLElement;
     reasonEl: HTMLElement;
     cancelled: boolean;
     userTurn: AiMessage | null;
   } | null = null;
+  private frame?: number;
   private seq = 0;
   private busy = false;
   private preparation?: { owner: number; ctl: AbortController };
@@ -236,7 +238,6 @@ export class AiPanel {
     this.bodyEl.append(this.statusEl, this.noticeEl, this.logEl, compose);
     this.root.append(head, this.bodyEl);
 
-    void listenAiEvents((ev) => this.onEvent(ev));
     this.refresh();
   }
 
@@ -327,7 +328,7 @@ export class AiPanel {
   private syncStatus(): void {
     const enabled = this.deps.getConfig()?.enabled === true;
     this.statusEl.textContent = this.active
-      ? "正在回复…"
+      ? this.active.cancelled ? "正在停止…" : "正在回复…"
       : this.note
         ? this.note
         : enabled
@@ -475,50 +476,77 @@ export class AiPanel {
     this.scroll();
 
     const reqId = ++this.seq;
-    this.active = { reqId, generation: this.generation, raw: "", textEl, reasonEl, cancelled: false, userTurn };
+    this.active = {
+      reqId, generation: this.generation, raw: "", pending: "", thinking: "",
+      textEl, reasonEl, cancelled: false, userTurn,
+    };
     this.busy = true;
     this.noticeEl.textContent = `将发送：${label} → ${hostOf(cfg.baseUrl)}`;
     this.refresh();
     textEl.textContent = "…";
 
     const destination = { baseUrl: cfg.baseUrl, model: cfg.model };
-    void aiChatStream({ reqId, destination, messages: request }).catch((err) => {
+    void aiChatStream({ reqId, destination, messages: request }, (ev) => this.onEvent(ev)).catch((err) => {
       if (!this.active || this.active.reqId !== reqId) return;
-      this.fail(errText(err));
+      if (this.active.cancelled) this.finish();
+      else this.fail(errText(err));
     });
   }
 
   private async cancel(): Promise<void> {
     if (this.preparation) { this.cancelPreparation("已停止取样，未发送"); return; }
-    if (!this.active) return;
-    this.active.cancelled = true;
+    const a = this.active;
+    if (!a) return;
+    a.cancelled = true;
     this.stopBtn.disabled = true;
+    this.syncStatus();
     try {
-      await aiChatCancel(this.active.reqId);
+      // When cancellation beats Rust registration, ready retries below.
+      await aiChatCancel(a.reqId);
     } catch (err) {
-      this.note = errText(err);
-      this.syncStatus();
-    } finally {
+      if (this.active !== a) return;
+      a.cancelled = false;
       this.stopBtn.disabled = false;
+      this.statusEl.textContent = errText(err);
     }
   }
 
   private onEvent(ev: AiStreamEvent): void {
     const a = this.active;
     if (!a || ev.reqId !== a.reqId) return;
-    if (ev.kind === "chunk" && ev.delta) {
-      a.raw += ev.delta;
-      a.textEl.textContent = a.raw;
-      this.scroll();
-    } else if (ev.kind === "reasoning" && ev.delta) {
+    if (ev.kind === "ready") {
+      if (a.cancelled) void this.cancel();
+    } else if (ev.kind === "error" || ev.kind === "done") {
+      if (ev.kind === "error" && !a.cancelled) this.fail(ipcErrorZh(ev.code ?? "ai_http", ev.error));
+      else this.finish();
+    } else if (!a.cancelled && ev.delta) {
+      if (ev.kind === "chunk") a.pending += ev.delta;
+      else a.thinking += ev.delta;
+      if (this.frame === undefined) this.frame = requestAnimationFrame(() => this.flushReply());
+    }
+  }
+
+  /** Append only new text once per frame. Let readers stay scrolled up. */
+  private flushReply(): void {
+    if (this.frame !== undefined) cancelAnimationFrame(this.frame);
+    this.frame = undefined;
+    const a = this.active;
+    if (!a || (!a.thinking && !a.pending)) return;
+    const log = this.logEl;
+    const follow = log.scrollHeight - log.scrollTop - log.clientHeight < 48;
+    if (a.thinking) {
       const box = a.reasonEl.parentElement;
       if (box) box.hidden = false;
-      a.reasonEl.textContent += ev.delta;
-    } else if (ev.kind === "error") {
-      this.fail(ipcErrorZh(ev.code ?? "ai_http", ev.error));
-    } else if (ev.kind === "done") {
-      this.finish();
+      a.reasonEl.append(a.thinking);
+      a.thinking = "";
     }
+    if (a.pending) {
+      if (!a.raw) a.textEl.textContent = "";
+      a.textEl.append(a.pending);
+      a.raw += a.pending;
+      a.pending = "";
+    }
+    if (follow) this.scroll();
   }
 
   private commitTurn(): void {
@@ -531,11 +559,12 @@ export class AiPanel {
   private fail(message: string): void {
     const a = this.active;
     if (!a) return;
-    // Failed attempts stay visible but are never automatically retransmitted.
+    this.flushReply();
+    // Keep a partial answer usable, but never add it to future requests.
     const err = el("div", "ai-msg-error", message);
     a.textEl.parentElement?.append(err);
     if (a.raw.trim() === "") a.textEl.textContent = "";
-    this.note = "";
+    else this.addReplyTools(a.textEl.parentElement as HTMLElement, a.raw);
     this.stopActive();
     this.statusEl.textContent = message;
   }
@@ -543,16 +572,16 @@ export class AiPanel {
   private finish(): void {
     const a = this.active;
     if (!a) return;
-    if (a.cancelled) a.raw += a.raw ? "\n（已停止）" : "（已停止）";
-    if (!a.cancelled) this.commitTurn();
+    this.flushReply();
     if (a.raw.trim() === "") {
-      a.textEl.textContent = "（没有返回内容）";
+      a.textEl.textContent = a.cancelled ? "（已停止）" : "（没有返回正文）";
     } else {
-      a.textEl.textContent = a.raw;
       if (!a.cancelled && a.generation === this.generation) {
+        this.commitTurn();
         this.history.push({ role: "assistant", content: a.raw });
       }
       this.addReplyTools(a.textEl.parentElement as HTMLElement, a.raw);
+      if (a.cancelled) a.textEl.after(el("div", "ai-status", "已停止，仅保留收到的部分"));
     }
     this.stopActive();
   }
@@ -560,6 +589,7 @@ export class AiPanel {
   private stopActive(): void {
     this.active = null;
     this.busy = false;
+    this.stopBtn.disabled = false;
     this.note = "";
     this.refresh();
   }

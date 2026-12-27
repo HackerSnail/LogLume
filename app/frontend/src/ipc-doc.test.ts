@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { canParse, canParseBlf, exportCsv, exportJsonl, parserRun, scriptRun } from "./ipc";
+import { aiChatStream, canParse, canParseBlf, exportCsv, exportJsonl, parserRun, scriptRun } from "./ipc";
 import { logFind, logFindClose, logFindPage, docOpen, recentCatalog, recentPin, recentRemove, recentClear, docLinesAt, fifRun, type FifRequest, filterRun, exportLines, type QueryRequest, type QueryBatch, docSelectionExport, docSelectionText, docLinePage, loadAllText, loadWindow, ocrImage, type ChunkPayload, type OcrProgress } from "./ipc";
 
 const ipc = vi.hoisted(() => ({ invoke: vi.fn() }));
@@ -347,6 +347,42 @@ describe("streamed local analysis", () => {
     await canParse({ ...can, ...events });
     ipc.invoke.mock.calls[2][1].onDone.onmessage({ ...stats, cancelled: true });
     expect(events.onDone).toHaveBeenLastCalledWith({ ...stats, cancelled: true });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe("per-request assistant channels", () => {
+  const req = { reqId: 14, messages: [], destination: { baseUrl: "http://127.0.0.1", model: "demo" } };
+
+  it("waits for the terminal callback, ignoring other requests and post-terminal data", async () => {
+    vi.useFakeTimers();
+    const got = vi.fn();
+    ipc.invoke.mockImplementation(async (cmd, args) => {
+      expect(cmd).toBe("ai_chat_stream");
+      const send = args.onEvent.onmessage;
+      send({ reqId: 15, kind: "done" });
+      setTimeout(() => {
+        send({ reqId: 14, kind: "chunk", delta: "ok" });
+        send({ reqId: 14, kind: "done" });
+        send({ reqId: 14, kind: "error" });
+      }, 120);
+    });
+    const result = aiChatStream(req, got);
+    await vi.advanceTimersByTimeAsync(120);
+    await result;
+    expect(got.mock.calls.map(([e]) => e.kind)).toEqual(["chunk", "done"]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("rejects missing terminal events and ignores late callbacks", async () => {
+    vi.useFakeTimers();
+    ipc.invoke.mockResolvedValue(undefined);
+    const got = vi.fn();
+    const result = expect(aiChatStream(req, got)).rejects.toThrow("未收到完整回复");
+    await vi.advanceTimersByTimeAsync(5001);
+    await result;
+    ipc.invoke.mock.calls[0][1].onEvent.onmessage({ reqId: 14, kind: "done" });
+    expect(got).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
   });
 });

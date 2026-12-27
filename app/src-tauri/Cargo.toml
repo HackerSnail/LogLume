@@ -37,6 +37,7 @@ git2 = "0.20"
 # Single-instance (Plan 43): second launch forwards argv to the first.
 tauri-plugin-single-instance = "2"
 # AI assist: OpenAI-compatible HTTP client (streaming chunks parsed by hand).
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "native-tls"] }
 # OCR (spec §8): image decode + component integrity checks.
 base64 = "0.23"

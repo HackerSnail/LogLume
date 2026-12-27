@@ -2739,6 +2739,7 @@ dependencies = [
  "calamine",
  "ed25519-dalek",
  "falcon_mdf",
+ "futures-util",
  "git2",
  "image",
  "lumelog-can",

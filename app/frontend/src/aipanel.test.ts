@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // AI section UI contract: disabled guidance, one continuous transcript across
 // scenario modes, pre-send egress notice, streaming, stop, collapse. IPC is
-// mocked — the wire itself is covered by ai.rs `stream_tests`.
+// mocked — the wire itself is covered by ai/transport/tests.rs.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AiConfigView, AiMessage, AiStreamEvent } from "./ipc";
 
@@ -13,13 +13,12 @@ const h = vi.hoisted(() => ({
 }));
 
 vi.mock("./ipc", () => ({
-  aiChatStream: (args: unknown) => h.stream(args as never),
+  aiChatStream: (args: unknown, cb: (ev: Record<string, unknown>) => void) => {
+    h.listeners.push(cb);
+    return h.stream(args);
+  },
   aiChatCancel: (id: number) => h.cancel(id),
   aiSaveText: (path: string, text: string) => h.saveText(path, text as never),
-  listenAiEvents: (cb: (ev: Record<string, unknown>) => void) => {
-    h.listeners.push(cb);
-    return Promise.resolve(() => {});
-  },
   ipcErrorZh: (code: string | null, msg: string | null) => `${code}:${msg}`,
   IpcError: class IpcError extends Error {
     zh = "";
@@ -61,7 +60,7 @@ function type(panel: AiPanel, text: string): void {
 }
 
 function emit(ev: AiStreamEvent): void {
-  h.listeners[0](ev as unknown as Record<string, unknown>);
+  h.listeners[h.listeners.length - 1](ev as unknown as Record<string, unknown>);
 }
 
 beforeEach(() => {
@@ -375,5 +374,53 @@ describe("destination and history isolation", () => {
     const payload = h.stream.mock.calls[2][0] as { messages: AiMessage[] };
     expect(payload.messages).toHaveLength(2);
     expect(payload.messages[1].content).toBe("next");
+  });
+});
+
+describe("partial assistant answers", () => {
+  it("retries an early stop after registration and discards all subsequent text", () => {
+    const { panel } = setup();
+    type(panel, "first");
+    send(panel).click();
+    h.cancel.mockResolvedValueOnce(false);
+    const stop = panel.root.querySelector<HTMLButtonElement>(".ai-stop")!;
+    stop.click();
+    emit({ reqId: 1, kind: "ready" });
+    emit({ reqId: 1, kind: "chunk", delta: "late text" });
+    expect(h.cancel).toHaveBeenCalledTimes(2);
+    expect(stop.disabled).toBe(true);
+    emit({ reqId: 1, kind: "done" });
+    expect(panel.root.textContent).not.toContain("late text");
+    expect(panel.root.textContent).toContain("已停止");
+    expect(stop.disabled).toBe(false);
+    expect(panel.isBusy).toBe(false);
+  });
+
+  it("flushes the final frame and offers clean partial text without committing a failed pair", () => {
+    const { panel } = setup();
+    type(panel, "first");
+    send(panel).click();
+    for (let i = 0; i < 200; i++) emit({ reqId: 1, kind: "chunk", delta: "字" });
+    emit({ reqId: 1, kind: "reasoning", delta: "thought" });
+    emit({ reqId: 1, kind: "error", code: "ai_http", error: "broken" });
+    const text = panel.root.querySelector(".ai-msg-assistant .ai-text")!;
+    expect(text.textContent).toEqual("字".repeat(200));
+    expect(text.childNodes.length).toBe(1);
+    expect(panel.root.querySelector(".ai-reason")?.textContent).toBe("thought");
+    expect(panel.root.querySelectorAll(".ai-msg-tools button")).toHaveLength(2);
+    type(panel, "next");
+    send(panel).click();
+    expect((h.stream.mock.calls[1][0] as { messages: AiMessage[] }).messages).toHaveLength(2);
+  });
+
+  it("does not carry a reasoning-only answer or an empty response into the next request", () => {
+    const { panel } = setup();
+    type(panel, "first");
+    send(panel).click();
+    emit({ reqId: 1, kind: "reasoning", delta: "reason" });
+    emit({ reqId: 1, kind: "done" });
+    type(panel, "second");
+    send(panel).click();
+    expect((h.stream.mock.calls[1][0] as { messages: AiMessage[] }).messages).toHaveLength(2);
   });
 });

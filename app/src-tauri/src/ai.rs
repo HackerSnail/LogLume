@@ -5,17 +5,14 @@
 //! Everything below the commands is a pure string transform so the config
 //! rules (defaults, validation, preserving other sections) are unit-testable.
 
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
-
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter};
+use tauri::{ipc::Channel, AppHandle, Manager};
 
 use crate::dto::IpcError;
 
 mod endpoint;
+mod reply;
+mod transport;
 use endpoint::{is_loopback, Destination};
 
 /// Default sampling temperature. Logs reward low variance; the UI can change it.
@@ -201,12 +198,12 @@ pub struct AiMessage {
     pub content: String,
 }
 
-/// One streaming event on the `ll:ai-event` channel.
+/// One streaming event on a per-invocation IPC channel.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AiStreamEvent {
     pub req_id: u64,
-    /// `chunk` | `reasoning` | `done` | `error`.
+    /// `ready` | `chunk` | `reasoning` | `done` | `error`.
     pub kind: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub delta: Option<String>,
@@ -261,17 +258,8 @@ pub enum SseOutcome {
     Ignore,
 }
 
-/// Strip `data:` and parse one SSE line. Comments, blank lines, events other
-/// than `data`, and non-JSON payloads are ignored (forward compatibility).
-pub fn parse_sse_line(line: &str) -> SseOutcome {
-    let line = line.trim_end_matches(['\r', '\n']).trim();
-    if line.is_empty() || line.starts_with(':') {
-        return SseOutcome::Ignore;
-    }
-    let Some(payload) = line.strip_prefix("data:") else {
-        return SseOutcome::Ignore;
-    };
-    let payload = payload.trim();
+/// Parse one complete SSE data field or a whole JSON response.
+fn read_payload(payload: &str, finished: &mut bool) -> SseOutcome {
     if payload.is_empty() {
         return SseOutcome::Ignore;
     }
@@ -279,6 +267,9 @@ pub fn parse_sse_line(line: &str) -> SseOutcome {
         return SseOutcome::Done;
     }
     let Ok(value) = serde_json::from_str::<serde_json::Value>(payload) else {
+        if payload.starts_with('{') {
+            return SseOutcome::Error { code: None, message: "回复中的 JSON 不完整或格式错误".into() };
+        }
         return SseOutcome::Ignore;
     };
     if let Some(err) = value.get("error") {
@@ -293,6 +284,9 @@ pub fn parse_sse_line(line: &str) -> SseOutcome {
         }
     }
     let choice = value.get("choices").and_then(|c| c.get(0));
+    *finished |= choice.is_some_and(|c| {
+        c.get("finish_reason").is_some_and(|s| !s.is_null()) || c.get("message").is_some()
+    });
     let delta = choice
         .and_then(|c| c.get("delta"))
         .or_else(|| choice.and_then(|c| c.get("message")));
@@ -448,38 +442,6 @@ pub fn is_chat_model(id: &str) -> bool {
     .any(|k| l.contains(k))
 }
 
-fn cancels() -> &'static Mutex<HashMap<u64, Arc<AtomicBool>>> {
-    static MAP: OnceLock<Mutex<HashMap<u64, Arc<AtomicBool>>>> = OnceLock::new();
-    MAP.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-fn register_cancel(req_id: u64) -> Arc<AtomicBool> {
-    let flag = Arc::new(AtomicBool::new(false));
-    if let Ok(mut m) = cancels().lock() {
-        m.insert(req_id, flag.clone());
-    }
-    flag
-}
-
-fn clear_cancel(req_id: u64) {
-    if let Ok(mut m) = cancels().lock() {
-        m.remove(&req_id);
-    }
-}
-
-fn client() -> Result<&'static reqwest::Client, IpcError> {
-    static C: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
-    C.get_or_init(|| {
-        reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(300))
-            // Do not forward a request body or a key to a redirect target.
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|e| e.to_string())
-    }).as_ref().map_err(|msg| IpcError::new("ai_network", msg))
-}
-
 /// Gate every network call: disabled or incomplete config never opens a socket.
 fn ensure_usable(cfg: &AiConfig) -> Result<(), IpcError> {
     if !cfg.enabled {
@@ -523,13 +485,7 @@ fn validate_messages(messages: &[AiMessage]) -> Result<(), IpcError> {
 /// Ask an in-flight stream to stop. Returns false for an unknown id.
 #[tauri::command]
 pub fn ai_chat_cancel(req_id: u64) -> bool {
-    match cancels().lock().ok().and_then(|m| m.get(&req_id).cloned()) {
-        Some(flag) => {
-            flag.store(true, Ordering::SeqCst);
-            true
-        }
-        None => false,
-    }
+    transport::cancel(req_id)
 }
 
 /// Stream one completion. Pre-flight failures reject the invoke; remote
@@ -541,7 +497,9 @@ pub async fn ai_chat_stream(
     destination: Destination,
     messages: Vec<AiMessage>,
     temperature: Option<f64>,
+    on_event: Channel<AiStreamEvent>,
 ) -> Result<(), IpcError> {
+    let (_pending, registration) = transport::Pending::register(req_id)?;
     let cfg = load_config(&app)?;
     ensure_usable(&cfg)?;
     destination.check(&cfg)?;
@@ -550,142 +508,33 @@ pub async fn ai_chat_stream(
     if !(0.0..=2.0).contains(&temp) || temp.is_nan() {
         return Err(IpcError::new("invalid_argument", "温度必须在 0 到 2 之间"));
     }
-    let cancel = register_cancel(req_id);
-    // The sink is injected so the real socket path can be exercised in tests
-    // against a local mock server (see `mod stream_tests`).
-    let emit = |ev: AiStreamEvent| {
-        let _ = app.emit("ll:ai-event", ev);
+    let emit = |event: AiStreamEvent| {
+        if on_event.send(event).is_err() {
+            transport::cancel(req_id);
+        }
     };
-    stream_chat(&emit, &cfg, req_id, messages, temp, &cancel).await;
-    clear_cancel(req_id);
+    emit(AiStreamEvent { kind: "ready".to_string(), ..AiStreamEvent::done(req_id) });
+    transport::stream_chat(&emit, &cfg, req_id, messages, temp, registration).await;
     Ok(())
-}
-
-async fn stream_chat(
-    emit: &(dyn Fn(AiStreamEvent) + Sync),
-    cfg: &AiConfig,
-    req_id: u64,
-    messages: Vec<AiMessage>,
-    temperature: f64,
-    cancel: &Arc<AtomicBool>,
-) {
-    let body = serde_json::json!({
-        "model": cfg.model,
-        "messages": messages,
-        "stream": true,
-        "temperature": temperature,
-    });
-    let client = match client() {
-        Ok(client) => client,
-        Err(e) => {
-            emit(AiStreamEvent::failed(req_id, "ai_network", e.message));
-            return;
-        }
-    };
-    let mut request = client
-        .post(chat_url(&cfg.base_url))
-        .header("Accept", "text/event-stream")
-        .json(&body);
-    if !cfg.api_key.is_empty() {
-        request = request.bearer_auth(&cfg.api_key);
-    }
-    let mut response = match request.send().await {
-        Ok(r) => r,
-        Err(e) => {
-            emit(AiStreamEvent::failed(req_id, "ai_network", e.to_string()));
-            return;
-        }
-    };
-    let status = response.status();
-    if !status.is_success() {
-        let text = response.text().await.unwrap_or_default();
-        emit(AiStreamEvent::failed(
-            req_id,
-            http_error_code(status.as_u16()),
-            format!("HTTP {}：{}", status.as_u16(), extract_error_body(&text)),
-        ));
-        return;
-    }
-
-    let mut buf: Vec<u8> = Vec::new();
-    loop {
-        if cancel.load(Ordering::SeqCst) {
-            emit(AiStreamEvent::done(req_id));
-            return;
-        }
-        match response.chunk().await {
-            Ok(Some(chunk)) => {
-                buf.extend_from_slice(&chunk);
-                while let Some(pos) = buf.iter().position(|b| *b == b'\n') {
-                    let line: Vec<u8> = buf.drain(..=pos).collect();
-                    let text = String::from_utf8_lossy(&line);
-                    if let Some(terminal) = handle_sse_line(emit, req_id, &text) {
-                        if terminal {
-                            return;
-                        }
-                    }
-                }
-            }
-            Ok(None) => break,
-            Err(e) => {
-                emit(AiStreamEvent::failed(req_id, "ai_network", e.to_string()));
-                return;
-            }
-        }
-    }
-    if !buf.is_empty() {
-        let text = String::from_utf8_lossy(&buf);
-        if handle_sse_line(emit, req_id, &text) == Some(true) {
-            return;
-        }
-    }
-    emit(AiStreamEvent::done(req_id));
-}
-
-/// Emit one line's events. `Some(true)` means the stream is finished.
-fn handle_sse_line(
-    emit: &(dyn Fn(AiStreamEvent) + Sync),
-    req_id: u64,
-    line: &str,
-) -> Option<bool> {
-    match parse_sse_line(line) {
-        SseOutcome::Delta { content, reasoning } => {
-            if let Some(r) = reasoning {
-                emit(AiStreamEvent::delta(req_id, "reasoning", r));
-            }
-            if let Some(c) = content {
-                emit(AiStreamEvent::delta(req_id, "chunk", c));
-            }
-            None
-        }
-        SseOutcome::Done => {
-            emit(AiStreamEvent::done(req_id));
-            Some(true)
-        }
-        SseOutcome::Error { code, message } => {
-            emit(AiStreamEvent::failed(
-                req_id,
-                code.as_deref().unwrap_or("ai_http"),
-                message,
-            ));
-            Some(true)
-        }
-        SseOutcome::Ignore => None,
-    }
 }
 
 /// Write an AI reply to a user-picked path (the panel's "另存为 .md"). Capped
 /// so a runaway reply cannot be used to write an unbounded file.
 #[tauri::command]
-pub fn ai_save_text(path: String, text: String) -> Result<(), IpcError> {
+pub async fn ai_save_text(app: AppHandle, path: String, text: String) -> Result<(), IpcError> {
     if path.trim().is_empty() {
         return Err(IpcError::new("invalid_argument", "保存路径为空"));
     }
-    if text.len() > 2_000_000 {
-        return Err(IpcError::new("too_large", "内容超过 2MB，无法另存"));
-    }
-    std::fs::write(&path, text)
-        .map_err(|e| IpcError::new("io", format!("保存失败：{e}")))
+    tauri::async_runtime::spawn_blocking(move || {
+        reply::save(
+            &app.state::<crate::state::AppDocs>(),
+            &crate::commands::config_path(&app)?,
+            std::path::Path::new(&path),
+            &text,
+        )
+    })
+    .await
+    .map_err(|_| IpcError::new("io", "无法保存回复"))?
 }
 
 /// `GET /models`, filtered to chat-capable ids (8s timeout). Requires an
@@ -695,39 +544,7 @@ pub async fn ai_models_list(app: AppHandle, destination: Destination) -> Result<
     let cfg = load_config(&app)?;
     ensure_usable(&cfg)?;
     destination.check(&cfg)?;
-    let mut request = client()?
-        .get(models_url(&cfg.base_url))
-        .timeout(Duration::from_secs(8));
-    if !cfg.api_key.is_empty() {
-        request = request.bearer_auth(&cfg.api_key);
-    }
-    let response = request
-        .send()
-        .await
-        .map_err(|e| IpcError::new("ai_network", e.to_string()))?;
-    let status = response.status();
-    let text = response.text().await.unwrap_or_default();
-    if !status.is_success() {
-        return Err(IpcError::new(
-            http_error_code(status.as_u16()),
-            format!("HTTP {}：{}", status.as_u16(), extract_error_body(&text)),
-        ));
-    }
-    let value: serde_json::Value = serde_json::from_str(&text)
-        .map_err(|e| IpcError::new("ai_http", format!("模型列表不是 JSON：{e}")))?;
-    let mut ids: Vec<String> = value
-        .get("data")
-        .and_then(|d| d.as_array())
-        .map(|rows| {
-            rows.iter()
-                .filter_map(|m| m.get("id").and_then(|i| i.as_str()).map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default();
-    ids.retain(|id| is_chat_model(id));
-    ids.sort();
-    ids.dedup();
-    Ok(ids)
+    transport::models(&cfg).await
 }
 
 /// Current AI settings; `hasKey` only, the key itself never crosses IPC.
@@ -953,6 +770,10 @@ temperature = 0.7
         );
     }
 
+    fn parse_sse_line(line: &str) -> SseOutcome {
+        read_payload(line.strip_prefix("data:").unwrap_or_default().trim(), &mut false)
+    }
+
     #[test]
     fn parses_delta_content_and_reasoning() {
         let content = r#"data: {"choices":[{"delta":{"content":"hello"}}]}"#;
@@ -1056,234 +877,5 @@ temperature = 0.7
         assert!(!is_chat_model("text-embedding-3-small"));
         assert!(!is_chat_model("BAAI/bge-reranker-v2"));
         assert!(!is_chat_model("tts-1"));
-    }
-}
-
-/// End-to-end wire tests: a real `reqwest` call to a loopback mock server,
-/// asserting the events the front end would receive. These cover the part unit
-/// tests cannot — TLS-less HTTP setup, chunked SSE decoding, HTTP status
-/// mapping and cancellation — without any real provider or API key.
-#[cfg(test)]
-mod stream_tests {
-    use super::*;
-    use std::io::{Read, Write};
-    use std::net::TcpListener;
-    use std::thread::JoinHandle;
-
-    /// Serialize these tests: they share the global tokio runtime.
-    fn guard() -> std::sync::MutexGuard<'static, ()> {
-        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-        LOCK.get_or_init(|| Mutex::new(()))
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-    }
-
-    fn cfg_for(base_url: &str) -> AiConfig {
-        AiConfig {
-            enabled: true,
-            base_url: base_url.to_string(),
-            model: "test-model".into(),
-            api_key: String::new(),
-            temperature: DEFAULT_TEMPERATURE,
-        }
-    }
-
-    fn drain_headers(sock: &mut std::net::TcpStream) {
-        let _ = sock.set_read_timeout(Some(Duration::from_secs(5)));
-        let mut req = Vec::new();
-        let mut b = [0u8; 1024];
-        while !req.windows(4).any(|w| w == b"\r\n\r\n") {
-            match sock.read(&mut b) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => req.extend_from_slice(&b[..n]),
-            }
-        }
-    }
-
-    /// Accept one connection, or give up after a deadline so a broken client
-    /// fails the test instead of hanging the suite.
-    fn accept_one(listener: &TcpListener) -> Option<std::net::TcpStream> {
-        listener.set_nonblocking(true).ok()?;
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        while std::time::Instant::now() < deadline {
-            if let Ok((sock, _)) = listener.accept() {
-                let _ = sock.set_nonblocking(false); // Windows inherits the flag
-                return Some(sock);
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        None
-    }
-
-    /// One request → chunked SSE made of `parts` (body, delay before sending).
-    fn mock_sse(status: &'static str, parts: Vec<(&'static str, u64)>) -> (String, JoinHandle<()>) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        let handle = std::thread::spawn(move || {
-            let Some(mut sock) = accept_one(&listener) else {
-                return;
-            };
-            drain_headers(&mut sock);
-            let _ = write!(
-                sock,
-                "HTTP/1.1 {status}\r\nContent-Type: text/event-stream\r\n\
-                 Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
-            );
-            let _ = sock.flush();
-            for (body, delay) in parts {
-                if delay > 0 {
-                    std::thread::sleep(Duration::from_millis(delay));
-                }
-                let _ = write!(sock, "{:x}\r\n", body.len());
-                let _ = sock.write_all(body.as_bytes());
-                let _ = sock.write_all(b"\r\n");
-                let _ = sock.flush();
-            }
-            let _ = sock.write_all(b"0\r\n\r\n");
-        });
-        (format!("http://{addr}/v1"), handle)
-    }
-
-    /// One request → a plain (non-stream) response body.
-    fn mock_http(status: &'static str, body: &'static str) -> (String, JoinHandle<()>) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        let handle = std::thread::spawn(move || {
-            let Some(mut sock) = accept_one(&listener) else {
-                return;
-            };
-            drain_headers(&mut sock);
-            let _ = write!(
-                sock,
-                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n\
-                 Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
-        });
-        (format!("http://{addr}/v1"), handle)
-    }
-
-    fn run(
-        cfg: &AiConfig,
-        cancel: &Arc<AtomicBool>,
-        sink: &(dyn Fn(AiStreamEvent) + Sync),
-    ) {
-        tauri::async_runtime::block_on(stream_chat(
-            sink,
-            cfg,
-            7,
-            vec![AiMessage {
-                role: "user".into(),
-                content: "解释这行日志".into(),
-            }],
-            DEFAULT_TEMPERATURE,
-            cancel,
-        ));
-    }
-
-    #[test]
-    fn streams_deltas_then_done_over_http() {
-        let _g = guard();
-        let (url, server) = mock_sse(
-            "200 OK",
-            vec![
-                ("data: {\"choices\":[{\"delta\":{\"content\":\"你\"}}]}\n\n", 0),
-                ("data: {\"choices\":[{\"delta\":{\"content\":\"好\"}}]}\n\n", 0),
-                ("data: [DONE]\n\n", 0),
-            ],
-        );
-        let events = Arc::new(Mutex::new(Vec::new()));
-        let sink = {
-            let events = events.clone();
-            move |ev: AiStreamEvent| events.lock().unwrap().push(ev)
-        };
-        run(&cfg_for(&url), &Arc::new(AtomicBool::new(false)), &sink);
-        server.join().unwrap();
-        let got = events.lock().unwrap();
-        let text: String = got.iter().filter_map(|e| e.delta.clone()).collect();
-        assert_eq!(text, "你好");
-        assert_eq!(got.last().unwrap().kind, "done");
-        assert!(got.iter().all(|e| e.req_id == 7));
-    }
-
-    #[test]
-    fn a_post_redirect_is_never_followed_even_on_the_same_loopback_server() {
-        let _g = guard();
-        let (url, server) = mock_http("307 Temporary Redirect\r\nLocation: /other", "");
-        let events = Mutex::new(Vec::new());
-        run(&cfg_for(&url), &Arc::new(AtomicBool::new(false)), &|ev| {
-            events.lock().unwrap().push(ev);
-        });
-        server.join().unwrap();
-        let got = events.lock().unwrap();
-        assert_eq!(got.len(), 1);
-        assert_eq!(got[0].kind, "error");
-        assert!(got[0].error.as_deref().unwrap().contains("307"));
-    }
-
-    #[test]
-    fn http_401_maps_to_ai_auth() {
-        let _g = guard();
-        let (url, server) =
-            mock_http("401 Unauthorized", r#"{"error":{"message":"bad key"}}"#);
-        let events = Arc::new(Mutex::new(Vec::new()));
-        let sink = {
-            let events = events.clone();
-            move |ev: AiStreamEvent| events.lock().unwrap().push(ev)
-        };
-        run(&cfg_for(&url), &Arc::new(AtomicBool::new(false)), &sink);
-        server.join().unwrap();
-        let got = events.lock().unwrap();
-        assert_eq!(got.len(), 1);
-        assert_eq!(got[0].kind, "error");
-        assert_eq!(got[0].code.as_deref(), Some("ai_auth"));
-        assert!(got[0].error.as_deref().unwrap().contains("bad key"));
-    }
-
-    #[test]
-    fn http_429_maps_to_rate_limited() {
-        let _g = guard();
-        let (url, server) = mock_http("429 Too Many Requests", r#"{"error":"slow down"}"#);
-        let events = Arc::new(Mutex::new(Vec::new()));
-        let sink = {
-            let events = events.clone();
-            move |ev: AiStreamEvent| events.lock().unwrap().push(ev)
-        };
-        run(&cfg_for(&url), &Arc::new(AtomicBool::new(false)), &sink);
-        server.join().unwrap();
-        let got = events.lock().unwrap();
-        assert_eq!(got.len(), 1);
-        assert_eq!(got[0].kind, "error");
-        assert_eq!(got[0].code.as_deref(), Some("ai_rate_limited"));
-    }
-
-    #[test]
-    fn cancel_after_first_delta_stops_the_stream() {
-        let _g = guard();
-        let (url, server) = mock_sse(
-            "200 OK",
-            vec![
-                ("data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\n", 0),
-                ("data: {\"choices\":[{\"delta\":{\"content\":\"b\"}}]}\n\n", 400),
-            ],
-        );
-        let events = Arc::new(Mutex::new(Vec::new()));
-        let cancel = Arc::new(AtomicBool::new(false));
-        let sink = {
-            let events = events.clone();
-            let cancel = cancel.clone();
-            move |ev: AiStreamEvent| {
-                if ev.kind == "chunk" {
-                    cancel.store(true, Ordering::SeqCst); // user pressed 停止
-                }
-                events.lock().unwrap().push(ev);
-            }
-        };
-        run(&cfg_for(&url), &cancel, &sink);
-        server.join().unwrap();
-        let got = events.lock().unwrap();
-        let text: String = got.iter().filter_map(|e| e.delta.clone()).collect();
-        assert_eq!(text, "a"); // the delayed second delta never renders
-        assert_eq!(got.last().unwrap().kind, "done");
     }
 }
