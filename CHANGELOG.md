@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-27 — 右键剪贴板防止延迟误改、多光标和查找框修复
+
+**Files:** `app/frontend/src/{clipboard,clipboard.test,main}.ts`、`styles.css`、`docs/features.md`。
+**Why:** 等待剪贴板时切换文档或输入新内容，旧操作仍会删除或覆盖先前的范围。编辑器和表单现在核验原文、选区、焦点、读写状态和最新请求。支持多选区、整行去重、等行数分发、CRLF 光标偏移和单步撤销。输入框优先于所属编辑器，隔离搜索面板层级，保护密码和只读字段，支持输入长度限制。
+**验证:** `npm --prefix app/frontend run build`、`npm --prefix app/frontend test` 552 项通过，含 `clipboard.test.ts` 15 项。Windows WebView2 使用替身剪贴板复现剪切后误删、粘贴错位和查找框操作正文，修复后通过。另验证查找框菜单点击与撤销、末行剪切、CRLF 加表情后继续输入、延迟时切换标签。未调用系统剪贴板，未测 macOS/Linux。本批仅前端和文档。
+
 ## 2026-12-27 — 书签列表、查询批量标记和按上下文提取
 
 **Files:** `app/frontend/src/bookmark-{model,list,view}.ts`、`bookmark-view.css`、`bookmark-{model,view}.test.ts`、`{editor,editor.test,main,keymap,ipc,recordview}.ts`、`app/src-tauri/src/{lib,menu,export_file,selection,ai/reply}.rs`、`README.md`、`docs/features.md`。

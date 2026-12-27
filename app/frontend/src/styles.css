@@ -2331,6 +2331,8 @@ html[data-tauri-platform="mac"] .win-btns {
   flex-direction: column;
   background: var(--bg);
 }
+/* Keep CodeMirror's sticky search panel and gutters below shell menus. */
+#tabs .cm-editor { isolation: isolate; }
 #tabs .tab-new {
   flex: 0 0 24px;
   align-self: center;

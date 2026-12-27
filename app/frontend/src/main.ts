@@ -132,6 +132,7 @@ import {
 } from "./shell";
 import { filterCommands, type Command } from "./palette";
 import { showContextMenu, type CtxRow } from "./contextmenu";
+import { editorClipboardRows, fieldClipboardRows } from "./clipboard";
 import { isLogDocument } from "./docKind";
 import { BOOKMARK_LIMIT_MESSAGE, parseBookmarkStore, serializeBookmarkStore, type BookmarkStore } from "./bookmarks-store";
 import {
@@ -890,101 +891,6 @@ function closeAllDocs(): void {
   void requestCloseDocuments(tabs.list().map((t) => t.docId));
 }
 
-function openInputContextMenu(e: MouseEvent, target: HTMLElement): void {
-  const editable = target.closest<HTMLElement>("input, textarea, [contenteditable='true']");
-  if (!editable) return;
-  const isBox = editable instanceof HTMLInputElement || editable instanceof HTMLTextAreaElement;
-  const boxSel = (): [number, number] | null => {
-    if (!isBox) return null;
-    try {
-      return [editable.selectionStart ?? 0, editable.selectionEnd ?? 0];
-    } catch {
-      return null;
-    }
-  };
-  const hasSel = (): boolean => {
-    if (isBox) {
-      const s = boxSel();
-      return !!s && s[0] !== s[1];
-    }
-    const s = window.getSelection();
-    return !!s && !s.isCollapsed && !!s.anchorNode && editable.contains(s.anchorNode);
-  };
-  const selText = (): string => {
-    if (isBox) {
-      const s = boxSel();
-      return s ? editable.value.slice(s[0], s[1]) : "";
-    }
-    return String(window.getSelection() ?? "");
-  };
-  const replaceSelection = (text: string): void => {
-    if (isBox) {
-      const s = boxSel() ?? [editable.value.length, editable.value.length];
-      editable.setRangeText(text, s[0], s[1], "end");
-      editable.dispatchEvent(new Event("input", { bubbles: true }));
-    } else {
-      document.execCommand("insertText", false, text);
-    }
-  };
-  const rows: CtxRow[] = [
-    {
-      label: "撤销",
-      hint: "Ctrl+Z",
-      icon: "i-undo",
-      run: () => {
-        editable.focus();
-        document.execCommand("undo");
-      },
-    },
-    {
-      label: "剪切",
-      hint: "Ctrl+X",
-      icon: "i-cut",
-      disabled: !hasSel(),
-      run: () => {
-        void navigator.clipboard
-          .writeText(selText())
-          .then(() => replaceSelection(""))
-          .catch(() => toastMsg("剪切失败：剪贴板不可用"));
-      },
-    },
-    {
-      label: "复制",
-      hint: "Ctrl+C",
-      icon: "i-copy",
-      disabled: !hasSel(),
-      run: () => copyText(selText(), "已复制"),
-    },
-    {
-      label: "粘贴",
-      hint: "Ctrl+V",
-      icon: "i-paste",
-      run: () => {
-        void (async () => {
-          try {
-            const text = await navigator.clipboard.readText();
-            if (text) replaceSelection(text);
-          } catch {
-            toastMsg("粘贴失败：剪贴板不可用");
-          }
-        })();
-      },
-    },
-    "sep",
-    {
-      label: "全选",
-      hint: "Ctrl+A",
-      icon: "i-select-all",
-      run: () => {
-        editable.focus();
-        if (isBox) editable.select();
-        else document.execCommand("selectAll");
-      },
-    },
-  ];
-  showContextMenu(e.clientX, e.clientY, rows);
-}
-
 function aiMenuItems(isLog: boolean, canExplain: boolean): CtxRow[] {
   const rows: CtxRow[] = [
     {
@@ -1010,47 +916,8 @@ function openEditorContextMenu(e: MouseEvent, handle: EditorHandle): void {
   const contextLine = contextPos === null ? undefined : view.state.doc.lineAt(contextPos).number;
   const hasSel = !view.state.selection.main.empty;
   const logDoc = isLogDocument(tabs.active()?.info.path ?? null);
-  const copy = (): void => {
-    const s = view.state.selection.main;
-    if (!s.empty) copyText(view.state.sliceDoc(s.from, s.to), "已复制");
-  };
-  const cut = (): void => {
-    const s = view.state.selection.main;
-    if (s.empty) return;
-    const text = view.state.sliceDoc(s.from, s.to);
-    void navigator.clipboard
-      .writeText(text)
-      .then(() => {
-        view.dispatch({ changes: { from: s.from, to: s.to } });
-        view.focus();
-      })
-      .catch(() => toastMsg("剪切失败：剪贴板不可用"));
-  };
-  const paste = (): void => {
-    const s = view.state.selection.main;
-    void (async () => {
-      try {
-        const text = await navigator.clipboard.readText();
-        if (!text) return;
-        view.dispatch({
-          changes: { from: s.from, to: s.to, insert: text },
-          selection: { anchor: s.from + text.length },
-        });
-        view.focus();
-      } catch {
-        toastMsg("粘贴失败：剪贴板不可用");
-      }
-    })();
-  };
-  const selectAll = (): void => {
-    view.dispatch({ selection: { anchor: 0, head: view.state.doc.length } });
-    view.focus();
-  };
   const rows: CtxRow[] = [
-    { label: "剪切", hint: "Ctrl+X", icon: "i-cut", disabled: !hasSel, run: cut },
-    { label: "复制", hint: "Ctrl+C", icon: "i-copy", disabled: !hasSel, run: copy },
-    { label: "粘贴", hint: "Ctrl+V", icon: "i-paste", run: paste },
-    { label: "全选", hint: "Ctrl+A", icon: "i-select-all", run: selectAll },
+    ...editorClipboardRows(view, () => activeEditor() === handle, toastMsg),
     "sep",
     { label: "查找 / 替换…", hint: "Ctrl+F", icon: "i-search", run: () => handle.openSearch() },
     { label: hasSel ? "用选中文字查询整行" : "打开行查询", icon: "i-search", run: () => {
@@ -1321,6 +1188,15 @@ function installContextMenus(): void {
     const target = e.target;
     if (!(target instanceof Element) || target.closest("dialog[open]")) return;
     closeAppMenu();
+    // A search or replace field can live inside the editor's own DOM.
+    if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
+      const rows = fieldClipboardRows(target, toastMsg);
+      if (rows) {
+        e.preventDefault();
+        showContextMenu(e.clientX, e.clientY, rows, "输入框");
+      }
+      return;
+    }
     if (target.closest(".cm-editor")) {
       e.preventDefault();
       const handle = activeEditor();
@@ -1376,11 +1252,7 @@ function installContextMenus(): void {
       openTabContextMenu(e, true);
       return;
     }
-    if (target.closest("input, textarea, [contenteditable='true']")) {
-      e.preventDefault();
-      openInputContextMenu(e, target as HTMLElement);
-      return;
-    }
+    if (target.closest("[contenteditable='true']")) return;
     e.preventDefault();
   });
 }
