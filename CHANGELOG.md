@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-27 — 离线日志错误与告警分组、命令行 JSONL 和 CSV 报告
+
+**Files:** `crates/lumelog-core/src/{lib,issues,issues/classify,issues/tests,csv/write,bin/lumelog,bin/lumelog/filter,bin/lumelog/issues}.rs`、`crates/lumelog-core/tests/cli_issues.rs`、`README.md`、`docs/features.md`、`CHANGELOG.md`。
+**Why:** 无需连接外部服务即可按中英文级别和常见故障关键词找候选。每行只计一次，可复用范围、时间和行条件，按原文、去时间戳或合并可变字段分组，保留 CAN ID 和故障码。`lumelog issues` 返回各组次数、首末行、时间和代表行，支持只计数与受保护的 CSV 导出。分组键与样例分别限制，超限仍计入独立总数和未分组数。
+**验证:** `issues::tests`、`cli_issues` 共 11 项，含六种编码、级别优先级、配置值排除、跨午夜、UTF-16 列、截断样例不合并、分组饱和和硬链接保护。`cargo test --locked --workspace` 644 通过、1 个手动基准忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings`、`cargo build --release --locked -p lumelog-core --bin lumelog` 通过。Windows 自建 218116800 字节、300 万行样本，归并约 0.75 秒、峰值约 5.6 MiB，准确计出 270000 警告、24000 错误、6000 致命。4294967460 字节、33554435 行只计数约 8.35 秒、峰值约 5.1 MiB。未测其他平台和现场语料。关键词可能误报或漏报，单条限 200 MiB，分组限 20000 组、16 MiB 键，超过 16 KiB 的行仅计数。
+
 ## 2026-12-27 — QuickJS 文件开头和选中行试跑、原文与输出对照
 
 **Files:** `app/src-tauri/src/{lib,script,script/preview,script/preview/tests}.rs`、`app/frontend/src/{ipc,main,script-ui,script-ui.test,script-preview,script-preview.test}.ts`、`app/frontend/src/script-ui.css`、`README.md`、`docs/features.md`、`CHANGELOG.md`。

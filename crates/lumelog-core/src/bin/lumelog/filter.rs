@@ -29,7 +29,7 @@ pub(super) const OPTIONS: &[&str] = &[
     "keep-untimed",
 ];
 
-fn conditions(args: &Args) -> Result<Vec<CondSpec>, CliError> {
+pub(super) fn conditions(args: &Args) -> Result<Vec<CondSpec>, CliError> {
     let mut repeated = HashSet::new();
     let mut specs = Vec::new();
     for (name, value) in &args.flags {
@@ -58,7 +58,7 @@ fn conditions(args: &Args) -> Result<Vec<CondSpec>, CliError> {
     Ok(specs)
 }
 
-fn timeline(args: &Args) -> Result<Option<TimeSpec>, CliError> {
+pub(super) fn timeline(args: &Args) -> Result<Option<TimeSpec>, CliError> {
     if !["time-format", "time-pattern", "since", "until"]
         .iter()
         .any(|s| args.has(s))
@@ -89,7 +89,7 @@ fn timeline(args: &Args) -> Result<Option<TimeSpec>, CliError> {
     }))
 }
 
-fn line_range(args: &Args) -> Result<Option<(u64, u64)>, CliError> {
+pub(super) fn line_range(args: &Args) -> Result<Option<(u64, u64)>, CliError> {
     if !args.has("from-line") && !args.has("to-line") {
         return Ok(None);
     }

@@ -8,6 +8,7 @@
 //! lumelog search --file PATH --pattern STR [--encoding LABEL] [--regex] [--ignore-case] [--max N]
 //! lumelog find   --dir PATH --pattern STR [--include GLOB] [--exclude GLOB] [--word]
 //! lumelog filter --file PATH [--include TEXT] [--exclude TEXT] [--context N] [--out PATH]
+//! lumelog issues --file PATH [--min-level warn|error|fatal] [--group message|exact|fold] [--top N]
 //! lumelog table  --file PATH [--where 2:ge:10] [--sort 2] [--head N] [--out PATH]
 //! lumelog save   --file PATH [--encoding LABEL] [--eol LF|CRLF] [--out PATH]   (new text on stdin)
 //! ```
@@ -18,6 +19,8 @@
 
 #[path = "lumelog/filter.rs"]
 mod filter;
+#[path = "lumelog/issues.rs"]
+mod issues;
 #[path = "lumelog/find.rs"]
 mod find;
 #[path = "lumelog/table.rs"]
@@ -36,7 +39,7 @@ use lumelog_core::search::{search_stream_capped, Match, Mode, SearchQuery};
 
 use lumelog_core::doc::file::MAX_DOCUMENT_BYTES as SIZE_LIMIT;
 
-const USAGE: &str = "usage: lumelog <open|search|filter|table|save> --file PATH [options]\n\
+const USAGE: &str = "usage: lumelog <open|search|filter|issues|table|save> --file PATH [options]\n\
        lumelog find --dir PATH --pattern STR [--regex] [--ignore-case] [--word] [--encoding LABEL]\n\
               [--include GLOB]... [--exclude GLOB]... [--no-recursive] [--hidden-dirs] [--max N] [--max-mib N]\n\
               JSONL, first hit per line, 1-based lines and UTF-16 columns. Default cap 10000 lines.\n\
@@ -49,6 +52,10 @@ const USAGE: &str = "usage: lumelog <open|search|filter|table|save> --file PATH 
               [--time-format iso|clock|epoch_s|epoch_ms] [--time-pattern RE]\n\
               [--since TIME] [--until TIME] [--keep-untimed]\n\
               Prints JSON counts. --out writes original records. Time regex requires (?<ts>...).\n\
+       issues [--encoding LABEL] [--min-level warn|error|fatal] [--group message|exact|fold] [--top N]\n\
+              [filter conditions, line and time bounds] [--out report.csv [--overwrite]]\n\
+              JSONL groups by frequency and final counts. Default top 50, --top 0 for counts only.\n\
+              Message ignores leading timestamps. Fold also merges varying sequence, request and timing fields.\n\
        table  [--encoding LABEL] [--delimiter auto|comma|tab|semicolon|pipe|CHAR] [--skip N] [--no-header]\n\
               [--where COLUMN:OP:VALUE]... [--ignore-case] [--sort COLUMN [--desc] [--text-sort]]\n\
               [--head N] [--columns 3,1] [--out PATH [--format csv|tsv] [--line-numbers] [--no-bom] [--overwrite]]\n\
@@ -104,6 +111,7 @@ impl Args {
         let allowed: &[&str] = match self.sub.as_str() {
             "filter" => filter::OPTIONS,
             "find" => find::OPTIONS,
+            "issues" => issues::OPTIONS,
             "table" => table::OPTIONS,
             "open" => &["file", "encoding", "line-count", "head", "tail"],
             "search" => &[
@@ -150,7 +158,7 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
     if matches!(argv[0].as_str(), "help" | "-h" | "--help")
-        || (matches!(argv[0].as_str(), "open" | "search" | "find" | "filter" | "table" | "save")
+        || (matches!(argv[0].as_str(), "open" | "search" | "find" | "filter" | "issues" | "table" | "save")
             && argv[1..].iter().any(|s| matches!(s.as_str(), "-h" | "--help")))
     {
         print!("{USAGE}");
@@ -174,6 +182,7 @@ fn main() -> ExitCode {
         "search" => cmd_search(&args, &mut lock),
         "filter" => filter::run(&args, &mut lock),
         "find" => find::run(&args, &mut lock),
+        "issues" => issues::run(&args, &mut lock),
         "table" => table::run(&args, &mut lock),
         "save" => cmd_save(&args, &mut lock),
         other => {
@@ -246,7 +255,7 @@ fn open_doc(args: &Args) -> Result<DocFile, CliError> {
     }).transpose()?;
     // Streaming commands derive line numbers while scanning. Skipping the initial index
     // pass also keeps count-only runs independent of the number of lines.
-    let doc = if matches!(args.sub.as_str(), "search" | "filter" | "table") {
+    let doc = if matches!(args.sub.as_str(), "search" | "filter" | "issues" | "table") {
         let mut doc = DocFile::open_deferred(Path::new(path), SIZE_LIMIT)?;
         if let Some(label) = encoding {
             doc.set_encoding(label)?;

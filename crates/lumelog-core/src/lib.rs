@@ -8,6 +8,7 @@ pub mod fif;
 pub mod error;
 pub mod export;
 pub mod filter;
+pub mod issues;
 pub mod ocr;
 pub mod search;
 

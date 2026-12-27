@@ -45,7 +45,7 @@ fn field(out: &mut impl Write, text: &str, delim: char, force: bool) -> io::Resu
 }
 
 impl Output {
-    fn record(
+    pub(crate) fn record(
         &self,
         out: &mut impl Write,
         cells: &[String],
