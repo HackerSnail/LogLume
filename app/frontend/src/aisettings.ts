@@ -1,6 +1,7 @@
 //! AI settings modal (opt-in). AI ships disabled; this dialog is the only place
 //! that turns it on. The API key is write-only from the webview's perspective:
 //! `ai_config_get` reports `hasKey`, never the key itself.
+import { baseUrlProblem, endpoint, loopback } from "./aiendpoint";
 import { aiConfigGet, aiConfigSet, aiModelsList, IpcError, type AiConfigView } from "./ipc";
 
 export interface AiSettingsOpts {
@@ -45,32 +46,6 @@ const PRESETS: { id: string; label: string; baseUrl: string; model: string }[] =
 
 /** Not a preset: any endpoint that matches no preset above (NoteLume parity). */
 const CUSTOM_ID = "custom";
-
-/** Scheme + host check for a non-empty base URL. Empty input has no message. */
-function baseUrlProblem(raw: string): string {
-  if (!raw) return "启用 AI 前需要填写接口地址。";
-  if (!/^https?:\/\//.test(raw)) {
-    return "接口地址必须以 http:// 或 https:// 开头。";
-  }
-  if (/\s/.test(raw)) return "接口地址不能包含空格。";
-  let url: URL;
-  try {
-    url = new URL(raw);
-  } catch {
-    return "接口地址格式无效，请检查主机名与端口（例如 https://api.example.com/v1）。";
-  }
-  if (!url.hostname) return "接口地址缺少主机名。";
-  return "";
-}
-
-/** Hostname used for the loopback no-key allowance (mirrors `is_loopback`). */
-function hostnameOf(raw: string): string {
-  try {
-    return new URL(raw).hostname.toLowerCase();
-  } catch {
-    return "";
-  }
-}
 
 function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -176,7 +151,7 @@ export function openAiSettingsModal(opts: AiSettingsOpts): void {
 
   const baseField = el("label", "ai-field");
   baseField.append(el("span", "ai-label", "接口地址（OpenAI 兼容）"), baseInput, baseErr);
-  const testBtn = el("button", "ai-preset ai-test", "测试连接 / 拉取模型…");
+  const testBtn = el("button", "ai-preset ai-test", "保存并测试连接 / 拉取模型…");
   testBtn.type = "button";
   const modelField = el("label", "ai-field");
   modelField.append(
@@ -195,7 +170,7 @@ export function openAiSettingsModal(opts: AiSettingsOpts): void {
   const warn = el(
     "div",
     "ai-warn",
-    "凭据说明：Key 以明文保存在本机 config.toml（当前用户的配置目录），不会发往你填写的接口地址以外的任何地方；本机回环地址不填 Key 也可用。",
+    "Key 明文保存在本机 config.toml，仅用于对应接口。更换接口后请重新填写。本机回环地址可不填 Key。测试连接会保存设置，只请求模型列表。",
   );
   const target = el("div", "ai-sub", "");
   const presetBtns: { id: string; btn: HTMLButtonElement }[] = [];
@@ -245,8 +220,7 @@ export function openAiSettingsModal(opts: AiSettingsOpts): void {
     clearModelOptions();
     clearErrors();
     syncPresetActive();
-    target.textContent = p.baseUrl;
-    status.textContent = "";
+    changedAddress();
   };
 
   for (const p of PRESETS) {
@@ -278,8 +252,7 @@ export function openAiSettingsModal(opts: AiSettingsOpts): void {
     clearModelOptions();
     clearErrors();
     syncPresetActive();
-    target.textContent = baseInput.value.trim();
-    status.textContent = "";
+    changedAddress();
     baseInput.focus();
   });
   presetBtns.push({ id: CUSTOM_ID, btn: customBtn });
@@ -289,22 +262,49 @@ export function openAiSettingsModal(opts: AiSettingsOpts): void {
   const cancelBtn = el("button", "keymap-reset-all", "取消");
   cancelBtn.addEventListener("click", () => close());
 
+  const sameAddress = () => !!cfg && !!endpoint(cfg.baseUrl) &&
+    endpoint(baseInput.value.trim()) === endpoint(cfg.baseUrl);
+  let lastAddress = "";
+  let testVersion = 0;
   const refreshKeyHint = (): void => {
     const typed = keyInput.value.trim();
     if (typed) {
       keyHint.textContent = "将替换已保存的 Key（不会回显）。";
     } else if (clearKey.checked) {
       keyHint.textContent = "保存后会删除已保存的 Key。";
+    } else if (cfg?.hasKey && !sameAddress()) {
+      keyHint.textContent = "接口已改变，旧 Key 不会沿用。请填新 Key，或勾选清除旧 Key。";
     } else if (cfg?.hasKey) {
       keyHint.textContent = "已保存 Key：留空保持不变。";
     } else {
       keyHint.textContent = "尚未保存 Key。";
     }
   };
-  keyInput.addEventListener("input", refreshKeyHint);
-  clearKey.addEventListener("change", refreshKeyHint);
+  const changedAddress = (): void => {
+    const base = baseInput.value.trim();
+    const route = endpoint(base);
+    if (!route || route !== lastAddress) {
+      testVersion++;
+      keyInput.value = "";
+      clearKey.checked = false;
+      ack.checked = !!cfg?.enabled && sameAddress();
+      lastAddress = route;
+      clearModelOptions();
+    }
+    refreshKeyHint();
+    target.textContent = route ? "请求地址前缀 " + route : "";
+    status.textContent = "";
+  };
+  keyInput.addEventListener("input", () => {
+    if (keyInput.value) clearKey.checked = false;
+    refreshKeyHint();
+  });
+  clearKey.addEventListener("change", () => {
+    if (clearKey.checked) keyInput.value = "";
+    refreshKeyHint();
+  });
   baseInput.addEventListener("input", () => {
-    target.textContent = baseInput.value.trim();
+    changedAddress();
     syncPresetActive();
     setErr(baseErr, "");
     setErr(modelErr, "");
@@ -326,13 +326,6 @@ export function openAiSettingsModal(opts: AiSettingsOpts): void {
     const base = baseInput.value.trim();
     const model = modelInput.value.trim();
     const temp = Number(tempInput.value);
-    const enabling = enabledChk.checked && !cfg?.enabled;
-    if (enabling && !ack.checked) {
-      return {
-        field: ack,
-        msg: "开启 AI 前请先勾选“我了解内容会发往上述地址”。",
-      };
-    }
     // A non-empty endpoint is always checked, even while AI stays disabled.
     const baseMsg = base || enabledChk.checked ? baseUrlProblem(base) : "";
     if (baseMsg) {
@@ -344,14 +337,18 @@ export function openAiSettingsModal(opts: AiSettingsOpts): void {
       setErr(modelErr, msg);
       return { field: modelInput, msg };
     }
+    const typed = keyInput.value.trim();
+    if (!base && typed) return { field: baseInput, msg: "保存 Key 时请先填写接口地址。" };
+    if (cfg?.hasKey && !sameAddress() && !typed && !clearKey.checked) {
+      return { field: keyInput, msg: "接口已改变，请填写新 Key，或勾选清除旧 Key。" };
+    }
     if (enabledChk.checked) {
-      const host = hostnameOf(base);
-      const local =
-        host === "localhost" || host === "127.0.0.1" || host === "[::1]" || host.startsWith("127.");
-      const hasKey = cfg?.hasKey || keyInput.value.trim().length > 0;
-      if (!local && (!hasKey || clearKey.checked)) {
-        const msg = "这个接口不是本机地址，需要填写 API Key。";
-        return { field: keyInput, msg };
+      const hasKey = !!typed || (cfg?.hasKey && sameAddress() && !clearKey.checked);
+      if (!loopback(base) && !hasKey) {
+        return { field: keyInput, msg: "远程接口需要填写 API Key。" };
+      }
+      if ((!cfg?.enabled || !sameAddress()) && !ack.checked) {
+        return { field: ack, msg: "请勾选确认内容将发往当前接口。" };
       }
     }
     if (!Number.isFinite(temp) || temp < 0 || temp > 2) {
@@ -371,6 +368,8 @@ export function openAiSettingsModal(opts: AiSettingsOpts): void {
       return false;
     }
     saving = true;
+    testVersion++;
+    form.inert = true;
     saveBtn.disabled = true;
     cancelBtn.disabled = true;
     status.textContent = "保存中…";
@@ -385,6 +384,8 @@ export function openAiSettingsModal(opts: AiSettingsOpts): void {
         temperature: Number(tempInput.value),
       });
       cfg = next;
+      lastAddress = endpoint(next.baseUrl);
+      ack.checked = next.enabled;
       keyInput.value = "";
       clearKey.checked = false;
       refreshKeyHint();
@@ -396,6 +397,7 @@ export function openAiSettingsModal(opts: AiSettingsOpts): void {
       return false;
     } finally {
       saving = false;
+      form.inert = false;
       saveBtn.disabled = false;
       cancelBtn.disabled = false;
     }
@@ -410,11 +412,13 @@ export function openAiSettingsModal(opts: AiSettingsOpts): void {
         status.textContent = "测试连接也会联网：请先勾选启用并保存。";
         return;
       }
-      if (!(await doSave())) return;
+      if (!(await doSave()) || !cfg || !overlay.isConnected) return;
+      const request = testVersion;
       status.textContent = "正在连接…";
       testBtn.disabled = true;
       try {
-        const ids = await aiModelsList();
+        const ids = await aiModelsList({ baseUrl: cfg.baseUrl, model: cfg.model });
+        if (request !== testVersion || !overlay.isConnected) return;
         modelList.textContent = "";
         for (const id of ids.slice(0, 200)) {
           const opt = el("option");
@@ -426,6 +430,7 @@ export function openAiSettingsModal(opts: AiSettingsOpts): void {
             ? "连接成功，但接口没有返回可用的对话模型；可直接手填模型名。"
             : `连接成功：${ids.length} 个对话模型，可在模型框中选择。`;
       } catch (err) {
+        if (request !== testVersion || !overlay.isConnected) return;
         status.textContent = `${errText(err)}（模型列表不可用，可直接在模型框手填模型名）`;
       } finally {
         testBtn.disabled = false;
@@ -454,6 +459,7 @@ export function openAiSettingsModal(opts: AiSettingsOpts): void {
   appRoot?.setAttribute("inert", "");
   document.addEventListener("keydown", onKey, true);
 
+  form.inert = true;
   status.textContent = "读取设置…";
   void (async () => {
     try {
@@ -463,12 +469,15 @@ export function openAiSettingsModal(opts: AiSettingsOpts): void {
       saveBtn.disabled = true;
       return;
     }
+    if (!overlay.isConnected) return;
+    form.inert = false;
     enabledChk.checked = cfg.enabled;
     baseInput.value = cfg.baseUrl;
     modelInput.value = cfg.model;
     tempInput.value = String(cfg.temperature);
     ack.checked = cfg.enabled; // already opted in: no need to re-confirm
-    target.textContent = cfg.baseUrl;
+    lastAddress = endpoint(cfg.baseUrl);
+    changedAddress();
     clearErrors();
     syncPresetActive(); // a saved custom endpoint lights up "自定义", not a preset
     refreshKeyHint();

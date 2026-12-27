@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-27 — AI 设置隔离接口凭据与历史、发送前核对目标
+
+**Files:** `app/src-tauri/src/{ai,ai/endpoint,ai/endpoint/tests}.rs`、`app/frontend/src/{aiendpoint,aiendpoint.test,aisettings,aisettings.test,aipanel,aipanel.test,ipc}.ts`、`README.md`、`docs/features.md`、`CHANGELOG.md`。
+**Why:** 原设置页在切换接口后仍保留输入口令和启用确认，后台留空会复用旧凭据，127 开头的域名被误判为本机。改用 HTTP 地址解析，按规范化的接口绑定已保存 Key，切换地址需填写新值或明确清除，阻止重定向、误带旧历史和过期地址请求。测试连接明确会保存，地址变更后丢弃旧模型列表。保留已有版本路径和显式接口路由，修复 `/paas/v4` 被错误拼接 `/v1`。
+**验证:** 新增三项设置回归先复现再通过。`ai::endpoint::tests`、`ai::stream_tests`、`aiendpoint.test.ts`、`aisettings.test.ts` 和 `aipanel.test.ts` 验证协议、主机、端口、路径、IPv6、模型变化、迟到回复和本机 HTTP 307。`cargo test --locked --workspace` 656 项通过、1 个手动基准忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings`、前端 `npm run build` 和 `npm test` 502 项通过。独立 Windows WebView2 使用内存模拟设置和虚构 Key 实测切换及清除，无外部服务请求。未测真实服务、其他系统。旧文件未记录绑定时按原地址读，保存后补记。Key 仍明文保存在本机配置文件。
+
 ## 2026-12-27 — 文件片段发送前可编辑预览、离线取样早停与上下文限额
 
 **Files:** `app/src-tauri/src/{lib,issues,issues/sample,issues/sample/tests}.rs`、`app/frontend/src/{main,ipc,aipanel,aipanel.test,aitasks,aitasks.test,aiscenario,aiscenario.test,aipreview}.ts`、`app/frontend/src/aipreview.css`、`README.md`、`docs/features.md`、`CHANGELOG.md`。

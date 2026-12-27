@@ -181,3 +181,59 @@ describe("AI settings: custom provider", () => {
     expect(onSaved).toHaveBeenCalled();
   });
 });
+
+const key = () => document.querySelector<HTMLInputElement>('input[type="password"]')!;
+const ack = () => document.querySelector<HTMLInputElement>("#ai-ack")!;
+const saved = () => cfg({ enabled: true, baseUrl: "https://one.example/v1", hasKey: true, model: "m" });
+const status = () => document.querySelector<HTMLElement>(".keymap-status")!.textContent;
+
+describe("endpoint-bound AI settings", () => {
+  it("keeps an untouched key only at the same endpoint and requires a new one on provider changes", async () => {
+    open(saved());
+    await flush();
+    typeInto(baseInput(), "https://ONE.example:443/v1/");
+    saveBtn().click();
+    await flush();
+    expect(h.set).toHaveBeenCalledWith(expect.objectContaining({ apiKey: null }));
+    h.set.mockClear();
+    preset("deepseek").click();
+    expect(ack().checked).toBe(false);
+    ack().checked = true;
+    saveBtn().click();
+    await flush();
+    expect(h.set).not.toHaveBeenCalled();
+    expect(status()).toContain("Key");
+    typeInto(key(), "replacement-test");
+    saveBtn().click();
+    await flush();
+    expect(h.set).toHaveBeenCalledWith(expect.objectContaining({ apiKey: "replacement-test" }));
+    expect(key().value).toBe("");
+  });
+  it("drops a typed key on a route change and never silently overwrites the saved key", async () => {
+    open(saved());
+    await flush();
+    typeInto(key(), "test-only");
+    typeInto(baseInput(), "https://one.example/team2/v1");
+    expect(key().value).toBe("");
+    preset("ollama").click();
+    ack().checked = true;
+    saveBtn().click();
+    await flush();
+    expect(h.set).not.toHaveBeenCalled();
+    expect(status()).toContain("清除");
+    document.querySelector<HTMLInputElement>(".ai-clear input")!.click();
+    saveBtn().click();
+    await flush();
+    expect(h.set).toHaveBeenCalledWith(expect.objectContaining({apiKey: ""}));
+  });
+  it("never treats a domain with a numeric prefix as a loopback address", async () => {
+    open(cfg({enabled: true, baseUrl: "http://127.0.0.1:3333", local: true, model: "m"}));
+    await flush();
+    typeInto(baseInput(), "https://127.demo.example/v1");
+    ack().checked = true;
+    saveBtn().click();
+    await flush();
+    expect(h.set).not.toHaveBeenCalled();
+    expect(status()).toContain("Key");
+  });
+});

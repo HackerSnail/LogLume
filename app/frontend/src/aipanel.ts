@@ -18,6 +18,7 @@ import {
   type AiMessage,
   type AiStreamEvent,
 } from "./ipc";
+import { endpoint } from "./aiendpoint";
 import { recentHistory, type AiContext } from "./aitasks";
 import { showContextMenu, type CtxRow } from "./contextmenu";
 
@@ -99,8 +100,11 @@ export class AiPanel {
   private docIsLog = true;
   /** Conversation history as user/assistant turns (system prompts are per turn). */
   private history: AiMessage[] = [];
+  private route?: string;
+  private generation = 0;
   private active: {
     reqId: number;
+    generation: number;
     raw: string;
     textEl: HTMLElement;
     reasonEl: HTMLElement;
@@ -295,6 +299,16 @@ export class AiPanel {
   refresh(): void {
     const cfg = this.deps.getConfig();
     const enabled = cfg?.enabled === true;
+    const route = enabled ? endpoint(cfg.baseUrl) : "";
+    if (this.route !== undefined && route !== this.route) {
+      this.generation++;
+      if (this.history.length || this.active) {
+        this.logEl.append(el("div", "ai-msg", "接口已更换或停用，后续消息不会附带此前的对话。"));
+      }
+      this.history = [];
+      this.noticeEl.textContent = "";
+    }
+    this.route = route;
     this.badgeEl.textContent = enabled ? cfg?.model || "已启用" : "未启用";
     this.badgeEl.classList.toggle("on", enabled);
     this.badgeEl.title = enabled ? cfg?.baseUrl ?? "" : "";
@@ -461,13 +475,14 @@ export class AiPanel {
     this.scroll();
 
     const reqId = ++this.seq;
-    this.active = { reqId, raw: "", textEl, reasonEl, cancelled: false, userTurn };
+    this.active = { reqId, generation: this.generation, raw: "", textEl, reasonEl, cancelled: false, userTurn };
     this.busy = true;
     this.noticeEl.textContent = `将发送：${label} → ${hostOf(cfg.baseUrl)}`;
     this.refresh();
     textEl.textContent = "…";
 
-    void aiChatStream({ reqId, messages: request }).catch((err) => {
+    const destination = { baseUrl: cfg.baseUrl, model: cfg.model };
+    void aiChatStream({ reqId, destination, messages: request }).catch((err) => {
       if (!this.active || this.active.reqId !== reqId) return;
       this.fail(errText(err));
     });
@@ -509,14 +524,14 @@ export class AiPanel {
   private commitTurn(): void {
     const a = this.active;
     if (!a) return;
-    if (a.userTurn) this.history.push(a.userTurn);
+    if (a.userTurn && a.generation === this.generation) this.history.push(a.userTurn);
     a.userTurn = null;
   }
 
   private fail(message: string): void {
     const a = this.active;
     if (!a) return;
-    this.commitTurn();
+    // Failed attempts stay visible but are never automatically retransmitted.
     const err = el("div", "ai-msg-error", message);
     a.textEl.parentElement?.append(err);
     if (a.raw.trim() === "") a.textEl.textContent = "";
@@ -529,12 +544,14 @@ export class AiPanel {
     const a = this.active;
     if (!a) return;
     if (a.cancelled) a.raw += a.raw ? "\n（已停止）" : "（已停止）";
-    this.commitTurn();
+    if (!a.cancelled) this.commitTurn();
     if (a.raw.trim() === "") {
       a.textEl.textContent = "（没有返回内容）";
     } else {
       a.textEl.textContent = a.raw;
-      this.history.push({ role: "assistant", content: a.raw });
+      if (!a.cancelled && a.generation === this.generation) {
+        this.history.push({ role: "assistant", content: a.raw });
+      }
       this.addReplyTools(a.textEl.parentElement as HTMLElement, a.raw);
     }
     this.stopActive();

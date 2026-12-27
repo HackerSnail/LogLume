@@ -338,3 +338,42 @@ describe("local file preparation", () => {
     expect(document.querySelector(".ai-log")?.textContent).not.toContain("local text");
   });
 });
+
+describe("destination and history isolation", () => {
+  it("checks the chosen endpoint, omits previous and late history on changing it and keeps the transcript", () => {
+    let config = cfg(true);
+    const panel = new AiPanel({ getConfig: () => config, openSettings: vi.fn(), runScenario: vi.fn() });
+    const chat = (s: string) => { type(panel, s); send(panel).click(); };
+    chat("first");
+    emit({ reqId: 1, kind: "chunk", delta: "previous" });
+    emit({ reqId: 1, kind: "done" });
+    chat("second");
+    config = { ...config, baseUrl: "https://other.example/v1", model: "next", hasKey: true, local: false };
+    panel.refresh();
+    emit({ reqId: 2, kind: "chunk", delta: "late" });
+    emit({ reqId: 2, kind: "done" });
+    chat("new text");
+    expect(h.stream.mock.calls[2][0]).toEqual(expect.objectContaining({
+      destination: { baseUrl: "https://other.example/v1", model: "next" },
+      messages: [expect.objectContaining({role:"system"}), { role: "user", content: "new text" }],
+    }));
+    expect(panel.root.textContent).toContain("previous");
+    expect(panel.root.textContent).toContain("late");
+  });
+
+  it("never resends failed or cancelled file turns as chat history", () => {
+    const { panel } = setup();
+    type(panel, "rejected");
+    send(panel).click();
+    emit({ reqId: 1, kind: "error", code: "ai_network", error: "failed" });
+    type(panel, "cancelled");
+    send(panel).click();
+    panel.root.querySelector<HTMLButtonElement>(".ai-stop")!.click();
+    emit({ reqId: 2, kind: "done" });
+    type(panel, "next");
+    send(panel).click();
+    const payload = h.stream.mock.calls[2][0] as { messages: AiMessage[] };
+    expect(payload.messages).toHaveLength(2);
+    expect(payload.messages[1].content).toBe("next");
+  });
+});

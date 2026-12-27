@@ -2238,7 +2238,7 @@ export function aiConfigGet(): Promise<AiConfigView> {
 }
 
 /**
- * Save settings. `apiKey: null` keeps the stored key, `""` clears it,
+ * Save settings. `apiKey: null` reuses the same endpoint’s key, `""` clears it,
  * a string replaces it. Disabled is the default until the user opts in.
  */
 export function aiConfigSet(args: {
@@ -2272,14 +2272,18 @@ export interface AiStreamEvent {
   error?: string;
 }
 
+export type AiDestination = Pick<AiConfigView, "baseUrl" | "model">;
+
 /** Start a streamed completion. Pre-flight errors reject; remote errors arrive as events. */
 export function aiChatStream(args: {
   reqId: number;
+  destination: AiDestination;
   messages: AiMessage[];
   temperature?: number | null;
 }): Promise<void> {
   return call<void>("ai_chat_stream", {
     reqId: args.reqId,
+    destination: args.destination,
     messages: args.messages,
     temperature: args.temperature ?? null,
   });
@@ -2291,8 +2295,8 @@ export function aiChatCancel(reqId: number): Promise<boolean> {
 }
 
 /** `GET /models` using the saved (enabled) config, filtered to chat models. */
-export function aiModelsList(): Promise<string[]> {
-  return call<string[]>("ai_models_list", {});
+export function aiModelsList(destination: AiDestination): Promise<string[]> {
+  return call<string[]>("ai_models_list", { destination });
 }
 
 /** Subscribe to streaming events; the caller unlistens on teardown. */

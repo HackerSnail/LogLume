@@ -44,6 +44,7 @@ VS Code 功能全，但启动和内存开销大，打开 GB 级日志容易把�
 * **文档查看与恢复**：xlsx / docx / pdf 查看、崩溃恢复、外部修改监听、会话恢复、`.log` 文件关联与单实例启动。
 * **AI 助手（可选）**：默认关闭，要在设置里显式启用并填写自有接口与 Key 才会联网。Key 明文保存在本机 `config.toml`，不随仓库分发。
   解释选中行、归纳错误和总结查询时，先在本机准备样例，再打开可编辑的发送预览。可核对目标主机、模型、系统指令和附带的历史，删改正文或取消。普通对话仍按 Enter 直接发送。文件片段最多 200 行，本轮含提示和补充要求最多 40000 个 UTF-16 码元。
+  切换接口地址时请填写对应的 Key，或勾选清除旧 Key。应用不自动跟随重定向，请直接填写最终接口地址。无需在地址中填写账号、密码或查询参数。切换接口或停用后，往后的请求不会自动附带此前对话。
 * **界面**：浅色 / 暗黑 / Dracula 主题（可跟随系统）、三栏布局、文档信息栏、中文右键菜单。macOS 使用系统原生菜单栏与 Overlay 标题栏，Windows / Linux 使用自绘标题栏。
 
 ### 快速开始
@@ -246,6 +247,7 @@ The full feature list is in [docs/features.md](docs/features.md), design notes i
 * **Viewers and recovery**: xlsx / docx / pdf viewing, crash recovery, external-change monitoring, session restore, `.log` file association and single-instance launch.
 * **Optional AI assistant**: off by default. It reaches the network only after you enable it in settings and supply your own endpoint and key. The key is stored in plain text in the local `config.toml` and is never shipped with the repo.
   Selection, error and query actions prepare a sample locally. Review the host, model, system prompt and included history, edit the message or cancel before sending. Ordinary chat still sends on Enter. File excerpts are limited to 200 lines and each new scenario request to 40,000 UTF-16 code units including instructions and notes.
+  When changing endpoints, enter the new key or explicitly clear the saved one. Enter the final address without credentials, query parameters or fragments. Redirects are disabled. Changing the endpoint or disabling the assistant isolates earlier chat history from subsequent requests.
 * **Interface**: light / dark / Dracula themes (system-following optional), three-column layout, document inspector and Chinese context menus. macOS uses the native menu bar and an overlay title bar; Windows / Linux draw their own title bar.
 
 ### Quick Start

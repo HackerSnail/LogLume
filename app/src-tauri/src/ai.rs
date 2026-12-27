@@ -15,6 +15,9 @@ use tauri::{AppHandle, Emitter};
 
 use crate::dto::IpcError;
 
+mod endpoint;
+use endpoint::{is_loopback, Destination};
+
 /// Default sampling temperature. Logs reward low variance; the UI can change it.
 pub const DEFAULT_TEMPERATURE: f64 = 0.2;
 const BASE_URL_MAX: usize = 300;
@@ -89,7 +92,12 @@ pub fn read_ai_config(text: &str) -> AiConfig {
         cfg.model = v.trim().to_string();
     }
     if let Some(v) = table.get("api_key").and_then(|v| v.as_str()) {
-        cfg.api_key = v.to_string();
+        // Older files have no binding. The next settings save records it.
+        if table.get("key_base_url").is_none_or(|bound| {
+            bound.as_str().is_some_and(|url| endpoint::same(url, &cfg.base_url))
+        }) {
+            cfg.api_key = v.to_string();
+        }
     }
     if let Some(v) = table.get("temperature").and_then(|v| v.as_float()) {
         cfg.temperature = v;
@@ -114,6 +122,7 @@ pub fn write_ai_config(text: &str, cfg: &AiConfig) -> String {
             "api_key".to_string(),
             toml::Value::String(cfg.api_key.clone()),
         );
+        table.insert("key_base_url".to_string(), toml::Value::String(cfg.base_url.clone()));
     }
     table.insert(
         "temperature".to_string(),
@@ -121,39 +130,6 @@ pub fn write_ai_config(text: &str, cfg: &AiConfig) -> String {
     );
     root.insert("ai".to_string(), toml::Value::Table(table));
     toml::to_string_pretty(&root).unwrap_or_else(|_| text.to_string())
-}
-
-/// Split `http(s)://host[:port][/path]` into the lowercased host. No `url`
-/// dependency; the base URL is validated before it ever reaches a request.
-pub fn host_of(base_url: &str) -> Option<String> {
-    let rest = base_url
-        .strip_prefix("http://")
-        .or_else(|| base_url.strip_prefix("https://"))?;
-    let authority = rest.split('/').next().unwrap_or("");
-    let host = match authority.rsplit_once('@') {
-        Some((_, h)) => h,
-        None => authority,
-    };
-    let host = if host.starts_with('[') {
-        // IPv6 literal: keep the bracket form, drop the port after `]`.
-        host.split(']').next().map(|h| format!("{h}]")).unwrap_or_default()
-    } else {
-        host.split(':').next().unwrap_or("").to_string()
-    };
-    if host.is_empty() {
-        None
-    } else {
-        Some(host.to_ascii_lowercase())
-    }
-}
-
-/// Loopback detection for the "内容不出本机" copy and the no-key allowance.
-pub fn is_loopback(base_url: &str) -> bool {
-    match host_of(base_url).as_deref() {
-        Some("localhost") | Some("127.0.0.1") | Some("[::1]") => true,
-        Some(h) => h.starts_with("127."),
-        None => false,
-    }
 }
 
 /// Validate a prospective config. Enabling requires an endpoint + model, and a
@@ -165,24 +141,8 @@ pub fn validate_config(cfg: &AiConfig) -> Result<(), IpcError> {
             format!("接口地址过长（上限 {BASE_URL_MAX} 字符）"),
         ));
     }
-    if cfg.base_url.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return Err(IpcError::new("ai_bad_url", "接口地址不能包含空白或控制字符"));
-    }
     if !cfg.base_url.is_empty() {
-        let has_scheme =
-            cfg.base_url.starts_with("http://") || cfg.base_url.starts_with("https://");
-        if !has_scheme {
-            return Err(IpcError::new(
-                "ai_bad_url",
-                "接口地址必须以 http:// 或 https:// 开头",
-            ));
-        }
-        if host_of(&cfg.base_url).is_none() {
-            return Err(IpcError::new(
-                "ai_bad_url",
-                "接口地址无效：缺少主机名（例如 https://api.example.com/v1）",
-            ));
-        }
+        endpoint::validate(&cfg.base_url)?;
     }
     if cfg.model.len() > MODEL_MAX {
         return Err(IpcError::new(
@@ -198,6 +158,9 @@ pub fn validate_config(cfg: &AiConfig) -> Result<(), IpcError> {
             "invalid_argument",
             "温度必须在 0 到 2 之间",
         ));
+    }
+    if cfg.api_key.chars().any(char::is_control) || (!cfg.api_key.is_empty() && cfg.base_url.is_empty()) {
+        return Err(IpcError::new("invalid_argument", "Key 不能含控制字符，保存 Key 时需填写接口地址"));
     }
     if cfg.api_key.len() > KEY_MAX {
         return Err(IpcError::new("invalid_argument", "Key 过长"));
@@ -457,28 +420,12 @@ pub fn http_error_code(status: u16) -> &'static str {
     }
 }
 
-/// Endpoint root: strip a terminal `/chat/completions` or `/models`, then add
-/// `/v1` when the path has no version segment yet. Presets all end in `/v1`.
-pub fn api_root(base: &str) -> String {
-    let mut b = base.trim().trim_end_matches('/').to_string();
-    for suffix in ["/chat/completions", "/models"] {
-        if let Some(prefix) = b.strip_suffix(suffix) {
-            b = prefix.trim_end_matches('/').to_string();
-        }
-    }
-    if b.ends_with("/v1") || b.contains("/v1/") {
-        b
-    } else {
-        format!("{b}/v1")
-    }
+fn chat_url(base: &str) -> String {
+    format!("{}/chat/completions", endpoint::api_root(base).unwrap_or_default())
 }
 
-pub fn chat_url(base: &str) -> String {
-    format!("{}/chat/completions", api_root(base))
-}
-
-pub fn models_url(base: &str) -> String {
-    format!("{}/models", api_root(base))
+fn models_url(base: &str) -> String {
+    format!("{}/models", endpoint::api_root(base).unwrap_or_default())
 }
 
 /// Only chat-capable model ids are offered (embeddings/tts/rerank are noise).
@@ -520,15 +467,17 @@ fn clear_cancel(req_id: u64) {
     }
 }
 
-fn client() -> &'static reqwest::Client {
-    static C: OnceLock<reqwest::Client> = OnceLock::new();
+fn client() -> Result<&'static reqwest::Client, IpcError> {
+    static C: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
     C.get_or_init(|| {
         reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(300))
+            // Do not forward a request body or a key to a redirect target.
+            .redirect(reqwest::redirect::Policy::none())
             .build()
-            .unwrap_or_default()
-    })
+            .map_err(|e| e.to_string())
+    }).as_ref().map_err(|msg| IpcError::new("ai_network", msg))
 }
 
 /// Gate every network call: disabled or incomplete config never opens a socket.
@@ -589,11 +538,13 @@ pub fn ai_chat_cancel(req_id: u64) -> bool {
 pub async fn ai_chat_stream(
     app: AppHandle,
     req_id: u64,
+    destination: Destination,
     messages: Vec<AiMessage>,
     temperature: Option<f64>,
 ) -> Result<(), IpcError> {
     let cfg = load_config(&app)?;
     ensure_usable(&cfg)?;
+    destination.check(&cfg)?;
     validate_messages(&messages)?;
     let temp = temperature.unwrap_or(cfg.temperature);
     if !(0.0..=2.0).contains(&temp) || temp.is_nan() {
@@ -624,7 +575,14 @@ async fn stream_chat(
         "stream": true,
         "temperature": temperature,
     });
-    let mut request = client()
+    let client = match client() {
+        Ok(client) => client,
+        Err(e) => {
+            emit(AiStreamEvent::failed(req_id, "ai_network", e.message));
+            return;
+        }
+    };
+    let mut request = client
         .post(chat_url(&cfg.base_url))
         .header("Accept", "text/event-stream")
         .json(&body);
@@ -733,10 +691,11 @@ pub fn ai_save_text(path: String, text: String) -> Result<(), IpcError> {
 /// `GET /models`, filtered to chat-capable ids (8s timeout). Requires an
 /// enabled, complete config — a "test connection" is still an egress action.
 #[tauri::command]
-pub async fn ai_models_list(app: AppHandle) -> Result<Vec<String>, IpcError> {
+pub async fn ai_models_list(app: AppHandle, destination: Destination) -> Result<Vec<String>, IpcError> {
     let cfg = load_config(&app)?;
     ensure_usable(&cfg)?;
-    let mut request = client()
+    destination.check(&cfg)?;
+    let mut request = client()?
         .get(models_url(&cfg.base_url))
         .timeout(Duration::from_secs(8));
     if !cfg.api_key.is_empty() {
@@ -777,7 +736,7 @@ pub fn ai_config_get(app: AppHandle) -> Result<AiConfigView, IpcError> {
     Ok(AiConfigView::from_config(&load_config(&app)?))
 }
 
-/// Save AI settings. `api_key`: `None` keeps the stored key, `Some("")` clears
+/// Save AI settings. `None` keeps the key on an unchanged route, `Some("")` clears
 /// it, `Some(value)` replaces it. The whole table is validated before writing.
 #[tauri::command]
 pub fn ai_config_set(
@@ -790,21 +749,15 @@ pub fn ai_config_set(
 ) -> Result<AiConfigView, IpcError> {
     let text = crate::commands::read_config_text(&app)?;
     let current = read_ai_config(&text);
-    let mut next = AiConfig {
+    let base_url = base_url.trim().to_string();
+    let next = AiConfig {
         enabled,
-        base_url: base_url.trim().to_string(),
+        api_key: endpoint::key_for(&current, &base_url, api_key)?,
+        base_url,
         model: model.trim().to_string(),
-        api_key: match api_key {
-            None => current.api_key,
-            Some(k) => k.trim().to_string(),
-        },
         temperature: temperature.unwrap_or(current.temperature),
     };
     validate_config(&next)?;
-    // Never persist a key for a URL that is not the one it was entered for.
-    if next.api_key.is_empty() {
-        next.api_key = String::new();
-    }
     crate::commands::write_config_text(&app, &write_ai_config(&text, &next))?;
     Ok(AiConfigView::from_config(&next))
 }
@@ -884,11 +837,8 @@ temperature = 0.7
         assert!(is_loopback("https://localhost:8080/v1"));
         assert!(is_loopback("http://[::1]:1234/v1"));
         assert!(!is_loopback("https://api.deepseek.com/v1"));
-        assert_eq!(
-            host_of("https://user:pw@API.Example.com:8443/v1").as_deref(),
-            Some("api.example.com")
-        );
-        assert_eq!(host_of("ftp://example.com"), None);
+        assert!(!is_loopback("https://user:pw@localhost:8443/v1"));
+        assert!(!is_loopback("ftp://example.com"));
     }
 
     #[test]
@@ -1252,6 +1202,21 @@ mod stream_tests {
         assert_eq!(text, "你好");
         assert_eq!(got.last().unwrap().kind, "done");
         assert!(got.iter().all(|e| e.req_id == 7));
+    }
+
+    #[test]
+    fn a_post_redirect_is_never_followed_even_on_the_same_loopback_server() {
+        let _g = guard();
+        let (url, server) = mock_http("307 Temporary Redirect\r\nLocation: /other", "");
+        let events = Mutex::new(Vec::new());
+        run(&cfg_for(&url), &Arc::new(AtomicBool::new(false)), &|ev| {
+            events.lock().unwrap().push(ev);
+        });
+        server.join().unwrap();
+        let got = events.lock().unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].kind, "error");
+        assert!(got[0].error.as_deref().unwrap().contains("307"));
     }
 
     #[test]
