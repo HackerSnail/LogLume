@@ -1,0 +1,60 @@
+.ai-review {
+  box-sizing: border-box;
+  width: min(760px, 94vw);
+  height: min(680px, 92vh);
+  max-height: 94vh;
+  margin: auto;
+  padding: 18px 20px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  color: var(--fg);
+  background: var(--bg-panel);
+  font: 13px/1.5 var(--font-ui);
+  box-shadow: 0 12px 64px rgb(0 0 0 / .26);
+}
+.ai-review[open] { display: flex; flex-direction: column; gap: 8px; }
+.ai-review::backdrop { background: rgb(12 17 27 / .46); }
+.ai-review h2 { font-size: 17px; line-height: 1.35; margin: 0; }
+.ai-review-to, .ai-review-sample { overflow-wrap: anywhere; max-height: 3em; overflow: auto; flex: none; }
+.ai-review-to { font-weight: 600; color: var(--accent); }
+.ai-review-sample { color: color-mix(in srgb, var(--fg) 76%, var(--bg-panel)); }
+.ai-review textarea, .ai-review pre {
+  min-height: 0;
+  min-width: 0;
+  box-sizing: border-box;
+  display: block;
+  width: 100%;
+  padding: 9px 10px;
+  margin: 0;
+  font: 13px/1.55 var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow: auto;
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg);
+  user-select: text;
+  resize: none;
+}
+.ai-review textarea { flex: 1 0 64px; }
+.ai-review textarea:focus { outline: 1px solid var(--accent); }
+.ai-review-history:not([hidden]), .ai-review footer, .ai-review-history label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ai-review-history input { margin: 0; accent-color: var(--accent); }
+.ai-review summary { cursor: pointer; }
+.ai-review details { flex: none; }
+.ai-review pre { max-height: min(20vh, 150px); margin-top: 6px; }
+.ai-review footer { padding-top: 8px; border-top: 1px solid var(--border); }
+.ai-review footer span { margin-right: auto; }
+.ai-review .is-error { color: var(--danger); }
+.ai-review [data-action="send"] { background: var(--accent); color: var(--bg); padding-inline: 18px; }
+@media (max-height: 540px) {
+  .ai-review[open] { padding: 8px 12px; gap: 4px; }
+  .ai-review pre { max-height: 55px; }
+  .ai-review h2 { font-size: 15px; }
+}

@@ -1016,6 +1016,22 @@ export function issueExport(docId: number, revision: number, groups: IssueGroup[
   return call<void>("issue_export", { docId, revision, groups, targetPath });
 }
 
+export interface IssueSample {
+  lines: { line: number; text: string; clipped: boolean }[];
+  scanned: number;
+  hitCount: number;
+  invalidLines: number;
+  truncated: boolean;
+  cancelled: boolean;
+}
+
+/** A single bounded return value avoids racing a terminal event against
+ * outstanding batches. This command only reads the local document. */
+export function issueSample(docId: number, input: LineInput,
+  progress: (state: QueryProgress) => void, signal: AbortSignal): Promise<IssueSample> {
+  return runWithProgress("issue_sample", { docId, input }, progress, signal);
+}
+
 /** Read a sparse page, rejecting missing or reordered content. */
 export async function docLinesAt(
   docId: number, indices: number[],

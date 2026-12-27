@@ -4,7 +4,7 @@ import {
   buildExplainMessages,
   buildQueryMessages,
   clampLines,
-  ERROR_PATTERN,
+  recentHistory,
   estimateChars,
   MAX_CHARS,
   MAX_LINES,
@@ -33,6 +33,8 @@ describe("ai context budgeting", () => {
   it("keeps the first line even when it alone exceeds the budget", () => {
     const out = clampLines([{ line: 1, text: "z".repeat(MAX_CHARS + 50) }]);
     expect(out.lines).toHaveLength(1);
+    expect(out.lines[0].text.length).toBeLessThan(MAX_CHARS);
+    expect(out.truncated).toBe(true);
   });
 
   it("estimateChars sums every message", () => {
@@ -58,7 +60,8 @@ describe("log scenario prompts", () => {
       ],
     });
     const user = ctx.messages[1].content;
-    expect(user).toContain("C:/logs/app.log");
+    expect(user).toContain("文件：app.log");
+    expect(user).not.toContain("C:/logs");
     expect(user).toContain("第 12–14 行");
     expect(user).toContain("L12 | 2026-11-09 ERROR timeout");
     expect(ctx.messages[0].role).toBe("system");
@@ -80,7 +83,7 @@ describe("log scenario prompts", () => {
   it("error summary discloses the hit count and truncation", () => {
     const ctx = buildErrorMessages({
       path: "app.log",
-      pattern: ERROR_PATTERN,
+      scanned: 1000, truncated: false,
       lines: lines(3, "ERROR x"),
       hitCount: 900,
       totalLines: 1000,
@@ -95,14 +98,17 @@ describe("log scenario prompts", () => {
   it("error summary discloses a scan that stopped at the sample cap", () => {
     const ctx = buildErrorMessages({
       path: "app.log",
-      pattern: ERROR_PATTERN,
+      scanned: 412,
       lines: lines(MAX_LINES, "ERROR x"),
-      hitCount: MAX_LINES,
+      hitCount: MAX_LINES + 1,
       totalLines: 100_000,
       truncated: true,
     });
     const user = ctx.messages[1].content;
     expect(user).toContain("扫描在样例上限处停止");
+    expect(user).toContain("至少 201");
+    expect(user).toContain("扫描 412 行");
+    expect(user).not.toContain("全文");
     expect(user).toContain("已截断，不是全量");
     expect(ctx.label).toContain("已截断");
   });
@@ -133,5 +139,37 @@ describe("log scenario prompts", () => {
       lines: [{ line: 3, text: "x" }],
     });
     expect(ctx.messages[1].content).toContain("（仅时间/行号约束）");
+  });
+});
+
+describe("bounded requests", () => {
+  it("counts prefixes, system messages and notes, never splits a surrogate or loses the selection to context", () => {
+    const ctx = buildExplainMessages({
+      path: "C:\\secret\\driver.log", from: 5, to: 5, totalLines: 8, note: "note".repeat(600),
+      lines: [{ line: 4, text: "before".repeat(MAX_CHARS) }, { line: 5, text: "🚗".repeat(MAX_CHARS) }],
+    });
+    expect(estimateChars(ctx.messages)).toBeLessThanOrEqual(MAX_CHARS);
+    expect(ctx.label).toContain("已截断");
+    const text = ctx.messages[1].content;
+    expect(text).toContain("L5 | 🚗");
+    expect(text).not.toContain("before");
+    expect(text).not.toContain("secret");
+    expect(text).toContain("note".repeat(600));
+    expect(text).not.toMatch(/[\ud800-\udbff]…/);
+    expect(() => buildQueryMessages({
+      path: "log", conditions: ["x".repeat(MAX_CHARS)], lines: lines(2),
+      caseSensitive: false, totalLines: 100, hitCount: 3,
+    })).toThrow(/缩短/);
+  });
+
+  it("budgets the most recent whole turns by UTF-8 bytes and total entries", () => {
+    const user = { role: "user" as const, content: "a" };
+    const assistant = { role: "assistant" as const, content: "b" };
+    const turn = [{ role: "system" as const, content: "x" }, user];
+    const old = { ...user, content: "文".repeat(140_000) };
+    expect(recentHistory(turn, [old, assistant, user, assistant])).toEqual([user, assistant]);
+    expect(recentHistory(turn, [assistant, user])).toEqual([user]);
+    expect(recentHistory(turn, Array.from({ length: 36 }, () => [user, assistant]).flat())).toHaveLength(62);
+    expect(() => recentHistory([old], [])).toThrow(/字节/);
   });
 });

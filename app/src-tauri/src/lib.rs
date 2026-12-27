@@ -146,6 +146,7 @@ pub fn run() {
             commands::can_decode_snippet,
             query::filter_run,
             issues::issue_run,
+            issues::sample::issue_sample,
             issues::issue_export,
             commands::filter_cancel,
             commands::doc_lines_at,

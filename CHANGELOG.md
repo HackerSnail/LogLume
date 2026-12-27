@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-27 — 文件片段发送前可编辑预览、离线取样早停与上下文限额
+
+**Files:** `app/src-tauri/src/{lib,issues,issues/sample,issues/sample/tests}.rs`、`app/frontend/src/{main,ipc,aipanel,aipanel.test,aitasks,aitasks.test,aiscenario,aiscenario.test,aipreview}.ts`、`app/frontend/src/aipreview.css`、`README.md`、`docs/features.md`、`CHANGELOG.md`。
+**Why:** 实测旧搜索在首批到达前就报告完成，停止编号在全文件扫描后才返回，单条 8 万字符也原样保留。助手改用本地独立游标取样并复用告警分类，找到第 201 条候选提前结束。文件片段默认只附文件名，可检查主机、模型、系统指令与历史、编辑正文或取消。选中行优先于前后文，限制 200 行，含本轮提示及补充要求限 40000 个 UTF-16 码元，历史按最近整轮匹配 64 条和 400000 字节上限。准备阶段允许停止，文档、选区、查询或设置变化阻止过期发送。
+**验证:** `issues::sample::tests`、`aitasks.test.ts`、`aiscenario.test.ts`、`aipanel.test.ts` 覆盖恰好命中 200 条、草稿、长行、表情、隐藏行、编辑预览、历史取舍和过期取消。`cargo test --locked --workspace` 651 项通过、1 个手动基准忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings`、前端 `npm run build`、`npm test` 495 项通过。独立 Windows WebView2 使用页面内模拟接口，20420 行密集样例只读 201 行，预览 163 行，编辑后仅收到替换正文。实测 228 MB 无命中扫描停止与切换标签、查询、未保存选区、640×400 通过。无外部 AI 调用，未测真实服务与 macOS/Linux。普通对话仍按 Enter 发送。
+
 ## 2026-12-27 — 桌面离线错误汇总、查询联动、定位示例与筛选导出
 
 **Files:** `app/src-tauri/src/{lib,menu,input,query,issues,issues/tests}.rs`、`app/frontend/src/{main,ipc,querypanel,issuemodel,issuemodel.test,issuelist,issueview,issueview.test}.ts`、`app/frontend/src/issueview.css`、`README.md`、`docs/features.md`、`CHANGELOG.md`。

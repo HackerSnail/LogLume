@@ -65,6 +65,9 @@ function emit(ev: AiStreamEvent): void {
 }
 
 beforeEach(() => {
+  // jsdom does not ship native modal methods.
+  HTMLDialogElement.prototype.showModal ??= function () { this.open = true; };
+  HTMLDialogElement.prototype.close ??= function () { this.open = false; };
   h.listeners.length = 0;
   h.stream.mockClear();
   h.cancel.mockClear();
@@ -72,6 +75,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   document.body.innerHTML = "";
 });
 
@@ -119,7 +123,7 @@ describe("AI panel · single transcript", () => {
     expect(panel.isBusy).toBe(false);
   });
 
-  it("keeps prior turns when switching to a scenario mode", () => {
+  it("keeps prior turns when switching to a scenario mode", async () => {
     const { panel } = setup();
 
     // Turn 1: plain chat.
@@ -130,13 +134,18 @@ describe("AI panel · single transcript", () => {
     emit({ reqId: first.reqId, kind: "done" } as AiStreamEvent);
 
     // Turn 2: scenario, with its input shown as the user message.
-    panel.runScenario({
+    const reviewed = panel.prepareScenario(1, async () => ({
       label: "选中 2 行（约 30 字符）",
       messages: [
         { role: "system", content: "SCENARIO-SYSTEM" },
         { role: "user", content: "L10 …\nL11 …" },
       ],
-    });
+    }), () => true);
+    await vi.waitFor(() => expect(document.querySelector(".ai-review[open]")).toBeTruthy());
+    expect(h.stream).toHaveBeenCalledTimes(1);
+    expect(document.querySelector(".ai-review pre")?.textContent).toContain("答一");
+    document.querySelector<HTMLButtonElement>(".ai-review [data-action=send]")!.click();
+    await reviewed;
     expect(h.stream).toHaveBeenCalledTimes(2);
     const second = h.stream.mock.calls[1][0] as { reqId: number; messages: AiMessage[] };
     expect(second.messages.map((m) => m.role)).toEqual([
@@ -250,5 +259,82 @@ describe("AI panel · single transcript", () => {
     expect(title.textContent).toBe("针对当前日志提问");
     expect(opt("explain").textContent).toBe("解释选中行");
     expect(opt("errors").disabled).toBe(false);
+  });
+});
+
+describe("local file preparation", () => {
+  const context = {
+    label: "第 3 行",
+    messages: [{ role: "system" as const, content: "rules" }, { role: "user" as const, content: "local text" }],
+  };
+  const waitPreview = () => vi.waitFor(() => expect(document.querySelector(".ai-review")).toBeTruthy());
+  const act = (action: string) => document.querySelector<HTMLButtonElement>(".ai-review [data-action=" + action + "]")!;
+
+  it("can stop before the first progress update and ignores late data without sending or clearing input", async () => {
+    const { panel } = setup();
+    let release!: () => void;
+    let signal!: AbortSignal;
+    type(panel, "inspect");
+    const running = panel.prepareScenario(7, async (s, status) => {
+      signal = s;
+      await new Promise<void>(resolve => { release = resolve; });
+      status("stale");
+      return context;
+    }, () => true, "inspect");
+    expect(panel.isBusy).toBe(true);
+    expect(send(panel).disabled).toBe(true);
+    panel.cancelPreparation("other", 2);
+    expect(signal.aborted).toBe(false);
+    panel.root.querySelector<HTMLButtonElement>(".ai-stop")!.click();
+    expect(signal.aborted).toBe(true);
+    expect(panel.isBusy).toBe(false);
+    release();
+    await running;
+    expect(h.stream).not.toHaveBeenCalled();
+    expect(panel.root.querySelector(".ai-status")?.textContent).toContain("未发送");
+    expect(panel.root.querySelector<HTMLTextAreaElement>(".ai-input-box")!.value).toBe("inspect");
+  });
+
+  it("cancels an open preview on document change and rechecks validity on the final click", async () => {
+    const { panel } = setup();
+    let valid = true;
+    for (const close of ["invalidate", "changed", "cancel"]) {
+      const pending = panel.prepareScenario(3, async () => context, () => valid);
+      await waitPreview();
+      if (close === "invalidate") panel.cancelPreparation("重新加载", 3);
+      else if (close === "cancel") act("cancel").click();
+      else { valid = false; act("send").click(); }
+      await pending;
+      valid = true;
+      expect(panel.isBusy).toBe(false);
+      expect(document.querySelector(".ai-review")).toBeNull();
+      expect(h.stream).not.toHaveBeenCalled();
+    }
+  });
+
+  it("sends only the reviewed edition and lets the user exclude history or restore the original", async () => {
+    const { panel } = setup();
+    type(panel, "old message");
+    send(panel).click();
+    emit({ reqId: 1, kind: "chunk", delta: "old reply" });
+    emit({ reqId: 1, kind: "done" });
+    const pending = panel.prepareScenario(5, async () => context, () => true);
+    await waitPreview();
+    const area = document.querySelector<HTMLTextAreaElement>(".ai-review textarea")!;
+    const change = (s: string) => { area.value = s; area.dispatchEvent(new Event("input")); };
+    change("x".repeat(40_000));
+    expect(act("send").disabled).toBe(true);
+    change("  ");
+    expect(act("send").disabled).toBe(true);
+    act("reset").click();
+    expect(area.value).toBe("local text");
+    change("edited text");
+    document.querySelector<HTMLInputElement>(".ai-review input")!.click();
+    expect(document.querySelector(".ai-review pre")?.textContent).not.toContain("old reply");
+    act("send").click();
+    await pending;
+    const payload = h.stream.mock.calls[1][0] as { messages: AiMessage[] };
+    expect(payload.messages.map(m => m.content)).toEqual(["rules", "edited text"]);
+    expect(document.querySelector(".ai-log")?.textContent).not.toContain("local text");
   });
 });

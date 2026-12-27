@@ -18,7 +18,7 @@ import {
   type AiMessage,
   type AiStreamEvent,
 } from "./ipc";
-import type { AiContext } from "./aitasks";
+import { recentHistory, type AiContext } from "./aitasks";
 import { showContextMenu, type CtxRow } from "./contextmenu";
 
 /** Log-scenario actions offered by the composer's mode selector. */
@@ -28,7 +28,7 @@ export type AiMode = "chat" | AiScenario;
 export interface AiPanelDeps {
   getConfig: () => AiConfigView | null;
   openSettings: () => void;
-  /** Main owns data access; it builds the turn and calls `runScenario`. */
+  /** Main owns the document and provides a cancellable local sample. */
   runScenario: (kind: AiScenario, note?: string) => void;
 }
 
@@ -47,10 +47,10 @@ function placeholders(isLog: boolean): Record<AiMode, string> {
       ? "询问这段日志…（Enter 发送，Shift+Enter 换行）"
       : "询问当前内容…（Enter 发送，Shift+Enter 换行）",
     explain: isLog
-      ? "解释选中的日志行…（可补充要求，Enter 发送）"
-      : "解释选中的内容…（可补充要求，Enter 发送）",
-    errors: "归纳错误模式…（可补充要求，Enter 发送）",
-    query: "总结当前查询结果…（可补充要求，Enter 发送）",
+      ? "解释选中的日志行…（可补充要求，Enter 预览）"
+      : "解释选中的内容…（可补充要求，Enter 预览）",
+    errors: "归纳错误模式…（可补充要求，Enter 预览）",
+    query: "总结当前查询结果…（可补充要求，Enter 预览）",
   };
 }
 
@@ -109,6 +109,7 @@ export class AiPanel {
   } | null = null;
   private seq = 0;
   private busy = false;
+  private preparation?: { owner: number; ctl: AbortController };
   private expanded = true;
   /** Transient status line ("正在扫描…"); cleared when a turn starts/ends. */
   private note = "";
@@ -148,7 +149,7 @@ export class AiPanel {
     this.emptyBody = el(
       "div",
       "ai-empty-body",
-      "解释选中行、归纳错误模式、总结查询结果，都是这条对话里的动作：在下方选好模式后发送即可。",
+      "解释选中行、归纳错误模式、总结查询结果，都是这条对话里的动作：文件片段会在发送前显示预览。",
     );
     const goSettings = el("button", "ai-primary", "前往 AI 设置…");
     goSettings.type = "button";
@@ -216,6 +217,7 @@ export class AiPanel {
     this.stopBtn = el("button", "ai-stop", "■");
     this.stopBtn.type = "button";
     this.stopBtn.title = "停止";
+    this.stopBtn.setAttribute("aria-label", "停止");
     this.stopBtn.hidden = true;
     this.stopBtn.addEventListener("click", () => void this.cancel());
     this.sendBtn = el("button", "ai-send", "↑");
@@ -240,7 +242,7 @@ export class AiPanel {
     this.docIsLog = isLog;
     this.emptyTitle.textContent = isLog ? "针对当前日志提问" : "针对当前文件提问";
     this.emptyBody.textContent = isLog
-      ? "解释选中行、归纳错误模式、总结查询结果，都是这条对话里的动作：在下方选好模式后发送即可。"
+      ? "解释选中行、归纳错误模式、总结查询结果，都是这条对话里的动作：文件片段会在发送前显示预览。"
       : "解释选中内容，或直接在下方输入问题发送。归纳错误模式与查询总结仅适用于日志，已禁用。";
     const explain = this.modeOpts.get("explain");
     if (explain) explain.textContent = isLog ? "解释选中行" : "解释选中内容";
@@ -264,7 +266,7 @@ export class AiPanel {
     return this.expanded;
   }
 
-  /** True while a stream is in flight (main refuses to queue another turn). */
+  /** A local read or review also owns the composer until it ends. */
   get isBusy(): boolean {
     return this.busy;
   }
@@ -304,12 +306,13 @@ export class AiPanel {
     this.sendBtn.disabled =
       !enabled || this.busy || (this.modeEl.value === "chat" && this.inputEl.value.trim() === "");
     this.stopBtn.hidden = !this.busy;
+    this.sendBtn.title = this.modeEl.value === "chat" ? "发送（Enter）" : "预览发送内容（Enter）";
     this.syncStatus();
   }
 
   private syncStatus(): void {
     const enabled = this.deps.getConfig()?.enabled === true;
-    this.statusEl.textContent = this.busy
+    this.statusEl.textContent = this.active
       ? "正在回复…"
       : this.note
         ? this.note
@@ -344,24 +347,59 @@ export class AiPanel {
     this.inputEl.focus();
   }
 
-  /**
-   * Run a prepared scenario as the next turn: the scenario's user message
-   * (excerpt, conditions, scan summary) is shown verbatim, and prior turns stay
-   * in the request so mode switches keep the conversation coherent.
-   */
-  runScenario(ctx: AiContext): void {
-    const messages = ctx.messages;
-    const sys = messages[0]?.role === "system" ? messages[0] : null;
-    const turns = sys ? messages.slice(1) : messages;
-    const userTurn = [...turns].reverse().find((m) => m.role === "user") ?? null;
-    if (!userTurn) return;
-    const request: AiMessage[] = [
-      sys ?? { role: "system", content: chatSystem(this.docIsLog) },
-      ...this.history,
-      ...turns,
-    ];
-    this.inputEl.value = "";
-    this.start(request, ctx.label, userTurn);
+  /** A change of tab, editor revision or settings invalidates an outstanding
+   * file read and any review dialog. No stale request can reach start(). */
+  cancelPreparation(reason: string, owner?: number): void {
+    const pending = this.preparation;
+    if (!pending || owner !== undefined && owner !== pending.owner) return;
+    this.preparation = undefined;
+    pending.ctl.abort();
+    this.busy = false;
+    this.note = reason;
+    this.refresh();
+  }
+
+  async prepareScenario(
+    owner: number,
+    make: (signal: AbortSignal, status: (text: string) => void) => Promise<AiContext>,
+    valid: () => boolean,
+    submittedNote?: string,
+  ): Promise<void> {
+    const cfg = this.deps.getConfig();
+    if (this.busy || !cfg?.enabled) return;
+    const pending = this.preparation = { owner, ctl: new AbortController() };
+    const signal = pending.ctl.signal;
+    const current = () => this.preparation === pending && !signal.aborted;
+    const ready = () => {
+      if (!current()) return false;
+      const now = this.deps.getConfig();
+      if (valid() && now?.enabled && cfg.baseUrl === now.baseUrl && cfg.model === now.model) return true;
+      this.cancelPreparation("文档、选区、查询或 AI 设置已变化，未发送");
+      return false;
+    };
+    this.busy = true;
+    this.note = "正在本机准备样例…";
+    this.noticeEl.textContent = "";
+    this.refresh();
+    try {
+      const ctx = await make(signal, text => { if (current()) this.setStatus(text); });
+      if (!ready()) return;
+      const { reviewExcerpt } = await import("./aipreview");
+      if (!ready()) return;
+      this.setStatus("正在预览，尚未发送");
+      const review = await reviewExcerpt(ctx, this.history, cfg, signal);
+      if (!ready()) return;
+      if (!review) { this.cancelPreparation("已取消，未发送"); return; }
+      this.preparation = undefined;
+      this.busy = false;
+      const [sys, user] = review.context.messages;
+      if (submittedNote && this.inputEl.value.trim() === submittedNote) this.inputEl.value = "";
+      this.start([sys, ...review.history, user], review.context.label, user);
+    } catch (e) {
+      if (!current()) return;
+      this.cancelPreparation("");
+      this.reportBlocked(e instanceof IpcError ? e.zh : e instanceof Error ? e.message : String(e));
+    }
   }
 
   private sendAction(): void {
@@ -388,14 +426,17 @@ export class AiPanel {
       this.refresh();
       return;
     }
-    this.inputEl.value = "";
     const userTurn: AiMessage = { role: "user", content: text };
-    const request: AiMessage[] = [
-      { role: "system", content: chatSystem(this.docIsLog) },
-      ...this.history,
-      userTurn,
-    ];
-    this.start(request, `约 ${text.length} 字符`, userTurn);
+    const system: AiMessage = { role: "system", content: chatSystem(this.docIsLog) };
+    try {
+      const prior = recentHistory([system, userTurn], this.history);
+      const label = `约 ${text.length} 字符` +
+        (this.history.length ? ` · 附带 ${prior.length}/${this.history.length} 条历史` : "");
+      this.inputEl.value = "";
+      this.start([system, ...prior, userTurn], label, userTurn);
+    } catch (e) {
+      this.reportBlocked(e instanceof Error ? e.message : String(e));
+    }
   }
 
   private start(request: AiMessage[], label: string, userTurn: AiMessage | null): void {
@@ -433,6 +474,7 @@ export class AiPanel {
   }
 
   private async cancel(): Promise<void> {
+    if (this.preparation) { this.cancelPreparation("已停止取样，未发送"); return; }
     if (!this.active) return;
     this.active.cancelled = true;
     this.stopBtn.disabled = true;

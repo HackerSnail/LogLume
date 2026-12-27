@@ -25,8 +25,6 @@ import {
   docLinesAt,
   docSelectionText,
   type RecordSelection,
-  searchRun,
-  searchCancel,
   exportCsv,
   exportJsonl,
   exportBlfCsv,
@@ -66,7 +64,6 @@ import {
   type SaveReportJson,
   type IndexProgress,
   type DbcInfo,
-  type QuerySpec,
   type CanExportStats,
   type RecoveryEntry,
   syntaxPluginsList,
@@ -100,15 +97,6 @@ import { eventToAccel, DEFAULT_BINDINGS, mergeBindings, type ActionId } from "./
 import { openKeymapModal } from "./keymap-ui";
 import { openAiSettingsModal } from "./aisettings";
 import { AiPanel, type AiScenario } from "./aipanel";
-import {
-  buildErrorMessages,
-  buildExplainMessages,
-  buildQueryMessages,
-  ERROR_PATTERN,
-  MAX_LINES,
-  type AiContext,
-  type LogLine,
-} from "./aitasks";
 import type { ScriptModal } from "./script-ui";
 import { Mf4View, type Mf4Query } from "./mf4-ui";
 import { openEditable, type EditorHandle, type EditorSnapshot } from "./editor";
@@ -290,6 +278,7 @@ let compactPane: "sidebar" | "inspector" | null = null;
 
 const tabs = new TabStrip(tabsEl, {
   onActivate: (id) => {
+    aiPanel?.cancelPreparation("切换了文档，取样已取消，未发送");
     document.getElementById("jump-panel")?.remove();
     if (extBarDocId !== null) hideExtBar(extBarDocId);
     const changed = modifiedDocs.get(id);
@@ -1807,6 +1796,7 @@ let issues: import("./issueview").IssueWorkspace | undefined;
 const pendingSourceLines = new Map<number, { line: number; point?: RecordPoint; restore?: boolean; current?: () => boolean }>();
 
 function invalidateDocumentTools(id: number, afterEdit = false): void {
+  aiPanel?.cancelPreparation("文档已变化，未发送", id);
   scriptModal?.invalidateSource(id);
   pendingSourceLines.delete(id);
   invalidateCan(id);
@@ -4680,6 +4670,7 @@ function removeDocument(docId: number): void {
   queries?.drop(docId);
   tables?.drop(docId);
   issues?.drop(docId);
+  aiPanel?.cancelPreparation("文档已关闭，未发送", docId);
   pendingSourceLines.delete(docId);
   refreshPanels(); // after the maps drop, so a closed doc leaves the sidebar
   void docClose(docId).catch(() => {}); // release the shell-side doc (I5)
@@ -4907,236 +4898,53 @@ function singleLineSelection(text: string): string | undefined {
   return text.length <= 32_768 && !/[\r\n]/.test(text) ? text : undefined;
 }
 
-// ---- AI log scenarios (opt-in egress; AI is off by default) -----------------
-// The panel only renders; the context is sliced here from the CURRENT view so
-// the pre-send notice states exactly how many lines leave the machine. Nothing
-// is read from disk beyond the visible/selected excerpt.
+// ---- Local preparation and review before sending a file excerpt --------------
 
-/** Lines of surrounding context sent with "explain selected lines". */
-const AI_CONTEXT_PAD = 3;
-
-/** A locally detectable reason the AI turn cannot run (no selection, no query,
- *  view not ready). Shown in the panel transcript, never sent anywhere. */
-class BlockedReason extends Error {}
-
-/** Fetch these 0-based indices as 1-based `LogLine`s (skips unreadable ones). */
-async function loadLogLines(docId: number, indices: number[]): Promise<LogLine[]> {
-  const res = await docLinesAt(docId, indices);
-  if (res.lines.some((line) => line.sourceBytes != null)) {
-    throw new BlockedReason("所选范围含超长行，无法发送完整内容，请缩小范围");
-  }
-  const byIndex = new Map(res.lines.map((l) => [l.index, l.text]));
-  const out: LogLine[] = [];
-  for (const i of indices) {
-    const text = byIndex.get(i);
-    if (text !== undefined) out.push({ line: i + 1, text });
-  }
-  return out;
-}
-
-/** Selection + context from the editor, or the list's click selection. */
-async function buildExplainContext(docId: number, st: DocState): Promise<AiContext> {
-  const editor = editors.get(docId);
-  if (editor) {
-    const view = editor.view;
-    const sel = view.state.selection.main;
-    if (sel.empty) {
-      throw new BlockedReason("请先在编辑器中选中要解释的日志行");
-    }
-    const from = view.state.doc.lineAt(sel.from).number;
-    const to = view.state.doc.lineAt(sel.to).number;
-    const first = Math.max(1, from - AI_CONTEXT_PAD);
-    const last = Math.min(view.state.doc.lines, to + AI_CONTEXT_PAD, first + MAX_LINES);
-    const lines: LogLine[] = [];
-    for (let n = first; n <= last; n++) lines.push({ line: n, text: view.state.doc.line(n).text });
-    return buildExplainMessages({
-      path: st.path,
-      from,
-      to,
-      totalLines: view.state.doc.lines,
-      lines,
-      isLog: isLogDocument(st.path),
-    });
-  }
-
-  const list = lists.get(docId);
-  if (!list) {
-    throw new BlockedReason("当前视图不支持该操作");
-  }
-  const sel = list.selectedLines();
-  if (!sel) {
-    throw new BlockedReason("请先点击列表中的日志行（Shift+点击可扩选）");
-  }
-  // One extra line lets clampLines report truncation without expanding a
-  // million-line selection or bringing hidden records back into the sample.
-  const indices = list.sampleSelection(AI_CONTEXT_PAD, MAX_LINES + 1);
-  const lines = await loadLogLines(docId, indices);
-  if (lines.length === 0) {
-    throw new BlockedReason("选中行尚未索引完成，请稍后再试");
-  }
-  return buildExplainMessages({
-    path: st.path,
-    from: sel.from + 1,
-    to: sel.to + 1,
-    totalLines: st.totalLines,
-    lines,
-    isLog: isLogDocument(st.path),
-  });
-}
-
-/**
- * Run the broad error matcher through `search_run` and keep the first
- * `MAX_LINES` unique lines. The scan is cancelled once the sample is full, so
- * the prompt must disclose that the hit count is a floor (`truncated`).
- */
-function scanErrorLines(
-  docId: number,
-): Promise<{ lines: number[]; unique: number; truncated: boolean }> {
-  return new Promise((resolve, reject) => {
-    const seen = new Set<number>();
-    const ordered: number[] = [];
-    let reqId: number | null = null;
-    let settled = false;
-    const settle = (truncated: boolean): void => {
-      if (settled) return;
-      settled = true;
-      resolve({ lines: ordered.slice().sort((x, y) => x - y), unique: seen.size, truncated });
-    };
-    void searchRun({
-      docId,
-      pattern: ERROR_PATTERN,
-      mode: "regex",
-      caseSensitive: false,
-      onBatch: (batch) => {
-        for (const m of batch) {
-          if (seen.has(m.line)) continue;
-          seen.add(m.line);
-          ordered.push(m.line);
-          if (ordered.length >= MAX_LINES) break;
-        }
-        if (ordered.length >= MAX_LINES) {
-          if (reqId !== null) void searchCancel(reqId).catch(() => {});
-          settle(true);
-        }
-      },
-      onDone: () => settle(false),
-    })
-      .then((id) => {
-        reqId = id;
-        if (settled) void searchCancel(id).catch(() => {}); // cap hit before the id arrived
-      })
-      .catch((err) => {
-        if (settled) return;
-        settled = true;
-        reject(err);
-      });
-  });
-}
-
-/** "归纳错误模式" — error-like lines only, capped and disclosed. */
-async function buildErrorContext(docId: number, st: DocState): Promise<AiContext> {
-  aiPanel?.setStatus("正在扫描错误/警告行…");
-  const scan = await scanErrorLines(docId);
-  if (scan.lines.length === 0) {
-    throw new BlockedReason("未扫描到错误/警告行");
-  }
-  const lines = await loadLogLines(docId, scan.lines);
-  return buildErrorMessages({
-    path: st.path,
-    pattern: ERROR_PATTERN,
-    lines,
-    hitCount: scan.unique,
-    totalLines: st.totalLines,
-    truncated: scan.truncated,
-  });
-}
-
-/** Human-readable description of the applied query's conditions. */
-function describeQuery(q: QuerySpec): string[] {
-  const out = q.conditions.map((c) => {
-    const mode = c.mode === "exclude" ? "排除" : "包含";
-    const kind = c.kind === "regex" ? "（正则）" : "";
-    return `${mode}${kind}「${c.text}」`;
-  });
-  if (q.matchAny) out.unshift("包含条件只需满足任一项，排除条件均生效");
-  const t = q.time;
-  if (t) {
-    const bounds = [t.from ? `从 ${t.from}` : "", t.to ? `到 ${t.to}` : ""].filter(Boolean).join("，");
-    out.push(
-      `时间轴：提取「${t.extractPattern}」（${t.format}）${bounds ? "，" + bounds : ""}${
-        t.keepWhenNoTs ? "，无时间戳行保留" : ""
-      }`,
-    );
-  }
-  if (q.lineFrom !== undefined || q.lineTo !== undefined) {
-    out.push(`行号范围：${q.lineFrom ?? 1}–${q.lineTo ?? "末行"}`);
-  }
-  return out;
-}
-
-/** "按查询条件总结" — the applied query plus a bounded sample of its hits. */
-async function buildQueryContext(docId: number, st: DocState): Promise<AiContext> {
-  const result = queries?.result(docId);
-  if (!result?.hits.matches.length) {
-    throw new BlockedReason("尚无查询命中，请先在查询面板应用条件");
-  }
-  const { spec: q, hits: { matches: hits } } = result;
-  const indices = Array.from({ length: Math.min(MAX_LINES, hits.length) }, (_, i) => hits.at(i));
-  const doc = editors.get(docId)?.view.state.doc;
-  const lines = doc ? indices.map((i) => ({ line: i + 1, text: doc.line(i + 1).text }))
-    : await loadLogLines(docId, indices);
-  return buildQueryMessages({
-    path: st.path,
-    conditions: describeQuery(q),
-    caseSensitive: q.caseSensitive,
-    hitCount: hits.length,
-    totalLines: st.totalLines,
-    lines,
-  });
-}
-
-/** Entry point behind the composer's mode selector and the palette commands.
- *  `note` is optional free text typed alongside a scenario mode. */
 async function runAiScenario(kind: AiScenario, note?: string): Promise<void> {
   showAiPanel();
-  const a = tabs.active();
-  if (!a) {
-    aiPanel?.reportBlocked("请先打开一个文档");
-    return;
-  }
-  const docId = a.info.docId;
-  const st = docStates.get(docId);
-  if (!st) {
-    aiPanel?.reportBlocked("文档未就绪");
-    return;
-  }
+  const panel = aiPanel;
+  if (!panel || panel.isBusy) return;
   if (!aiConfig?.enabled) {
-    // Explicit unavailable state: guidance card + inline reason, never silent.
-    aiPanel?.reportBlocked("AI 未启用：请先在 AI 设置中开启并填写接口");
+    panel.reportBlocked("AI 未启用：请先在 AI 设置中开启并填写接口");
+    return;
+  }
+  const docId = tabs.active()?.info.docId;
+  const st = docId === undefined ? undefined : docStates.get(docId);
+  if (!st || docId === undefined) {
+    panel.reportBlocked("请先打开一个文档");
     return;
   }
   if (kind !== "explain" && !isLogDocument(st.path)) {
-    aiPanel?.reportBlocked("当前文件不是日志：该动作仅适用于日志文件");
+    panel.reportBlocked("归纳错误与总结查询适用于日志文件");
     return;
   }
-  if (aiPanel?.isBusy === true) {
-    aiPanel?.reportBlocked("AI 正在回复中，请稍候…");
-    return;
-  }
-  try {
-    let ctx: AiContext;
-    if (kind === "explain") ctx = await buildExplainContext(docId, st);
-    else if (kind === "errors") ctx = await buildErrorContext(docId, st);
-    else ctx = await buildQueryContext(docId, st);
-    if (note) {
-      const last = ctx.messages[ctx.messages.length - 1];
-      if (last?.role === "user") last.content += `\n\n补充要求：${note}`;
-    }
-    aiPanel?.runScenario(ctx);
-  } catch (err) {
-    if (err instanceof BlockedReason) aiPanel?.reportBlocked(err.message);
-    else reportError(err);
-  }
+  const editor = editors.get(docId);
+  const list = lists.get(docId);
+  const query = queries?.result(docId);
+  const doc = editor?.view.state.doc;
+  const range = editor?.view.state.selection.main;
+  const selected = list?.selectedLines();
+  const subset = list?.visibleSubset();
+  const source = {
+    docId, editor, list, query, path: st.path, revision: st.revision, encoding: st.encoding,
+    totalLines: indexing.has(docId) ? null : st.totalLines,
+  };
+  const current = () => {
+    const now = docStates.get(docId);
+    if (tabs.active()?.info.docId !== docId || !now || now.path !== source.path ||
+        now.revision !== source.revision || now.encoding !== source.encoding ||
+        editors.get(docId) !== editor || lists.get(docId) !== list || editor?.view.state.doc !== doc) return false;
+    if (kind === "query") return query === queries?.result(docId);
+    if (kind !== "explain") return true;
+    if (editor && range) return editor.view.state.selection.main.eq(range);
+    const sel = list?.selectedLines();
+    return subset === list?.visibleSubset() && selected?.from === sel?.from && selected?.to === sel?.to;
+  };
+  await panel.prepareScenario(docId, async (signal, status) => {
+    const { prepareExcerpt } = await import("./aiscenario");
+    if (!current()) throw new Error("文档或选区已变化，未发送");
+    return prepareExcerpt(source, kind, note, signal, status);
+  }, current, note);
 }
 
 /** Inline Ctrl+G box shared by the editable and virtual views. */
@@ -5400,6 +5208,7 @@ function openAiSettings(): void {
   aiModalOpen = true;
   openAiSettingsModal({
     onSaved: (cfg) => {
+      aiPanel?.cancelPreparation("AI 设置已变化，未发送");
       aiConfig = cfg;
       if (aiBtn) {
         aiBtn.title = cfg.enabled ? `AI 助手：${cfg.model}` : "AI 助手（默认关闭）";

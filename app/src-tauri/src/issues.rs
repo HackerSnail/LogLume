@@ -1,11 +1,16 @@
 //! Offline issue reports. The WebView owns the bounded group list after a
 //! successful scan. Export that snapshot in the user's current filter order.
+pub mod sample;
+
 use crate::dto::{ExportProgress, IpcError};
 use crate::export_file::{reject_open_target, ExportFile};
 use crate::input::DocLines;
 use crate::query::Request;
 use crate::state::AppDocs;
-use lumelog_core::issues::{Analyzer, Counts, Group, Grouping, Level, Report, MAX_GROUPS};
+use lumelog_core::filter::LineFilter;
+use lumelog_core::issues::{
+    Analyzer, Candidate, Counts, Group, Grouping, Level, Report, MAX_GROUPS,
+};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -74,12 +79,69 @@ pub struct Summary {
     first_ungrouped: Option<u64>,
 }
 
+/// Both full reports and bounded samples scan the same decoded records.
+/// A sample can stop on the first extra candidate without reading the suffix.
+fn analyze(
+    lines: &mut DocLines,
+    analyzer: &mut Analyzer,
+    filter: Option<&LineFilter>,
+    end: u64,
+    mut progress: impl FnMut(u64, u64, Counts),
+    mut keep_going: impl FnMut(u64, &str, Candidate) -> bool,
+) -> Result<Counts, IpcError> {
+    let total = lines.bytes();
+    let mut last = Instant::now();
+    let mut next = 256 * 1024;
+    let mut bytes = 0;
+    progress(0, total, analyzer.counts());
+    while let Some(line) = lines.next_record()? {
+        let candidate = analyzer.observe(line.number, line.body(), line.invalid, filter);
+        bytes = line.end;
+        if bytes >= next {
+            next = bytes.saturating_add(256 * 1024);
+            if last.elapsed() >= Duration::from_millis(40) {
+                progress(bytes, total, analyzer.counts());
+                last = Instant::now();
+            }
+        }
+        if candidate.is_some_and(|hit| !keep_going(line.number, line.body(), hit))
+            || line.number >= end
+        {
+            break;
+        }
+    }
+    let c = analyzer.counts();
+    progress(bytes, total, c);
+    Ok(c)
+}
+
+fn reporter(
+    id: u64,
+    on_progress: Channel<ExportProgress>,
+    cancel: &AtomicBool,
+) -> impl FnMut(u64, u64, Counts) + '_ {
+    move |bytes, total, c: Counts| {
+        if on_progress
+            .send(ExportProgress {
+                request_id: id,
+                bytes,
+                total,
+                scanned: c.scanned,
+                written: c.matched(),
+            })
+            .is_err()
+        {
+            cancel.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
 fn scan(
     docs: &AppDocs,
     mut query: Request,
     grouping: &str,
     cancel: Arc<AtomicBool>,
-    mut progress: impl FnMut(u64, u64, Counts),
+    progress: impl FnMut(u64, u64, Counts),
     mut send: impl FnMut(Batch) -> Result<(), IpcError>,
 ) -> Result<Summary, IpcError> {
     let grouping = match grouping {
@@ -93,28 +155,15 @@ fn scan(
     let end = query.line_to.unwrap_or(u64::MAX);
     let doc = docs.get(query.doc_id).ok_or_else(stale)?;
     let mut lines = DocLines::capture(doc, Some(query.take_input()), Some(cancel.clone()))?;
-    let total = lines.bytes();
     let mut analyzer = Analyzer::new(Level::Warn, grouping, false);
-    let mut last = Instant::now();
-    let mut next = 256 * 1024;
-    let mut bytes = 0;
-    progress(0, total, analyzer.counts());
-    while let Some(line) = lines.next_record()? {
-        analyzer.observe(line.number, line.body(), line.invalid, filter);
-        bytes = line.end;
-        if bytes >= next {
-            next = bytes.saturating_add(256 * 1024);
-            if last.elapsed() >= Duration::from_millis(40) {
-                progress(bytes, total, analyzer.counts());
-                last = Instant::now();
-            }
-        }
-        if line.number >= end {
-            break;
-        }
-    }
-    let c = analyzer.counts();
-    progress(bytes, total, c);
+    let c = analyze(
+        &mut lines,
+        &mut analyzer,
+        filter,
+        end,
+        progress,
+        |_, _, _| true,
+    )?;
     let stopped = || cancel.load(Ordering::Relaxed);
     let mut batches = 0;
     let mut groups = 0;
@@ -165,20 +214,7 @@ pub async fn issue_run(
             query,
             &grouping,
             cancel.clone(),
-            |bytes, total, c| {
-                if on_progress
-                    .send(ExportProgress {
-                        request_id: id,
-                        bytes,
-                        total,
-                        scanned: c.scanned,
-                        written: c.matched(),
-                    })
-                    .is_err()
-                {
-                    cancel.store(true, Ordering::Relaxed);
-                }
-            },
+            reporter(id, on_progress, &cancel),
             |batch| on_batch.send(batch).map_err(worker_error),
         )
     })
