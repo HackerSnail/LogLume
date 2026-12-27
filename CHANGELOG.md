@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-27 — 插件结果按列筛选、精确排序、跨页勾选和提取
+
+**Files:** `app/frontend/src/{parserpanel,parser-results,parser-job,parser.worker,parser-tools,keymap,main}.ts`、`parser-tools.css`、`{parser-results,parser-tools}.test.ts`、`app/frontend/package{,-lock}.json`、`README.md`、`docs/features.md`。
+**Why:** JS 和 Wasm 插件原先只能看结果并点行返回，无法整理后复用。增加命令面板入口、放大与关闭、列/行号/数值/正则及空值筛选，后台可停止，保留上次结果。原始序号索引保证长计数器精确比较、同值稳定、重排后能定位源行。支持键盘和 Shift 连选、右键同值、复制或提取 TSV（16 MiB），单元格换行不再覆盖相邻行。表头直接由列定义生成，移除唯一使用的 table-core 依赖。文档查看器沿用分页，不显示插件操作。
+**验证:** `npm --prefix app/frontend run build` 和 `npm --prefix app/frontend test` 584 项通过，主包约 742 → 710 kB，仍有 Vite 大包提示。独立 Windows WebView2 + 合成 QuickJS 插件验证 12 万行只绘制 28 行，排序约 0.28 秒，慢正则停止约 31 ms，筛出 3 万行、全选复制含表头共 30001 行，修改源文档后清除结果。另测 16 位相邻计数器、空值、右键、Shift 连选、重排后回跳第 6 行和提取新标签。未在 macOS/Linux 或真实 Wasm 插件上实测。
+
 ## 2026-12-27 — 保存时定位编码损失、保留 UTF-8 副本和可撤销的问号替换
 
 **Files:** `crates/lumelog-core/src/{encoding/mod,doc/save}.rs`、`app/src-tauri/src/{commands,dto}.rs`、`app/frontend/src/{save-flow,save-loss,save-dialog,editor,ipc,main}.ts`、`{save-flow,save-loss,editor}.test.ts`、`styles.css`、`docs/features.md`。

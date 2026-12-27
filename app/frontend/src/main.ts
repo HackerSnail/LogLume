@@ -1082,13 +1082,14 @@ function openTableContextMenu(e: MouseEvent): void {
   const row = target.closest(".can-row") as HTMLElement | null;
   const cell = target.closest(".can-cell") as HTMLElement | null;
   if (!row && !signalCell) return;
-  const cellText = signalCell?.textContent ?? cell?.textContent ?? "";
+  const viewer = !!row?.closest("#viewer-dock");
+  const cellText = signalCell?.textContent ?? (viewer ? cell?.title : cell?.textContent) ?? "";
   const rowText = signalCell
     ? Array.from(signalCell.parentElement?.querySelectorAll("td") ?? [])
         .map((td) => td.textContent ?? "")
         .join("\t")
     : Array.from(row?.querySelectorAll(".can-cell") ?? [])
-        .map((c) => c.textContent ?? "")
+        .map((c) => viewer ? (c as HTMLElement).title : c.textContent ?? "")
         .join("\t");
   const first = row?.querySelector(".can-cell")?.textContent ?? "";
   const lineNumber = Number(row?.dataset.lineNumber ?? first);
@@ -1107,14 +1108,13 @@ function openTableContextMenu(e: MouseEvent): void {
       disabled: rowText === "",
       run: () => copyText(rowText, "已复制整行"),
     },
-    "sep",
-    {
-      label: "在日志中定位",
-      icon: "i-target",
-      disabled: !row || summary || !Number.isInteger(lineNumber) || blfView !== null,
-      run: () => revealSourceLine(lineNumber),
-    },
   ];
+  if (!viewer) rows.push("sep", {
+    label: "在日志中定位",
+    icon: "i-target",
+    disabled: !row || summary || !Number.isInteger(lineNumber) || blfView !== null,
+    run: () => revealSourceLine(lineNumber),
+  });
   if (isFrame && row) {
     const index = Number(row.dataset.frameIndex);
     rows.push({ label: "只看此通道、ID 和帧类型", run: () => canPanel?.focusGroup(index) });
@@ -1826,7 +1826,14 @@ function buildParserDock(): HTMLElement {
   parserRunBtn = mkBtn("解析", "用选中的解析插件解析当前文档", () => void onParserRunClick());
   const reloadBtn = mkBtn("重载插件", "重新扫描 plugins 目录", () => void loadParserPlugins(true));
   const clearBtn = mkBtn("清空", "清空解析结果", () => clearParser("已清空"));
-  bar.append(document.createTextNode("插件 "), parserSel, parserRunBtn, reloadBtn, clearBtn);
+  const expand = mkBtn("放大", "放大或还原解析面板", () => {
+    expand.textContent = dock.classList.toggle("is-large") ? "还原" : "放大";
+  });
+  const close = mkBtn("×", "关闭解析面板", toggleParserDock);
+  close.setAttribute("aria-label", "关闭解析面板");
+  close.className = "parser-close";
+  parserSel.setAttribute("aria-label", "解析插件");
+  bar.append(document.createTextNode("插件 "), parserSel, parserRunBtn, reloadBtn, clearBtn, expand, close);
   const consoleBox = document.createElement("div");
   consoleBox.className = "parser-console";
   consoleBox.style.display = "none";
@@ -1860,6 +1867,11 @@ function ensureParserPanel(): void {
       if (parserOwner !== null) locateRecord(parserOwner, lineNumber);
     },
     onError: e => toastMsg(e),
+    actions: {
+      copy: text => navigator.clipboard.writeText(text),
+      draft: text => newDraft(text, "解析结果.tsv"),
+      toast: toastMsg,
+    },
   });
 }
 
@@ -1889,7 +1901,7 @@ function clearParser(statusText: string): void {
   stopParserRun();
   parserOwner = null;
   parserStore?.clear();
-  parserPanel?.render();
+  parserPanel?.resetRows();
   parserPanel?.setStatus(statusText);
   if (parserConsoleEl) {
     parserConsoleEl.replaceChildren();
@@ -1949,6 +1961,8 @@ async function onParserRunClick(): Promise<void> {
     if (parserJob !== job) return;
     parserJob = undefined;
     setParserBusy(false);
+    parserStore?.clear();
+    parserPanel?.resetRows();
     parserPanel?.setStatus("解析失败");
     reportError(err);
   }
@@ -1961,10 +1975,11 @@ function stopParserRun(): void {
   parserJob = undefined;
   if (job.request !== undefined) void parserCancel(job.request).catch(() => {});
   setParserBusy(false);
-  parserPanel?.setStatus("已停止");
+  parserPanel?.setStatus(`已停止 · 保留已收到的 ${parserStore?.length ?? 0} 行`);
 }
 
 function setParserBusy(busy: boolean): void {
+  parserPanel?.setRunning(busy);
   if (parserRunBtn) parserRunBtn.textContent = busy ? "停止" : "解析";
 }
 
@@ -4897,6 +4912,7 @@ const ACTION_DEFS: ActionDef[] = [
   { id: "sidebar", title: "显示 / 隐藏侧栏", run: () => toggleSidebar() },
   { id: "inspector", title: "显示 / 隐藏文档信息栏", run: () => toggleInspector() },
   { id: "can-panel", title: "报文面板：显示 / 隐藏", run: () => toggleCanDock() },
+  { id: "parser-panel", title: "插件解析为表格：显示 / 隐藏", run: () => toggleParserDock() },
   { id: "can-import", title: "导入 DBC…", run: () => void importDbc() },
   { id: "can-parse", title: "解析当前文档为报文", run: () => void parseActive() },
   { id: "can-snippet", title: "识别选中为报文", run: () => void decodeSelection() },
@@ -5603,9 +5619,6 @@ function runMenuAction(raw: string): void {
       break;
     case "issue-panel":
       void openIssues();
-      break;
-    case "parser-panel":
-      toggleParserDock();
       break;
     case "script":
       openScriptManager();

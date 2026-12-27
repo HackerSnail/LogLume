@@ -1,0 +1,88 @@
+#parser-dock {
+  height: 48%;
+  min-width: 0;
+  container-type: inline-size;
+}
+#parser-dock.is-large { height: 74%; max-height: 74%; }
+#parser-dock :is(.can-host, .canpanel, .can-scroll) { min-width: 0; }
+#parser-dock .can-host { flex-basis: 0; }
+#parser-dock [hidden] { display: none; }
+#parser-dock .can-dockbar,
+.parser-controls,
+.parser-results .can-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  font: var(--fs-12)/1.45 var(--font-ui);
+  flex-wrap: nowrap;
+  padding: 4px 8px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  white-space: nowrap;
+}
+#parser-dock :is(.can-dockbar, .parser-controls) :is(input, select, button) {
+  padding: 0 6px;
+  height: 25px;
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-size: var(--fs-12);
+}
+#parser-dock .can-src { max-width: min(260px, 36%); }
+#parser-dock .can-dockbar button:first-of-type { background: var(--accent-soft); color: var(--accent); }
+#parser-dock .can-dockbar .parser-close { font-size: 17px; margin-left: auto; }
+.parser-controls {
+  border-block: 1px solid var(--border-soft);
+  background: var(--bg);
+}
+.parser-controls select:first-child { max-width: 160px; }
+#parser-dock .parser-controls input[type="search"] {
+  font-family: var(--font-mono);
+  flex: 1 1 176px;
+  min-width: 94px;
+  max-width: 340px;
+}
+.parser-controls [data-action="copy"] { margin-left: auto; }
+.parser-controls button:is(.is-active, [aria-pressed="true"]) {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+.parser-results .can-toolbar { padding-block: 3px; }
+.parser-results .can-status {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.parser-tally { font-variant-numeric: tabular-nums; color: var(--text); }
+.parser-results input[type="checkbox"] { justify-self: center; margin: 0; }
+.parser-results .can-thead {
+  background: var(--bg-panel);
+  border-width: 1px;
+}
+.parser-results .can-hrow { height: 25px; }
+.parser-results .can-hrow button {
+  text-align: left;
+  color: var(--fg);
+  background: transparent;
+  height: 100%;
+  min-width: 0;
+  font: inherit;
+  border: 0;
+  border-left: 1px solid var(--border);
+  border-radius: 0;
+  white-space: nowrap;
+}
+.parser-results .can-hrow button:not(:disabled):hover { background: var(--hover); }
+.parser-results .can-hrow button:focus-visible { outline-offset: -2px; }
+.parser-results button[data-sort="ascending"]::after { content: " ↑"; color: var(--accent); }
+.parser-results button[data-sort="descending"]::after { content: " ↓"; color: var(--accent); }
+.parser-results .can-row.checked { background: var(--accent-soft); }
+.parser-results .can-row.current { outline: 1px solid var(--accent); outline-offset: -1px; }
+.parser-results .can-row .can-cell[data-column="-1"] { color: var(--accent); font-variant-numeric: tabular-nums; }
+.parser-results .can-row .can-cell { white-space: pre; }
+@container (max-width: 650px) {
+  .parser-controls select:first-child { max-width: 100px; }
+  #parser-dock .can-dockbar, .parser-controls { gap: 3px; }
+  #parser-dock :is(.can-dockbar, .parser-controls) :is(input, select, button) { padding-inline: 4px; }
+  #parser-dock .parser-console { max-height: 44px; }
+}

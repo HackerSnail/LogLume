@@ -1,12 +1,8 @@
-// ParserPanel: generic table for parser-plugin rows (plugin interface,
-// increment 2). Trimmed from CanPanel: dynamic columns (from the plugin's
-// declared `columns`), no filter/expand/format toggles. Rows stream in through
-// a `RowStore` the caller owns; only the visible ± buffer window paints, the
-// same strategy as listview/canpanel. Row click reports the row's 1-based
-// source line for the editor jump. CSS reuses the `can-*` classes so both
-// tables stay visually identical.
-
-import { createTable, getCoreRowModel, type ColumnDef, type Table, type TableState } from "@tanstack/table-core";
+// The plugin dock and document viewer share a virtual grid. Only the parser
+// uses the filter/sort controls and actionable source-line column.
+import { ParserTools, type ParserActions } from "./parser-tools";
+import { cellAt, clipboardLine } from "./parser-results";
+import { showContextMenu } from "./contextmenu";
 import type { ParserRow } from "./ipc";
 import { visibleWindow, ROW_HEIGHT } from "./listview";
 import { VirtualScroll } from "./virtualscroll";
@@ -49,16 +45,17 @@ export interface ParserPanelOpts {
   onRowActivate(lineNumber: number): void;
   /** Surfaces a render-time problem in Chinese (never throws into the host). */
   onError(e: string): void;
+  actions?: ParserActions;
 }
 
 export class ParserPanel {
   private store: RowStore | null = null;
   private columns: ParserColumnSpec[] = [];
-  private baseState: TableState | null = null;
+  private tools?: ParserTools;
 
   private cachedRev = -1;
   private cachedCols: ParserColumnSpec[] | null = null;
-  private cachedTable: Table<ParserRow> | null = null;
+
   private lastFirst = -1;
   private lastLast = -1;
   private forceRepaint = false;
@@ -105,6 +102,7 @@ export class ParserPanel {
 
   destroy(): void {
     this.destroyed = true;
+    this.tools?.cancel();
     this.scroll.destroy();
     this.root.remove();
   }
@@ -148,32 +146,39 @@ export class ParserPanel {
     this.root.append(toolbar, scroller);
     host.append(this.root);
     this.scroll = new VirtualScroll(scroller, this.spacer, ROW_HEIGHT, () => this.render(), this.thead);
+    if (this.opts.actions) {
+      const tools: ParserTools = this.tools = new ParserTools(this.opts.actions, {
+        repaint: () => { this.forceRepaint = true; this.render(); },
+        focus: () => scroller.focus({ preventScroll: true }),
+        pageSize: () => Math.max(1, Math.floor(this.scroll.height / ROW_HEIGHT) - 1),
+        reveal: i => {
+          this.scroll.update(tools.count * ROW_HEIGHT);
+          this.scroll.revealRow(i);
+          this.forceRepaint = true;
+          this.render();
+        },
+        activate: this.opts.onRowActivate,
+      });
+      this.root.classList.add("parser-results");
+      toolbar.prepend(tools.tally);
+      toolbar.before(tools.controls);
+      scroller.addEventListener("keydown", e => {
+        if (e.target === scroller) tools.keydown(e);
+      }, true);
+      scroller.addEventListener("contextmenu", e => this.rowMenu(e));
+    }
   }
 
-  // ---- column model (table-core) --------------------------------------------
+  setRunning(running: boolean): void {
+    this.tools?.setRunning(running);
+    this.forceRepaint = true;
+    this.render();
+  }
 
-  private table(rows: readonly ParserRow[]): Table<ParserRow> {
-    const columns: ColumnDef<ParserRow>[] = [
-      { id: "line", header: "行号", accessorFn: (r) => String(r.line) },
-      ...this.columns.map(
-        (c, i): ColumnDef<ParserRow> => ({
-          id: c.key,
-          header: c.label,
-          accessorFn: (r) => r.cells[i] ?? "",
-        }),
-      ),
-    ];
-    const base = {
-      data: rows as ParserRow[],
-      columns,
-      getCoreRowModel: getCoreRowModel(),
-      onStateChange: () => {},
-      renderFallbackValue: null,
-    };
-    if (this.baseState === null) {
-      this.baseState = createTable<ParserRow>({ ...base, state: {} as TableState }).initialState;
-    }
-    return createTable<ParserRow>({ ...base, state: this.baseState });
+  resetRows(): void {
+    if (this.store) this.tools?.bind(this.store.all(), this.columns);
+    this.forceRepaint = true;
+    this.render();
   }
 
   // ---- rendering ------------------------------------------------------------
@@ -202,12 +207,13 @@ export class ParserPanel {
     const dataChanged =
       rev !== this.cachedRev || this.columns !== this.cachedCols;
     if (dataChanged) {
-      this.cachedTable = this.table(store ? store.all() : []);
-      this.renderHeader(this.cachedTable);
+      if (this.cachedCols !== this.columns) this.renderHeader();
+      this.tools?.bind(store?.all() ?? [], this.columns);
       this.cachedRev = rev;
       this.cachedCols = this.columns;
     }
-    const n = store ? store.length : 0;
+    if (this.tools && (this.forceRepaint || dataChanged)) this.refreshHeader(this.tools);
+    const n = this.tools?.count ?? store?.length ?? 0;
     this.scroll.update(Math.max(n, 1) * ROW_HEIGHT);
     const { first, last } = visibleWindow(this.scroll.top, this.scroll.height, n, ROW_HEIGHT, 16);
     this.rowsBox.style.transform = `translateY(${this.scroll.position(first * ROW_HEIGHT)}px)`;
@@ -219,42 +225,130 @@ export class ParserPanel {
     }
   }
 
-  private renderHeader(table: Table<ParserRow>): void {
-    const width = 84 + 130 * this.columns.length;
-    const widths = this.columns.length ? `84px repeat(${this.columns.length}, minmax(130px, 1fr))` : "1fr";
+  private renderHeader(): void {
+    const tools = this.tools;
+    const width = (tools ? 116 : 84) + 130 * this.columns.length;
+    const widths = (tools ? "32px " : "") + "84px " +
+      (this.columns.length ? `repeat(${this.columns.length}, minmax(130px, 1fr))` : "");
     this.bodyScroller.style.setProperty("--parser-width", width + "px");
     this.bodyScroller.style.setProperty("--parser-cols", widths);
-    this.thead.textContent = "";
     const hrow = document.createElement("div");
     hrow.className = "can-hrow";
-    for (const header of table.getFlatHeaders()) {
-      const cell = document.createElement("div");
-      cell.className = "can-cell";
-      const def = header.column.columnDef.header;
-      cell.textContent = typeof def === "string" ? def : header.column.id;
-      hrow.append(cell);
+    if (tools) {
+      const all = document.createElement("input");
+      all.type = "checkbox";
+      all.className = "parser-all";
+      all.title = "全选当前结果 / 取消勾选";
+      all.setAttribute("aria-label", all.title);
+      all.onchange = () => tools.toggleAll(all.checked);
+      hrow.append(all);
     }
-    this.thead.append(hrow);
+    ["行号", ...this.columns.map(c => c.label)].forEach((label, i) => {
+      const column = i - 1;
+      const cell = document.createElement(tools ? "button" : "div");
+      cell.className = "can-cell";
+      cell.textContent = label;
+      cell.title = label;
+      if (tools) {
+        cell.dataset.column = String(column);
+        cell.title += " · 点击升序、降序或恢复原序，Shift 点击按文本排序";
+        cell.onclick = e => tools.sortBy(column, e.shiftKey);
+      }
+      hrow.append(cell);
+    });
+    this.thead.replaceChildren(hrow);
+  }
+
+  private refreshHeader(tools: ParserTools): void {
+    const all = this.thead.querySelector<HTMLInputElement>(".parser-all")!;
+    all.disabled = tools.locked || !tools.count;
+    all.checked = tools.all;
+    all.indeterminate = tools.some && !tools.all;
+    this.thead.querySelectorAll<HTMLButtonElement>("button").forEach(btn => {
+      const state = tools.sort?.column === Number(btn.dataset.column)
+        ? tools.sort.descending ? "descending" : "ascending" : "none";
+      if (btn.dataset.sort !== state) btn.dataset.sort = state;
+      btn.disabled = tools.locked || !tools.count;
+    });
+  }
+
+  private rowMenu(e: MouseEvent): void {
+    const tools = this.tools;
+    const target = e.target as Element;
+    const row = target.closest<HTMLElement>(".can-row");
+    if (!tools || !row) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const index = Number(row.dataset.rowIndex);
+    const source = tools.row(index);
+    if (!source) return;
+    const col = Number(target.closest<HTMLElement>(".can-cell")?.dataset.column ?? -1);
+    const value = cellAt(source, col);
+    const copy = (text: string) => void this.opts.actions?.copy(text).catch(() => this.opts.onError("复制失败"));
+    const revision = this.store?.revision;
+    const current = () => this.store?.revision === revision && tools.row(index) === source;
+    const text = clipboardLine([String(source.line), ...this.columns.map((_, i) => cellAt(source, i))]);
+    showContextMenu(e.clientX, e.clientY, [
+      { label: "复制单元格", icon: "i-copy", run: () => copy(value) },
+      { label: "复制整行", icon: "i-copy", run: () => copy(text) },
+      { label: tools.checked(index) ? "取消勾选本行" : "勾选本行", disabled: tools.locked,
+        run: () => { if (current()) tools.toggle(index, false); } },
+      { label: "只看相同值", disabled: tools.locked, run: () => { if (current()) tools.only(col, value); } },
+      "sep",
+      { label: "在原文中定位", icon: "i-target",
+        run: () => { if (current()) this.opts.onRowActivate(source.line); } },
+    ]);
   }
 
   private paintRows(rows: readonly ParserRow[], first: number, last: number): void {
     this.rowsBox.textContent = "";
     const frag = document.createDocumentFragment();
     for (let i = first; i < last; i++) {
-      const r = rows[i];
+      const tools = this.tools;
+      const r = tools ? tools.row(i) : rows[i];
       if (!r) continue;
       const row = document.createElement("div");
       row.className = "can-row";
       row.dataset.rowIndex = String(i);
       row.style.top = `${(i - first) * ROW_HEIGHT}px`;
+      if (tools) {
+        const box = document.createElement("input");
+        box.type = "checkbox";
+        box.tabIndex = -1;
+        box.checked = tools.checked(i);
+        box.disabled = tools.locked;
+        box.setAttribute("aria-label", `勾选原文第 ${r.line} 行`);
+        box.onclick = e => {
+          e.stopPropagation();
+          tools.toggle(i, e.shiftKey);
+          this.bodyScroller.focus({ preventScroll: true });
+        };
+        row.append(box);
+        row.classList.toggle("checked", box.checked);
+        row.classList.toggle("current", tools.cursor === i);
+      }
+      let column = -1;
       for (const value of [String(r.line), ...this.columns.map((_, j) => r.cells[j] ?? "")]) {
         const cell = document.createElement("div");
         cell.className = "can-cell";
-        cell.textContent = value === "" ? "–" : value;
+        cell.dataset.column = String(column++);
+        cell.textContent = value === "" ? "–" : value.replace(/\r\n?|\n/g, "↵").replaceAll("\t", "⇥");
         cell.title = value;
         row.append(cell);
       }
-      row.addEventListener("click", () => this.opts.onRowActivate(r.line));
+      row.onclick = e => {
+        if (tools && (e.ctrlKey || e.metaKey || e.shiftKey)) {
+          tools.toggle(i, e.shiftKey);
+          this.bodyScroller.focus({ preventScroll: true });
+          return;
+        }
+        if (tools) {
+          tools.cursor = i;
+          this.forceRepaint = true;
+          this.render();
+        }
+        this.opts.onRowActivate(r.line);
+      };
       frag.append(row);
     }
     this.rowsBox.append(frag);
