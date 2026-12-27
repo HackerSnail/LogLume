@@ -134,3 +134,13 @@ describe("conflictOf", () => {
     expect(conflictOf("Ctrl+J", bindings, "save")).toBeNull();
   });
 });
+
+it("lets the editor and log list share remappable bookmark actions", () => {
+  const original = mergeBindings({});
+  expect(original.accelToAction["Ctrl+F2"]).toBe("bookmark-toggle");
+  expect(original.accelToAction["Shift+F2"]).toBe("bookmark-prev");
+  const custom = mergeBindings({ "bookmark-next": "Ctrl+7", "bookmark-toggle": "" });
+  expect(custom.accelToAction["Ctrl+F2"]).toBeUndefined();
+  expect(custom.accelToAction["F2"]).toBeUndefined();
+  expect(custom.accelToAction["Ctrl+7"]).toBe("bookmark-next");
+});

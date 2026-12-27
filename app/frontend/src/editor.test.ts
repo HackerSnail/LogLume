@@ -528,3 +528,51 @@ describe("line query editor integration", () => {
     } finally { h.destroy(); }
   });
 });
+
+describe("bookmark remapping", () => {
+  it("stays at the start of the original text after an insert and merges duplicate anchors on join", async () => {
+    mockState.text = "abc\ndef\nghi";
+    const handle = await mount("txt");
+    try {
+      handle.loadBookmarkLines([2, 3]);
+      handle.view.dispatch({ changes: { from: 4, insert: "new\nprefix " } });
+      expect(handle.bookmarkLines()).toEqual([3, 4]);
+      expect(bookmarkPositions(handle.view)).toEqual([8, 19]);
+      handle.view.dispatch({ changes: { from: 18, to: 19, insert: "" } });
+      expect(bookmarkPositions(handle.view)).toEqual([8]);
+      handle.toggleBookmark(3);
+      expect(handle.bookmarkLines()).toEqual([]);
+    } finally {
+      handle.destroy();
+      mockState.text = "b\na";
+    }
+  });
+
+  it("follows the original text across separate prefix and newline transactions and undo", async () => {
+    const handle = await mount("txt");
+    handle.loadBookmarkLines([2]);
+    handle.view.dispatch({ changes: { from: 2, insert: "prefix" } });
+    expect(bookmarkPositions(handle.view)).toEqual([2]);
+    handle.view.dispatch({ changes: { from: 8, insert: "\n" } });
+    expect(handle.bookmarkLines()).toEqual([3]);
+    expect(bookmarkPositions(handle.view)).toEqual([9]);
+    undo(handle.view);
+    expect(handle.bookmarkLines()).toEqual([2]);
+    redo(handle.view);
+    expect(handle.bookmarkLines()).toEqual([3]);
+    handle.destroy();
+  });
+
+  it("restores by line when reloading or decoding again and skips the current line on Shift+F2", async () => {
+    const handle = await mount("txt");
+    handle.loadBookmarkLines([1, 2]);
+    handle.replaceText("longer first\nlonger second");
+    expect(bookmarkPositions(handle.view)).toEqual([0, 13]);
+    handle.view.dispatch({ selection: { anchor: 17 } });
+    handle.prevBookmark();
+    expect(handle.view.state.selection.main.head).toBe(0);
+    handle.replaceText("only", [2]);
+    expect(handle.bookmarkLines()).toEqual([]);
+    handle.destroy();
+  });
+});

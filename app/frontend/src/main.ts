@@ -133,7 +133,7 @@ import {
 import { filterCommands, type Command } from "./palette";
 import { showContextMenu, type CtxRow } from "./contextmenu";
 import { isLogDocument } from "./docKind";
-import { parseBookmarkStore, serializeBookmarkStore, type BookmarkStore } from "./bookmarks-store";
+import { BOOKMARK_LIMIT_MESSAGE, parseBookmarkStore, serializeBookmarkStore, type BookmarkStore } from "./bookmarks-store";
 import {
   formatJson,
   formatSql,
@@ -1005,6 +1005,8 @@ function aiMenuItems(isLog: boolean, canExplain: boolean): CtxRow[] {
 
 function openEditorContextMenu(e: MouseEvent, handle: EditorHandle): void {
   const view = handle.view;
+  const contextPos = view.posAtCoords({ x: e.clientX, y: e.clientY });
+  const contextLine = contextPos === null ? undefined : view.state.doc.lineAt(contextPos).number;
   const hasSel = !view.state.selection.main.empty;
   const logDoc = isLogDocument(tabs.active()?.info.path ?? null);
   const copy = (): void => {
@@ -1085,17 +1087,7 @@ function openEditorContextMenu(e: MouseEvent, handle: EditorHandle): void {
         { label: "SQL：排版", run: () => applyFormatter("sql") },
       ],
     },
-    {
-      label: "书签",
-      icon: "i-bookmark",
-      items: [
-        { label: "切换当前行", hint: "Ctrl+F2", run: () => handle.toggleBookmark() },
-        { label: "下一条", hint: "F2", run: () => handle.nextBookmark() },
-        { label: "上一条", hint: "Shift+F2", run: () => handle.prevBookmark() },
-        "sep",
-        { label: "清除全部", run: () => handle.clearBookmarks() },
-      ],
-    },
+    bookmarkMenu(handle, contextLine),
     {
       label: "AI",
       icon: "i-spark",
@@ -1194,6 +1186,7 @@ function openListContextMenu(e: MouseEvent, list: ListView, docId: number): void
       run: () => void recordAction(sel, "export"),
     },
     "sep",
+    bookmarkMenu(list, target === undefined ? undefined : target + 1),
     {
       label: "AI",
       icon: "i-spark",
@@ -1813,8 +1806,8 @@ function resumeSourceLine(id: number): void {
   if (indexing.has(id) && (indexed.get(id) ?? 0) <= pending.line) return;
   requestAnimationFrame(() => {
     if (pendingSourceLines.get(id) !== pending || tabs.active()?.info.docId !== id) return;
+    pendingSourceLines.delete(id);
     if (pending.restore) {
-      pendingSourceLines.delete(id);
       lists.get(id)?.scrollToLine(pending.line - 1);
     } else locateRecord(id, pending.line, pending.point, pending.current);
   });
@@ -3114,6 +3107,7 @@ function onIndexProgress(p: IndexProgress): void {
   if (p.done || p.error) {
     indexing.delete(p.docId);
     ds.totalLines = p.indexedLines;
+    if (!p.error) list.loadBookmarkLines(list.bookmarkLines().filter(n => n <= p.indexedLines));
     resumeSourceLine(p.docId);
     if (p.docId === tabs.active()?.info.docId) {
       status.setReadonly(p.indexedLines);
@@ -3699,12 +3693,45 @@ let bookmarkStore: BookmarkStore = (() => {
   }
 })();
 
-function persistBookmarks(): void {
+function rememberBookmarks(path: string, lines: number[]): void {
+  if (isDraft(path)) return;
+  const current = bookmarkStore[path] ?? [];
+  if (lines.length === current.length && lines.every((value, i) => value === current[i])) return;
+  if (lines.length) bookmarkStore[path] = lines;
+  else delete bookmarkStore[path];
   try {
     localStorage.setItem(BOOKMARK_KEY, serializeBookmarkStore(bookmarkStore));
   } catch {
-    /* storage unavailable: session-only bookmarks */
+    toastMsg("本机存储不可用，书签更改仅在本次运行中保留");
   }
+}
+
+function activeBookmarkView(): EditorHandle | ListView | undefined {
+  const id = tabs.active()?.info.docId;
+  return id === undefined ? undefined : editors.get(id) ?? lists.get(id);
+}
+
+function stepBookmark(back: boolean, view = activeBookmarkView()): void {
+  if (!view) return;
+  if (!(back ? view.prevBookmark() : view.nextBookmark())) {
+    toastMsg(view.bookmarkLines().length ? "当前筛选范围内没有书签" : "当前文档还没有书签");
+  }
+}
+
+function bookmarkMenu(view: EditorHandle | ListView, line?: number): CtxRow {
+  const hints = keymapState.bindings;
+  const empty = view.bookmarkLines().length === 0;
+  return {
+    label: "书签",
+    icon: "i-bookmark",
+    items: [
+      { label: "切换当前行", hint: hints["bookmark-toggle"], run: () => view.toggleBookmark(line) },
+      { label: "下一条", hint: hints["bookmark-next"], disabled: empty, run: () => stepBookmark(false, view) },
+      { label: "上一条", hint: hints["bookmark-prev"], disabled: empty, run: () => stepBookmark(true, view) },
+      "sep",
+      { label: "清除全部", hint: hints["bookmark-clear"], disabled: empty, run: () => view.clearBookmarks() },
+    ],
+  };
 }
 
 function activeEditor() {
@@ -4099,7 +4126,7 @@ async function reloadDocFromDisk(docId: number, path: string, discard?: EditorSn
       if (handle && content) {
         const scroll = handle.view.scrollDOM.scrollTop;
         const sel = handle.view.state.selection.main;
-        handle.replaceText(content.text);
+        handle.replaceText(content.text, bookmarkStore[ds.path] ?? []);
         handle.markSaved(handle.snapshot(), info.eol, content.text);
         const len = handle.view.state.doc.length;
         handle.view.dispatch({
@@ -4109,6 +4136,7 @@ async function reloadDocFromDisk(docId: number, path: string, discard?: EditorSn
         tabs.refreshDirty(docId);
       } else if (list) {
         const scroll = list.scrollTop();
+        list.loadBookmarkLines((bookmarkStore[path] ?? []).filter(n => n <= total));
         list.invalidate(false);
         list.setView(null, false, false);
         list.clearSelection();
@@ -4176,7 +4204,10 @@ async function mountDoc(info: DocInfo, path: string): Promise<void> {
     path,
     wrap: editorWrapOn,
     unsaved: isDraft(path),
-    onDirty: () => tabs.refreshDirty(info.docId),
+    onDirty: () => {
+      tabs.refreshDirty(info.docId);
+      if (editorRef && !editorRef.isDirty()) rememberBookmarks(state.path, editorRef.bookmarkLines());
+    },
     onEdit: () => {
       if (!editorRef) return;
       invalidateDocumentTools(info.docId, true);
@@ -4193,13 +4224,11 @@ async function mountDoc(info: DocInfo, path: string): Promise<void> {
       // a wrong-encoding file must stay discoverable while it is open.
       state.invalid = n;
     },
-    // Plan 38: bookmarks survive document close, keyed by file path.
+    // Dirty-buffer line numbers only apply to disk once that version is saved.
     onBookmarksChanged: (lines) => {
-      if (isDraft(state.path)) return;
-      if (lines.length === 0) delete bookmarkStore[state.path];
-      else bookmarkStore[state.path] = lines;
-      persistBookmarks();
+      if (editorRef && !editorRef.isDirty()) rememberBookmarks(state.path, lines);
     },
+    onBookmarkLimit: () => toastMsg(BOOKMARK_LIMIT_MESSAGE),
   });
   if (docStates.get(info.docId) !== previous) {
     handle.destroy();
@@ -4251,6 +4280,13 @@ function mountList(info: DocInfo, path: string): void {
         updateInspector(info.docId);
       }
     },
+    onBookmarksChanged: (lines) => rememberBookmarks(path, lines),
+    onBookmarkHint: toastMsg,
+    onBookmarkJump: (line) => locateRecord(info.docId, line, { column: 1, length: 0 }, () => {
+      const subset = list.visibleSubset();
+      return lists.get(info.docId) === list && list.bookmarkLines().includes(line) &&
+        (!subset || subset.has(line - 1));
+    }),
     onSubsetChange: () => logFindBars.get(info.docId)?.scopeChanged(),
     onLocationMismatch: () => toastMsg("此行内容与查找结果不同，请重新查找"),
     onInspectLine: (line) => void recordAction(recordSnapshot(info.docId, [[line, line]], 1), "inspect"),
@@ -4263,6 +4299,7 @@ function mountList(info: DocInfo, path: string): void {
   });
   followStates.set(info.docId, { on: false, paused: false });
   if (info.totalLines === null) indexing.add(info.docId);
+  list.loadBookmarkLines((bookmarkStore[path] ?? []).filter(n => info.totalLines === null || n <= total));
   lists.set(info.docId, list);
   tabs.add({ docId: info.docId, path }, list);
   syncStatus(info.docId);
@@ -4321,6 +4358,7 @@ async function saveDocument(docId: number, saveAs = false): Promise<boolean> {
     }
     if (docStates.get(docId) !== ds || editors.get(docId) !== handle) return false;
     const snapshot = handle.snapshot();
+    const marks = handle.bookmarkLines();
     const request = {
       docId, text: snapshot.doc.toString(), path: target,
       encoding: ds.encoding, eol: snapshot.eol, expectedRevision: ds.revision,
@@ -4353,7 +4391,7 @@ async function saveDocument(docId: number, saveAs = false): Promise<boolean> {
       report = await docSave({ ...request, force: true });
     }
     if (docStates.get(docId) !== ds || editors.get(docId) !== handle) return false;
-    afterSave(docId, handle, ds, snapshot, report, target);
+    afterSave(docId, handle, ds, snapshot, report, target, marks);
     return !handle.isDirty();
   } catch (err) {
     reportError(err);
@@ -4374,6 +4412,7 @@ function afterSave(
   snapshot: EditorSnapshot,
   report: SaveReportJson,
   target: string,
+  marks: number[],
 ): void {
   const prevPath = ds.path;
   const info = report.info;
@@ -4390,13 +4429,10 @@ function afterSave(
   ds.eol = handle.eol();
   ds.totalLines = handle.view.state.doc.lines;
   indexed.set(docId, info.totalLines ?? info.lineCountEstimate);
+  rememberBookmarks(target, handle.isDirty() ? marks : handle.bookmarkLines());
   if (prevPath !== target) {
     closedFiles.forget(target);
     tabs.rename(docId, target);
-    const bookmarks = handle.bookmarkLines();
-    if (bookmarks.length) bookmarkStore[target] = bookmarks;
-    else delete bookmarkStore[target];
-    persistBookmarks();
     if ((ds.syntax ?? "auto") === "auto") applyMode(docId, "auto");
     saveSession();
     void refreshRecent();
@@ -4493,7 +4529,7 @@ async function changeEncoding(label: string): Promise<void> {
     if (handle && content) {
       const selection = handle.view.state.selection.main;
       const scroll = handle.view.scrollDOM.scrollTop;
-      handle.replaceText(content.text);
+      handle.replaceText(content.text, bookmarkStore[ds.path] ?? []);
       handle.setEol(ds.eol);
       handle.markSaved(handle.snapshot(), ds.eol, content.text);
       const len = handle.view.state.doc.length;
@@ -4504,6 +4540,7 @@ async function changeEncoding(label: string): Promise<void> {
       tabs.refreshDirty(docId);
       cancelRecovery(docId);
     } else if (list) {
+      list.loadBookmarkLines((bookmarkStore[ds.path] ?? []).filter(n => n <= total));
       list.invalidate(false);
       list.setView(null, false, false);
       list.clearSelection();
@@ -4967,7 +5004,7 @@ function openJumpPrompt(): void {
     const state = handle?.view.state;
     return state
       ? { current: state.doc.lineAt(state.selection.main.head).number, total: state.doc.lines }
-      : { current: (list?.topLine() ?? 0) + 1, total: docStates.get(id)?.totalLines ?? 0 };
+      : { current: list?.findStartLine() ?? 1, total: docStates.get(id)?.totalLines ?? 0 };
   };
   const panel = document.createElement("div");
   panel.id = "jump-panel";
@@ -5018,6 +5055,7 @@ function openJumpPrompt(): void {
     } else {
       pendingSourceLines.delete(id);
       list?.revealLine(target.line - 1);
+      list?.selectLine(target.line - 1);
     }
     close();
   };
@@ -5053,6 +5091,10 @@ const ACTION_DEFS: ActionDef[] = [
   { id: "fif-next", title: "下一处目录查找结果", run: () => stepDirectoryResult(1) },
   { id: "fif-prev", title: "上一处目录查找结果", run: () => stepDirectoryResult(-1) },
   { id: "jump", title: "跳转到行…", run: () => openJumpPrompt() },
+  { id: "bookmark-toggle", title: "书签：切换当前行", run: () => activeBookmarkView()?.toggleBookmark() },
+  { id: "bookmark-next", title: "书签：下一条", run: () => stepBookmark(false) },
+  { id: "bookmark-prev", title: "书签：上一条", run: () => stepBookmark(true) },
+  { id: "bookmark-clear", title: "书签：清除全部", run: () => activeBookmarkView()?.clearBookmarks() },
   { id: "palette", title: "命令面板", run: () => openPalette() },
   {
     id: "close",
@@ -5336,10 +5378,6 @@ function buildCommands(): Command[] {
     { id: "fmt-sql", title: "SQL：排版", run: () => applyFormatter("sql") },
     { id: "find-current", title: "在当前文档中查找…", hint: "Ctrl+F", run: () => openDocumentFind() },
     { id: "replace-preview", title: "查找并替换（预览）…", run: () => openReplacePreview() },
-    { id: "bookmark-toggle", title: "书签：切换当前行", run: () => activeEditor()?.toggleBookmark() },
-    { id: "bookmark-next", title: "书签：下一条", run: () => activeEditor()?.nextBookmark() },
-    { id: "bookmark-prev", title: "书签：上一条", run: () => activeEditor()?.prevBookmark() },
-    { id: "bookmark-clear", title: "书签：清除全部", run: () => activeEditor()?.clearBookmarks() },
     {
       id: "macro-start",
       title: "宏：开始录制",
@@ -5664,7 +5702,7 @@ function registerShortcuts(): void {
     else if (action === "query") openQueryPanel();
     else if (action === "quick-open") void quickOpen();
     else if (action === "reopen") void reopenTab();
-    else if (action?.startsWith("tab-")) {
+    else if (action?.startsWith("tab-") || action?.startsWith("bookmark-")) {
       if (document.querySelector(".palette-overlay")) return;
       ACTION_DEFS.find(def => def.id === action)?.run();
     }

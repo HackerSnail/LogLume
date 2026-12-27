@@ -2570,12 +2570,38 @@ html[data-tauri-platform="mac"] .win-btns {
   left: 0;
   z-index: 1;
   background: var(--bg);
-  min-width: calc(var(--line-digits, 5) * 1ch + 20px);
-  padding: 0 12px 0 8px;
+  min-width: calc(var(--line-digits, 5) * 1ch + 32px);
+  padding: 0 12px 0 20px;
   text-align: right;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
   user-select: none;
+}
+.list-bookmark {
+  position: absolute;
+  inset: 0 auto 0 1px;
+  width: 18px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+}
+.list-bookmark::before, .cm-bookmark-marker::before,
+.cm-bookmark-gutter .cm-gutterElement:empty:hover::before {
+  content: "";
+  width: 8px;
+  height: 10px;
+  clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 74%, 0 100%);
+  background: currentColor;
+}
+.list-bookmark[aria-pressed="false"]::before { opacity: 0; }
+.list-row:hover .list-bookmark[aria-pressed="false"]::before { opacity: .27; }
+.list-row .list-bookmark:hover::before { opacity: .8; }
+.list-row.list-bookmarked:not(.list-sel):not(.list-flash) {
+  background: color-mix(in srgb, var(--accent) 7%, transparent);
 }
 .list-text {
   flex: 1 1 auto;
@@ -2877,15 +2903,20 @@ html[data-tauri-platform="mac"] .win-btns {
 }
 /* Bookmarks (Plan 28): dedicated gutter + line background. */
 .cm-bookmark-gutter {
-  width: 14px;
-}
-.cm-bookmark-marker {
+  width: 16px;
   color: var(--accent);
-  font-size: 10px;
-  line-height: 1;
-  display: block;
-  margin-top: 2px;
+  cursor: pointer;
 }
+.cm-bookmark-gutter .cm-gutterElement, .cm-bookmark-marker {
+  display: grid;
+  justify-items: center;
+  align-content: start;
+  color: var(--accent);
+}
+.cm-bookmark-marker, .cm-bookmark-gutter .cm-gutterElement:empty:hover::before {
+  margin-top: 4px;
+}
+.cm-bookmark-gutter .cm-gutterElement:empty:hover::before { opacity: .5; }
 .cm-bookmarked-line {
   background: color-mix(in srgb, var(--accent) 7%, transparent);
 }

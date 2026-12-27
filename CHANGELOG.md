@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-27 — 只读大日志书签与编辑器跨会话修复
+
+**Files:** `app/frontend/src/{bookmarks-store,editor,keymap,listview,main}.ts`、`styles.css`、`{bookmarks-store,editor,keymap,listview-dom}.test.ts`、`app/src-tauri/src/menu.rs`、`README.md`、`docs/features.md`。
+**Why:** 原先只读视图没有书签，编辑器 Ctrl+F2 绕开保存回调且书签栏未刷新。现在两种视图可点行号旁书签栏、用右键、命令面板或自定义快捷键操作。只看查询结果时在可见书签中循环，行查询定位与跳行选中对应原行。索引完成前保留已有的远处书签。编辑中跟随原文字位，合并行去重，重载按行恢复，成功保存时才持久化变动后的行号。每文档 2000 条，超限与存储失败提示。
+**验证:** `cargo test --locked --workspace` 670 通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings`、`npm --prefix app/frontend run build`、`npm --prefix app/frontend test` 516 项通过，含菜单契约、换行分步输入与撤销、稀疏结果和未索引占位行。Windows WebView2 复现快捷键重开丢失后验证恢复，鼠标、键盘、未保存放弃、保存与另存为均通过。300 万行日志重开跳回第 2500001 行，筛选后只在 11、21 行循环，隐藏项保留。未在 macOS 操作原生菜单，外部改动按行号恢复，不追踪文件外部的内容移动。
+
 ## 2026-12-27 — 助手可中断网络等待、识别中断回复并保护另存文件
 
 **Files:** `app/src-tauri/src/ai.rs`、`ai/transport.rs`、`ai/transport/{decoder,tests}.rs`、`ai/reply.rs`、`app/src-tauri/Cargo.toml`、`Cargo.lock`、`app/frontend/src/aipanel{,.test}.ts`、`ipc.ts`、`ipc-doc.test.ts`、`docs/features.md`。

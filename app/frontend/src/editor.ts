@@ -65,6 +65,7 @@ import {
   type LanguageSupport,
 } from "@codemirror/language";
 import { loadAllText, type DocInfo } from "./ipc";
+import { BOOKMARKS_PER_DOC_MAX, cleanBookmarks } from "./bookmarks-store";
 import { autoModeId, autoModeIdForPath, resolveLanguage, type ModeId } from "./language";
 import {
   applyLineOp,
@@ -132,16 +133,26 @@ function spotToRange(state: EditorState, spot: CursorSpot): { from: number; to: 
 
 /** Sorted char-offset anchors; follows edits via change mapping. */
 const setBookmarks = StateEffect.define<readonly number[]>();
-const bookmarksPos = StateField.define<readonly number[]>({
-  create: () => [],
+interface BookmarkAnchors {
+  anchors: readonly number[];
+  starts: ReadonlySet<number>;
+}
+const bookmarksPos = StateField.define<BookmarkAnchors>({
+  create: () => ({ anchors: [], starts: new Set() }),
   update(value, tr) {
-    let v = value.map((p) => tr.changes.mapPos(p));
-    for (const e of tr.effects) if (e.is(setBookmarks)) v = [...e.value];
-    return v;
+    const replacement = tr.effects.find((effect) => effect.is(setBookmarks));
+    if (!replacement && (!tr.docChanged || !value.anchors.length)) return value;
+    // Keep the original character as the anchor. If a prefix is typed and
+    // Enter follows in a separate transaction, the bookmark follows the text.
+    // Two anchors on a joined line draw one marker but can split again on undo.
+    const anchors = replacement?.value ?? [...new Set(value.anchors.map(p => tr.changes.mapPos(p, 1)))];
+    const starts = new Set<number>();
+    for (const p of anchors) starts.add(tr.newDoc.lineAt(p).from);
+    return { anchors, starts };
   },
 });
 const bookmarkDeco = EditorView.decorations.compute([bookmarksPos], (state) => {
-  const bms = state.field(bookmarksPos, false) ?? [];
+  const bms = [...state.field(bookmarksPos).starts];
   const deco: DecorationSet = Decoration.set(
     bms.map((pos) => Decoration.line({ class: "cm-bookmarked-line" }).range(pos)),
     true,
@@ -152,21 +163,27 @@ class BookmarkMarker extends GutterMarker {
   toDOM() {
     const span = document.createElement("span");
     span.className = "cm-bookmark-marker";
-    span.textContent = "●";
+    span.title = "移除行书签";
     return span;
   }
 }
 const bookmarkMarker = new BookmarkMarker();
-const bookmarkGutter = gutter({
-  class: "cm-bookmark-gutter",
-  lineMarker: (view, line, _other) =>
-    (view.state.field(bookmarksPos, false) ?? []).includes(line.from) ? bookmarkMarker : null,
-});
-
-function toggleBookmarkCmd(view: EditorView): boolean {
-  const pos = view.state.doc.lineAt(view.state.selection.main.head).from;
-  view.dispatch({ effects: setBookmarks.of(bookmarkToggle(view.state.field(bookmarksPos), pos)) });
-  return true;
+function bookmarkGutter(toggle: (line: number) => void) {
+  return gutter({
+    class: "cm-bookmark-gutter",
+    renderEmptyElements: true,
+    lineMarker: (view, line) =>
+      view.state.field(bookmarksPos).starts.has(line.from) ? bookmarkMarker : null,
+    lineMarkerChange: (u) => u.startState.field(bookmarksPos) !== u.state.field(bookmarksPos),
+    domEventHandlers: {
+      mousedown(view, line, event) {
+        if ((event as MouseEvent).button !== 0) return false;
+        toggle(view.state.doc.lineAt(line.from).number);
+        view.focus();
+        return true;
+      },
+    },
+  });
 }
 
 function jumpBookmark(view: EditorView, pos: number): boolean {
@@ -179,12 +196,12 @@ function jumpBookmark(view: EditorView, pos: number): boolean {
 }
 
 function nextBookmarkCmd(view: EditorView): boolean {
-  const b = bookmarkNext(view.state.field(bookmarksPos), view.state.selection.main.head);
+  const b = bookmarkNext(bookmarkPositions(view), view.state.doc.lineAt(view.state.selection.main.head).from);
   return b === null ? false : jumpBookmark(view, b);
 }
 
 function prevBookmarkCmd(view: EditorView): boolean {
-  const b = bookmarkPrev(view.state.field(bookmarksPos), view.state.selection.main.head);
+  const b = bookmarkPrev(bookmarkPositions(view), view.state.doc.lineAt(view.state.selection.main.head).from);
   return b === null ? false : jumpBookmark(view, b);
 }
 
@@ -201,7 +218,7 @@ function bookmarkAnchorsToLines(state: EditorState, anchors: readonly number[]):
 
 /** Read-only bookmark anchors (sorted char offsets) — test/inspection hook. */
 export function bookmarkPositions(view: EditorView): readonly number[] {
-  return view.state.field(bookmarksPos, false) ?? [];
+  return [...view.state.field(bookmarksPos).starts];
 }
 
 /** CodeMirror Text is immutable. Capture it without flattening large buffers. */
@@ -224,7 +241,7 @@ export interface EditorHandle {
   /** CodeMirror normalized a bare CR into a line break missing from the file index. */
   normalizedLines(): boolean;
   /** Replace the whole buffer (encoding re-decode re-render); marks dirty. */
-  replaceText(text: string): void;
+  replaceText(text: string, bookmarkLines?: number[]): void;
   /** Reconfigure only the language extension — keeps undo history + scroll. */
   setMode(mode: ModeId | null): void;
   setEol(eol: string): void;
@@ -243,8 +260,8 @@ export interface EditorHandle {
   zoomFont(delta: number): void;
   /** Back to the base font size. */
   fontReset(): void;
-  /** Bookmark the cursor line (Plan 28); no-op if already bookmarked. */
-  toggleBookmark(): void;
+  /** Toggle the cursor line or the specified 1-based line. */
+  toggleBookmark(line?: number): void;
   /** Jump to the next/previous bookmark (wraparound); false when none. */
   nextBookmark(): boolean;
   prevBookmark(): boolean;
@@ -299,6 +316,7 @@ export interface OpenEditableOpts {
   onInvalid?: (count: number) => void;
   /** Bookmarks changed (toggle/clear) → current 1-based lines (Plan 38). */
   onBookmarksChanged?: (lines: number[]) => void;
+  onBookmarkLimit?: () => void;
   /** Active cursor count changed (1 = single cursor, N = multi-cursor). */
   onCursors?: (count: number) => void;
 }
@@ -378,6 +396,20 @@ export async function openEditable(opts: OpenEditableOpts): Promise<EditorHandle
       suppressCapture = false;
     }
   };
+  const toggleBookmark = (line?: number): void => {
+    const state = view.state;
+    const pos = line === undefined ? state.doc.lineAt(state.selection.main.head).from : state.doc.line(line).from;
+    const { anchors, starts } = state.field(bookmarksPos);
+    if (anchors.length >= BOOKMARKS_PER_DOC_MAX && !starts.has(pos)) {
+      opts.onBookmarkLimit?.();
+      return;
+    }
+    const next = starts.has(pos)
+      ? anchors.filter(anchor => state.doc.lineAt(anchor).from !== pos)
+      : bookmarkToggle(anchors, pos);
+    view.dispatch({ effects: setBookmarks.of(next) });
+    opts.onBookmarksChanged?.(bookmarkAnchorsToLines(view.state, next));
+  };
   const view = new EditorView({
     state: buildState(
       text,
@@ -389,6 +421,7 @@ export async function openEditable(opts: OpenEditableOpts): Promise<EditorHandle
       opts.wrap ?? false,
       onDocChanged,
       {
+        toggleBookmark,
         capture: (tr) => {
           if (suppressCapture || macro === null || macro.length >= MACRO_MAX_OPS) return;
           // Backspace must replay as a backward delete, not a forward one.
@@ -568,9 +601,13 @@ export async function openEditable(opts: OpenEditableOpts): Promise<EditorHandle
       if (eol === before.eol) eol = saved.eol;
       refreshDirty();
     },
-    replaceText: (next: string) => {
+    replaceText: (next, lines) => {
+      const state = view.state;
+      const text = state.toText(next);
+      const marks = lines ?? bookmarkAnchorsToLines(state, state.field(bookmarksPos).anchors);
       view.dispatch({
-        changes: { from: 0, to: view.state.doc.length, insert: next },
+        changes: { from: 0, to: state.doc.length, insert: text },
+        effects: setBookmarks.of(cleanBookmarks(marks, text.lines).map((n) => text.line(n).from)),
       });
     },
     setMode: (mode: ModeId | null) => {
@@ -617,10 +654,7 @@ export async function openEditable(opts: OpenEditableOpts): Promise<EditorHandle
       zoom.size = FONT_BASE;
       view.dispatch({ effects: fontConf.reconfigure(fontTheme(zoom.size)) });
     },
-    toggleBookmark: () => {
-      toggleBookmarkCmd(view);
-      opts.onBookmarksChanged?.(bookmarkAnchorsToLines(view.state, view.state.field(bookmarksPos)));
-    },
+    toggleBookmark,
     nextBookmark: () => nextBookmarkCmd(view),
     prevBookmark: () => prevBookmarkCmd(view),
     clearBookmarks: () => {
@@ -628,12 +662,9 @@ export async function openEditable(opts: OpenEditableOpts): Promise<EditorHandle
       opts.onBookmarksChanged?.([]);
     },
     bookmarkLines: () =>
-      bookmarkAnchorsToLines(view.state, view.state.field(bookmarksPos, false) ?? []),
+      bookmarkAnchorsToLines(view.state, bookmarkPositions(view)),
     loadBookmarkLines: (lines) => {
-      const anchors = [...new Set(lines)]
-        .filter((n) => Number.isInteger(n) && n >= 1 && n <= view.state.doc.lines)
-        .sort((a, b) => a - b)
-        .map((n) => view.state.doc.line(n).from);
+      const anchors = cleanBookmarks(lines, view.state.doc.lines).map((n) => view.state.doc.line(n).from);
       view.dispatch({ effects: setBookmarks.of(anchors) });
     },
     startRecording: () => {
@@ -854,6 +885,7 @@ function buildState(
   wrap: boolean,
   onDocChanged: () => void,
   tools: {
+    toggleBookmark(line: number): void;
     capture(tr: Transaction): void;
     captureMove(tr: Transaction): void;
     captureSelect(tr: Transaction): void;
@@ -884,11 +916,8 @@ function buildState(
       highlightSelectionMatches(),
       bookmarksPos,
       bookmarkDeco,
-      bookmarkGutter,
+      bookmarkGutter(tools.toggleBookmark),
       keymap.of([
-        { key: "F2", run: nextBookmarkCmd },
-        { key: "Shift-F2", run: prevBookmarkCmd },
-        { key: "Ctrl-F2", run: toggleBookmarkCmd },
         // Word moves/deletes ride the same commands as defaultKeymap (spec §2):
         // the hooks only record while a macro recording is active.
         { key: "Mod-ArrowLeft", mac: "Alt-ArrowLeft", run: () => tools.wordMove("word-left", cursorGroupLeft), shift: selectGroupLeft, preventDefault: true },

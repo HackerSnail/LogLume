@@ -101,6 +101,12 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         )?)
         .item(&mi(app, "menu:jump", "跳转到行…", Some("CmdOrCtrl+G"))?)
         .separator()
+        // WebView handles the configurable F2 bindings.
+        .item(&mi(app, "menu:bookmark-toggle", "切换当前行书签", None)?)
+        .item(&mi(app, "menu:bookmark-next", "下一条书签", None)?)
+        .item(&mi(app, "menu:bookmark-prev", "上一条书签", None)?)
+        .item(&mi(app, "menu:bookmark-clear", "清除当前文档书签", None)?)
+        .separator()
         .item(&mi(app, "menu:replace-preview", "查找并替换（预览）…", None)?)
         .item(&mi(app, "menu:fif", "在文件中查找…", Some("CmdOrCtrl+Shift+H"))?)
         .item(&mi(app, "menu:fif-next", "下一处目录查找结果", Some("F4"))?)

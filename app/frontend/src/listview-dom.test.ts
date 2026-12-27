@@ -166,6 +166,7 @@ describe("whole-row selection", () => {
     expect(view.root.querySelectorAll(".list-context")).toHaveLength(4);
     expect(view.root.querySelectorAll(".list-query-match")).toHaveLength(2);
     view.scrollToHit(1);
+    expect(view.selectedLines()).toEqual({ from: 6, to: 6 });
     expect(view.topLine()).toBe(6);
     view.setView(hits, false, true);
     await Promise.resolve();
@@ -261,6 +262,81 @@ describe("read-only column navigation", () => {
     view.revealLine(1, 0, { column: 4, length: 2, expected: "ok" });
     expect(view.root.querySelector(".list-point")).toBeNull();
     expect(view.root.querySelector("b")).toBeNull();
+    view.destroy();
+  });
+});
+
+describe("source bookmarks in read-only logs", () => {
+  it("paints on async load and toggles by marker without clobbering selection or viewing a line", async () => {
+    const change = vi.fn();
+    const inspect = vi.fn();
+    const view = new ListView({
+      docId: 1, totalLines: () => 3, indexedLines: () => 3,
+      loadWindow: async () => ({ first: 0, lines: ["a", "b", "c"], invalidCount: 0 }),
+      onBookmarksChanged: change, onInspectLine: inspect,
+    });
+    view.loadBookmarkLines([2, 2, -1]);
+    await Promise.resolve();
+    const marker = view.root.querySelector<HTMLButtonElement>("[data-line='1'] button.list-bookmark")!;
+    expect(marker.getAttribute("aria-pressed")).toBe("true");
+    expect(marker.closest(".list-gutter")?.textContent).toBe("2");
+    view.selectLine(0);
+    marker.click();
+    marker.dispatchEvent(new MouseEvent("click", { detail: 2, bubbles: true }));
+    marker.dispatchEvent(new MouseEvent("dblclick", { detail: 2, bubbles: true }));
+    expect(inspect).not.toHaveBeenCalled();
+    expect(change.mock.calls).toEqual([[[]]]);
+    expect(view.selectionRanges()?.ranges).toEqual([[0, 0]]);
+    expect(marker.getAttribute("aria-pressed")).toBe("false");
+    expect(view.root.querySelector(".list-bookmarked")).toBeNull();
+    view.destroy();
+  });
+
+  it("cycles only within a sparse query and restores all marks when the filter is removed", async () => {
+    const { view } = list(Array.from({ length: 40 }, (_, i) => String(i + 1)));
+    Object.defineProperty(view.root, "clientHeight", { value: 240 });
+    view.loadBookmarkLines([40, 3, 10, 15]);
+    view.setView([2, 14, 30, 39].map(line => ({ line, ranges: [] })), true, true);
+    await Promise.resolve();
+    const selected = () => view.selectedLines()?.from;
+    expect(view.root.querySelectorAll(".list-bookmarked")).toHaveLength(3);
+    view.selectLine(4);
+    expect(selected()).toBe(14);
+    view.nextBookmark();
+    expect(selected()).toBe(39);
+    view.nextBookmark();
+    expect(selected()).toBe(2);
+    view.prevBookmark();
+    expect(selected()).toBe(39);
+    view.toggleBookmark();
+    expect(view.bookmarkLines()).toEqual([3, 10, 15]);
+    view.setView([], true, true);
+    expect(view.nextBookmark()).toBe(false);
+    view.toggleBookmark();
+    view.setView(null, false, true);
+    expect(view.bookmarkLines()).toEqual([3, 10, 15]);
+    view.selectLine(2);
+    view.nextBookmark();
+    expect(selected()).toBe(9);
+    view.clearBookmarks();
+    expect(view.prevBookmark()).toBe(false);
+    view.destroy();
+  });
+
+  it("keeps saved marks beyond the partial index but refuses to mark placeholder rows", () => {
+    const jump = vi.fn();
+    const hint = vi.fn();
+    const view = new ListView({
+      docId: 16, totalLines: () => 3_000_000, indexedLines: () => 1,
+      loadWindow: async () => ({ first: 0, lines: ["a"], invalidCount: 0 }),
+      onBookmarkJump: jump, onBookmarkHint: hint,
+    });
+    view.loadBookmarkLines([1, 3_200_000]);
+    view.toggleBookmark(2);
+    expect(hint).toHaveBeenCalledOnce();
+    expect(view.bookmarkLines()).toEqual([1, 3_200_000]);
+    expect(view.nextBookmark()).toBe(true);
+    expect(jump).toHaveBeenCalledWith(3_200_000);
     view.destroy();
   });
 });

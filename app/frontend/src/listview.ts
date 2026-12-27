@@ -16,6 +16,8 @@
 
 import type { TabView } from "./tabs";
 import { columnOffset } from "./jump";
+import { bookmarkNext, bookmarkPrev, bookmarkToggle } from "./editorops";
+import { BOOKMARKS_PER_DOC_MAX, BOOKMARK_LIMIT_MESSAGE, cleanBookmarks } from "./bookmarks-store";
 import type { RecordPoint } from "./recordindex";
 import { VirtualScroll } from "./virtualscroll";
 import { QueryHits } from "./queryindex";
@@ -54,6 +56,9 @@ export interface ListViewOpts {
   onLocationMismatch?: () => void;
   onSubsetChange?: () => void;
   onCopySelection?: (numbered: boolean) => void;
+  onBookmarksChanged?: (lines: number[]) => void;
+  onBookmarkJump?: (line: number) => void;
+  onBookmarkHint?: (message: string) => void;
 }
 
 /** True when the viewport is within `threshold` px of the bottom (0 max => true). */
@@ -163,6 +168,7 @@ export class ListView implements TabView {
   // ---- whole-row selection ----
   private selAnchor: number | null = null;
   private selHead: number | null = null;
+  private marks = new Set<number>(); // 1-based source lines, in ascending order
 
   constructor(opts: ListViewOpts) {
     this.opts = opts;
@@ -191,7 +197,16 @@ export class ListView implements TabView {
 
     this.scroll = new VirtualScroll(this.root, this.spacer, ROW_HEIGHT, (moved) => this.onScroll(moved), undefined, opts.followEnd);
     this.rows.addEventListener("mousedown", (e) => this.onRowMouseDown(e));
+    this.rows.addEventListener("click", (e) => {
+      const button = (e.target as Element).closest(".list-bookmark");
+      if (!button) return;
+      const raw = button.closest<HTMLElement>(".list-row")?.dataset.line;
+      if (raw === undefined) return;
+      if (e.detail < 2) this.toggleBookmark(Number(raw) + 1);
+      this.root.focus({ preventScroll: true });
+    });
     this.rows.addEventListener("dblclick", (e) => {
+      if ((e.target as Element).closest("button")) return;
       const gutter = (e.target as Element).closest(".list-gutter");
       const row = gutter?.closest<HTMLElement>(".list-row");
       if (row?.dataset.line !== undefined) this.opts.onInspectLine?.(Number(row.dataset.line));
@@ -288,8 +303,10 @@ export class ListView implements TabView {
 
   /** Select exactly one original 0-based line (right-click targets it). */
   selectLine(line0: number): void {
-    this.selAnchor = line0;
-    this.selHead = line0;
+    if (!this.hasVisibleLines()) return;
+    const target = this.hideNon ? this.lineAtSlot(this.slotForLine(line0)) : line0;
+    this.selAnchor = target;
+    this.selHead = target;
     this.updateSelection();
   }
 
@@ -316,6 +333,71 @@ export class ListView implements TabView {
   private inSelection(line: number): boolean {
     const sel = this.selectedLines();
     return sel !== null && line >= sel.from && line <= sel.to;
+  }
+
+  /** Use source lines even when the active query has hidden most records. */
+  bookmarkLines(): number[] {
+    return [...this.marks];
+  }
+
+  loadBookmarkLines(lines: number[]): void {
+    this.marks = new Set(cleanBookmarks(lines));
+    for (const button of this.rows.querySelectorAll<HTMLButtonElement>(".list-bookmark")) {
+      const row = button.closest<HTMLElement>(".list-row")!;
+      this.paintBookmark(row, button, Number(row.dataset.line));
+    }
+  }
+
+  toggleBookmark(line = this.findStartLine()): void {
+    if (!this.hasVisibleLines()) {
+      this.opts.onBookmarkHint?.("没有可见行，请先调整查询范围");
+      return;
+    }
+    if (!Number.isSafeInteger(line) || line < 1) return;
+    if (!this.marks.has(line)) {
+      if (line > this.opts.indexedLines()) {
+        this.opts.onBookmarkHint?.("该行仍在索引，请稍后再添加书签");
+        return;
+      }
+      if (this.marks.size >= BOOKMARKS_PER_DOC_MAX) {
+        this.opts.onBookmarkHint?.(BOOKMARK_LIMIT_MESSAGE);
+        return;
+      }
+    }
+    const lines = bookmarkToggle(this.bookmarkLines(), line);
+    this.loadBookmarkLines(lines);
+    this.opts.onBookmarksChanged?.(lines);
+  }
+
+  clearBookmarks(): void {
+    this.loadBookmarkLines([]);
+    this.opts.onBookmarksChanged?.([]);
+  }
+
+  nextBookmark(): boolean { return this.walkBookmarks(false); }
+  prevBookmark(): boolean { return this.walkBookmarks(true); }
+
+  private walkBookmarks(back: boolean): boolean {
+    const subset = this.visibleSubset();
+    const lines = this.bookmarkLines().filter(n => !subset || subset.has(n - 1));
+    const at = this.findStartLine();
+    const line = (back ? bookmarkPrev : bookmarkNext)(lines, at);
+    if (line === null) return false;
+    if (this.opts.onBookmarkJump) this.opts.onBookmarkJump(line);
+    else {
+      this.revealLine(line - 1, 2);
+      this.selectLine(line - 1);
+    }
+    this.root.focus({ preventScroll: true });
+    return true;
+  }
+
+  private paintBookmark(row: HTMLElement, button: HTMLButtonElement, index: number): void {
+    const marked = this.marks.has(index + 1);
+    row.classList.toggle("list-bookmarked", marked);
+    button.setAttribute("aria-pressed", String(marked));
+    button.title = `${marked ? "移除" : "添加"}第 ${index + 1} 行书签`;
+    button.setAttribute("aria-label", button.title);
   }
 
   /** Use a visible selection as the starting row, otherwise the viewport. */
@@ -438,6 +520,7 @@ export class ListView implements TabView {
     if (!matches?.length) return;
     const original = matches.at(Math.min(Math.max(0, hitIndex), matches.length - 1));
     this.revealLine(original, before);
+    this.selectLine(original);
   }
 
   /** Bring an absolute (0-based) line into view; keeps it near the top. In
@@ -659,6 +742,12 @@ export class ListView implements TabView {
       row.classList.add(this.hits.matches.has(line) ? "list-query-match" : "list-context");
     }
     gutter.title = "单击选中行，Shift+单击扩选，双击查看全文";
+    const mark = document.createElement("button");
+    mark.type = "button";
+    mark.tabIndex = -1;
+    mark.className = "list-bookmark";
+    this.paintBookmark(row, mark, line);
+    gutter.prepend(mark);
     row.append(gutter);
     const size = this.cache.get(line)?.sourceBytes;
     if (size != null) {

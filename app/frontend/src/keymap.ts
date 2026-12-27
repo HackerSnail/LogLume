@@ -13,6 +13,10 @@ export type ActionId =
   | "fif-next"
   | "fif-prev"
   | "jump"
+  | "bookmark-toggle"
+  | "bookmark-next"
+  | "bookmark-prev"
+  | "bookmark-clear"
   | "palette"
   | "quick-open"
   | "reopen"
@@ -41,6 +45,10 @@ export const ACTION_IDS: ActionId[] = [
   "fif-next",
   "fif-prev",
   "jump",
+  "bookmark-toggle",
+  "bookmark-next",
+  "bookmark-prev",
+  "bookmark-clear",
   "palette",
   "quick-open",
   "reopen",
@@ -71,6 +79,9 @@ export const DEFAULT_BINDINGS: Partial<Record<ActionId, string>> = {
   "fif-next": "F4",
   "fif-prev": "Shift+F4",
   jump: "Ctrl+G",
+  "bookmark-toggle": "Ctrl+F2",
+  "bookmark-next": "F2",
+  "bookmark-prev": "Shift+F2",
   palette: "Ctrl+Shift+P",
   "quick-open": "Ctrl+P",
   reopen: "Ctrl+Shift+T",

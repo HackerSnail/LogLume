@@ -2,7 +2,19 @@
 //! Pure store rules; storage I/O lives in `main.ts`. Line numbers — not char
 //! offsets — survive between sessions because disk edits invalidate offsets.
 
-export const BOOKMARKS_PER_DOC_MAX = 200;
+export const BOOKMARKS_PER_DOC_MAX = 2000;
+export const BOOKMARK_LIMIT_MESSAGE = `每个文档最多保留 ${BOOKMARKS_PER_DOC_MAX} 条书签，请先移除部分书签`;
+
+/** Accept existing v1 entries, including ones beyond a partial file index. */
+export function cleanBookmarks(lines: readonly unknown[], total = Number.MAX_SAFE_INTEGER): number[] {
+  const clean = new Set<number>();
+  for (const line of lines) {
+    if (typeof line !== "number" || !Number.isSafeInteger(line) || line < 1 || line > total) continue;
+    clean.add(line);
+    if (clean.size >= BOOKMARKS_PER_DOC_MAX) break;
+  }
+  return [...clean].sort((a, b) => a - b);
+}
 
 /** path → 1-based line numbers, ascending, deduped. */
 export type BookmarkStore = Record<string, number[]>;
@@ -20,17 +32,11 @@ export function parseBookmarkStore(json: string | null): BookmarkStore {
   } catch {
     return {};
   }
-  if (!raw || typeof raw !== "object") return {};
-  const out: BookmarkStore = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out: BookmarkStore = Object.create(null) as BookmarkStore;
   for (const [path, lines] of Object.entries(raw as Record<string, unknown>)) {
     if (path === "" || !Array.isArray(lines)) continue;
-    const clean: number[] = [];
-    for (const l of lines) {
-      if (typeof l !== "number" || !Number.isInteger(l) || l < 1) continue;
-      if (!clean.includes(l)) clean.push(l);
-      if (clean.length >= BOOKMARKS_PER_DOC_MAX) break;
-    }
-    clean.sort((a, b) => a - b);
+    const clean = cleanBookmarks(lines);
     if (clean.length > 0) out[path] = clean;
   }
   return out;

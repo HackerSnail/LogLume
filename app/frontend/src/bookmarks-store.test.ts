@@ -34,3 +34,10 @@ describe("parseBookmarkStore", () => {
     expect(parseBookmarkStore(serializeBookmarkStore(store))).toEqual(store);
   });
 });
+
+it("only accepts safe line numbers and treats object property names as paths", () => {
+  expect(parseBookmarkStore("[[1,2]]")).toEqual({});
+  const data = parseBookmarkStore('{"__proto__":[1,4], "file":[9007199254740992,3,4.2]}');
+  expect(data["__proto__"]).toEqual([1, 4]);
+  expect(data.file).toEqual([3]);
+});
