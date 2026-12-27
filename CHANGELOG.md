@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-27 — 书签列表、查询批量标记和按上下文提取
+
+**Files:** `app/frontend/src/bookmark-{model,list,view}.ts`、`bookmark-view.css`、`bookmark-{model,view}.test.ts`、`{editor,editor.test,main,keymap,ipc,recordview}.ts`、`app/src-tauri/src/{lib,menu,export_file,selection,ai/reply}.rs`、`README.md`、`docs/features.md`。
+**Why:** 逐个跳书签难以汇总现场片段。Ctrl+Shift+F2 打开虚拟列表，可搜索行首和精确行号、勾选、定位、批量添加查询直接命中、移除与撤销。按原行号合并前后文并排除隐藏行，支持带号复制、提取和导出。编辑器读取未保存快照、保持书签内部锚点、应用当前换行并按 UTF-8 写出。只读使用有界预览和原字节流式导出。共享内存文本导出保护配置和打开文件，选行导出发布前复核标签与源版本。
+**验证:** `cargo test --locked --workspace` 672 通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings`、`npm --prefix app/frontend run build`、`npm --prefix app/frontend test` 537 项通过。Windows WebView2 实测 CRLF、未保存编辑提取、批量撤销、300 万行索引中打开、仅显示 11 和 21 行时前后各 50 行仍只导出两条、双击定位第 2500001 行。2000 个书签仅绘制 19 行，540×355 可用。212992025 字节超长行复制触发限额、导出逐字节相同。未在 macOS/Linux 实测。预览限 320 个 UTF-16 码元，复制、提取和编辑器导出限 16 MiB。
+
 ## 2026-12-27 — 只读大日志书签与编辑器跨会话修复
 
 **Files:** `app/frontend/src/{bookmarks-store,editor,keymap,listview,main}.ts`、`styles.css`、`{bookmarks-store,editor,keymap,listview-dom}.test.ts`、`app/src-tauri/src/menu.rs`、`README.md`、`docs/features.md`。

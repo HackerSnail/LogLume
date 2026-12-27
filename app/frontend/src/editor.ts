@@ -221,6 +221,24 @@ export function bookmarkPositions(view: EditorView): readonly number[] {
   return [...view.state.field(bookmarksPos).starts];
 }
 
+/** A batch can remove a line and later restore it. Keep the original offsets
+ * (including multiple anchors on a joined line) until the editor changes. */
+export function bookmarkBatch(view: EditorView): (lines: number[]) => void {
+  const doc = view.state.doc;
+  const original = new Map<number, number[]>();
+  for (const pos of view.state.field(bookmarksPos).anchors) {
+    const line = doc.lineAt(pos).number;
+    const group = original.get(line);
+    if (group) group.push(pos);
+    else original.set(line, [pos]);
+  }
+  return lines => {
+    if (view.state.doc !== doc) return;
+    const anchors = cleanBookmarks(lines, doc.lines).flatMap(n => original.get(n) ?? [doc.line(n).from]);
+    view.dispatch({ effects: setBookmarks.of(anchors) });
+  };
+}
+
 /** CodeMirror Text is immutable. Capture it without flattening large buffers. */
 export interface EditorSnapshot {
   doc: EditorState["doc"];

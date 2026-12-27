@@ -1,8 +1,6 @@
 //! A saved answer is an export, including when a prior answer already exists.
 use super::IpcError;
-use crate::export_file::{reject_open_target, same_path, ExportFile};
 use crate::state::AppDocs;
-use std::io::Write;
 use std::path::Path;
 
 pub(super) const MAX_BYTES: usize = 2_000_000;
@@ -11,20 +9,7 @@ pub(super) fn save(docs: &AppDocs, config: &Path, path: &Path, text: &str) -> Re
     if text.len() > MAX_BYTES {
         return Err(IpcError::new("too_large", "内容超过 2 MB，无法另存"));
     }
-    if same_path(config, path) {
-        return Err(IpcError::new(
-            "invalid_argument",
-            "不能用回复覆盖应用配置，请另选路径",
-        ));
-    }
-    reject_open_target(docs, u64::MAX, path)?;
-    let mut out = ExportFile::create(config, path)?;
-    out.writer
-        .write_all(text.as_bytes())
-        .map_err(|e| IpcError::new("io", format!("保存回复失败（{e}）")))?;
-    reject_open_target(docs, u64::MAX, path)?;
-    out.finish(false)?;
-    Ok(())
+    crate::export_file::save_text(docs, config, path, text)
 }
 
 #[cfg(test)]

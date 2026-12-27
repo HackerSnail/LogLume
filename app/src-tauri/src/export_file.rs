@@ -5,7 +5,7 @@ use crate::dto::IpcError;
 use lumelog_core::doc::OutputTarget;
 #[cfg(test)]
 use std::fs;
-use std::io::{self, BufWriter};
+use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use tempfile::NamedTempFile;
 
@@ -130,10 +130,56 @@ fn save_partial(mut file: NamedTempFile, target: &Path) -> Result<PathBuf, IpcEr
     Err(IpcError::new("io", "部分结果文件重名过多，未保存"))
 }
 
+/// Text produced in memory has no disk source. Still guard the user's
+/// settings and every open document, including aliases and hard links.
+pub(crate) fn save_text(
+    docs: &crate::state::AppDocs,
+    config: &Path,
+    target: &Path,
+    text: &str,
+) -> Result<(), IpcError> {
+    if text.len() > 16 * 1024 * 1024 {
+        return Err(IpcError::new(
+            "invalid_argument",
+            "生成的文本超过 16 MiB，请缩小范围",
+        ));
+    }
+    if same_path(config, target) {
+        return Err(IpcError::new(
+            "invalid_argument",
+            "不能覆盖应用配置，请另选路径",
+        ));
+    }
+    reject_open_target(docs, u64::MAX, target)?;
+    let mut out = ExportFile::create(config, target)?;
+    out.writer.write_all(text.as_bytes()).map_err(io_error)?;
+    reject_open_target(docs, u64::MAX, target)?;
+    out.finish(false)?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn export_text(
+    app: tauri::AppHandle,
+    path: String,
+    text: String,
+) -> Result<(), IpcError> {
+    use tauri::Manager;
+    tauri::async_runtime::spawn_blocking(move || {
+        save_text(
+            &app.state::<crate::state::AppDocs>(),
+            &crate::commands::config_path(&app)?,
+            Path::new(&path),
+            &text,
+        )
+    })
+    .await
+    .map_err(|_| IpcError::new("io", "导出文本失败"))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
 
     fn staged(path: &Path) -> ExportFile {
         let source = path.with_file_name("source.log");
@@ -156,6 +202,20 @@ mod tests {
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
         staged(&dst).finish(false).unwrap();
         assert_eq!(fs::read(&dst).unwrap(), b"new bytes");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn generated_text_is_bounded_and_preserves_the_previous_file_on_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let docs = crate::state::AppDocs::default();
+        let cfg = dir.path().join("config.toml");
+        let out = dir.path().join("bookmarks.txt");
+        save_text(&docs, &cfg, &out, "中文🚗\r\n12").unwrap();
+        let too_long = "x".repeat(16 * 1024 * 1024 + 1);
+        assert!(save_text(&docs, &cfg, &out, &too_long).is_err());
+        assert_eq!(fs::read_to_string(&out).unwrap(), "中文🚗\r\n12");
+        assert!(save_text(&docs, &cfg, &cfg, "text").is_err());
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 

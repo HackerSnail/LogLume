@@ -539,6 +539,11 @@ export function docSelectionText(selection: RecordSelection, numbered: boolean):
   return call("doc_selection_text", { selection, numbered });
 }
 
+/** A bounded UTF-8 result from the editor or a local tool. */
+export function exportText(path: string, text: string): Promise<void> {
+  return call("export_text", { path, text });
+}
+
 export function docSelectionExport(
   selection: RecordSelection,
   targetPath: string,

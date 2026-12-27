@@ -14,7 +14,7 @@ vi.mock("./ipc", () => ({
   loadAllText: async () => ({ text: mockState.text, invalidCount: 0 }),
 }));
 
-const { openEditable, bookmarkPositions } = await import("./editor");
+const { openEditable, bookmarkBatch, bookmarkPositions } = await import("./editor");
 const { resolveLanguage } = await import("./language");
 
 beforeAll(() => {
@@ -530,6 +530,22 @@ describe("line query editor integration", () => {
 });
 
 describe("bookmark remapping", () => {
+  it("retains joined anchors through batch remove and restore, rejecting a stale batch", async () => {
+    const handle = await mount("txt");
+    try {
+      handle.loadBookmarkLines([1, 2]);
+      handle.view.dispatch({ changes: { from: 1, to: 2, insert: "" } });
+      const apply = bookmarkBatch(handle.view);
+      apply([]);
+      expect(handle.bookmarkLines()).toEqual([]);
+      apply([1]);
+      expect(handle.bookmarkLines()).toEqual([1]);
+      handle.view.dispatch({ changes: { from: 1, insert: "\n" } });
+      apply([]);
+      expect(handle.bookmarkLines()).toEqual([1, 2]);
+    } finally { handle.destroy(); }
+  });
+
   it("stays at the start of the original text after an insert and merges duplicate anchors on join", async () => {
     mockState.text = "abc\ndef\nghi";
     const handle = await mount("txt");

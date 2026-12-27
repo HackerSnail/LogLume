@@ -155,6 +155,7 @@ pub fn run() {
             selection::doc_line_locate,
             selection::doc_selection_text,
             selection::doc_selection_export,
+            export_file::export_text,
             query::export_lines,
             commands::export_cancel,
             commands::export_csv,

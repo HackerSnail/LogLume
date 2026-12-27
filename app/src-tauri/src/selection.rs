@@ -228,6 +228,13 @@ fn export(
     if finished && !cancel.load(Ordering::Relaxed) {
         // A selected range is useful only as a whole. On cancel, dropping the
         // staged file leaves existing destinations and new paths untouched.
+        reject_open_target(docs, selection.doc_id, path)?;
+        let doc = docs.get(selection.doc_id).ok_or_else(changed)?;
+        let doc = doc.lock().map_err(|_| changed())?;
+        if doc.revision() != selection.revision || doc.encoding().as_str() != selection.encoding {
+            return Err(changed());
+        }
+        drop(doc);
         output.finish(false)?;
         return Ok(true);
     }
@@ -370,6 +377,34 @@ mod tests {
         assert!(!result.unwrap());
         assert_eq!(fs::read(&target).unwrap(), b"previous");
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn refuses_a_destination_opened_or_a_source_closed_during_the_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("input.log");
+        let target = dir.path().join("output.log");
+        fs::write(&source, vec![b'A'; 1024 * 1024]).unwrap();
+        fs::write(&target, b"previous").unwrap();
+        for close in [true, false] {
+            let docs = AppDocs::default();
+            let req = register(&docs, &source);
+            let id = req.doc_id;
+            let mut changed = false;
+            let result = export(&docs, req, &target, &AtomicBool::new(false), |n, _| {
+                if n > 0 && !changed {
+                    changed = true;
+                    if close {
+                        docs.remove(id);
+                    } else {
+                        register(&docs, &target);
+                    }
+                }
+            });
+            assert!(changed && result.is_err());
+            assert_eq!(fs::read(&target).unwrap(), b"previous");
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+        }
     }
 
     #[test]

@@ -99,7 +99,7 @@ import { openAiSettingsModal } from "./aisettings";
 import { AiPanel, type AiScenario } from "./aipanel";
 import type { ScriptModal } from "./script-ui";
 import { Mf4View, type Mf4Query } from "./mf4-ui";
-import { openEditable, type EditorHandle, type EditorSnapshot } from "./editor";
+import { bookmarkBatch, openEditable, type EditorHandle, type EditorSnapshot } from "./editor";
 import {
   MACRO_STORE_MAX,
   parseMacros,
@@ -279,6 +279,7 @@ let compactPane: "sidebar" | "inspector" | null = null;
 const tabs = new TabStrip(tabsEl, {
   onActivate: (id) => {
     aiPanel?.cancelPreparation("切换了文档，取样已取消，未发送");
+    if (bookmarkDialog && bookmarkDialog.id !== id) bookmarkDialog.close();
     document.getElementById("jump-panel")?.remove();
     if (extBarDocId !== null) hideExtBar(extBarDocId);
     const changed = modifiedDocs.get(id);
@@ -1791,6 +1792,7 @@ const pendingSourceLines = new Map<number, { line: number; point?: RecordPoint; 
 function invalidateDocumentTools(id: number, afterEdit = false): void {
   aiPanel?.cancelPreparation("文档已变化，未发送", id);
   scriptModal?.invalidateSource(id);
+  if (bookmarkDialog?.id === id) bookmarkDialog.invalidate();
   pendingSourceLines.delete(id);
   invalidateCan(id);
   logFindBars.get(id)?.invalidate();
@@ -3108,6 +3110,10 @@ function onIndexProgress(p: IndexProgress): void {
     indexing.delete(p.docId);
     ds.totalLines = p.indexedLines;
     if (!p.error) list.loadBookmarkLines(list.bookmarkLines().filter(n => n <= p.indexedLines));
+    if (bookmarkDialog?.id === p.docId) {
+      if (p.error) bookmarkDialog.invalidate();
+      else bookmarkDialog.indexed();
+    }
     resumeSourceLine(p.docId);
     if (p.docId === tabs.active()?.info.docId) {
       status.setReadonly(p.indexedLines);
@@ -3131,6 +3137,7 @@ function onIndexProgress(p: IndexProgress): void {
   if (p.docId === tabs.active()?.info.docId && now - lastIndexRefresh >= 120) {
     lastIndexRefresh = now;
     list.refreshTail(previous);
+    if (bookmarkDialog?.id === p.docId) bookmarkDialog.indexed();
   }
 }
 
@@ -3711,6 +3718,53 @@ function activeBookmarkView(): EditorHandle | ListView | undefined {
   return id === undefined ? undefined : editors.get(id) ?? lists.get(id);
 }
 
+let bookmarkDialog: import("./bookmark-view").BookmarkDialog | undefined;
+
+async function openBookmarkList(): Promise<void> {
+  const view = activeBookmarkView();
+  if (!view) { toastMsg("请先打开一个文档"); return; }
+  const id = view.docId;
+  const state = docStates.get(id);
+  if (!state || bookmarkDialog) return;
+  try {
+    const { BookmarkDialog } = await import("./bookmark-view");
+    if (view !== activeBookmarkView() || bookmarkDialog || document.querySelector("dialog[open]")) return;
+    const editor = editors.get(id);
+    const snapshot = editor?.snapshot();
+    const update = editor && bookmarkBatch(editor.view);
+    const list = lists.get(id);
+    const visible = list?.visibleSubset();
+    const revision = state.revision;
+    const matches = queries?.result(id)?.hits.matches;
+    bookmarkDialog = new BookmarkDialog({
+      id, doc: snapshot?.doc, visible, revision, matches, encoding: state.encoding, eol: snapshot?.eol ?? state.eol,
+      path: state.path, name: basenameOf(state.path), lines: view.bookmarkLines(),
+      current: view instanceof ListView ? view.findStartLine()
+        : view.view.state.doc.lineAt(view.view.state.selection.main.head).number,
+      available: () => {
+        const done = !indexing.has(id);
+        return { count: snapshot?.doc.lines ?? Math.max(0, (indexed.get(id) ?? 0) - (done ? 0 : 1)), done };
+      },
+      valid: () => activeBookmarkView() === view && docStates.get(id)?.revision === revision &&
+        (!snapshot || !!editor?.unchanged(snapshot)) && list?.visibleSubset() === visible &&
+        queries?.result(id)?.hits.matches === matches,
+      apply: lines => {
+        if (update) update(lines);
+        else view.loadBookmarkLines(lines);
+        if (!view.isDirty()) rememberBookmarks(state.path, lines);
+      },
+      jump: line => {
+        if (list) {
+          locateRecord(id, line, { column: 1, length: 0 });
+          list.root.focus({ preventScroll: true });
+        } else editors.get(id)?.revealLine(line);
+      },
+      create: newDraft,
+      closed: () => { bookmarkDialog = undefined; },
+    });
+  } catch (err) { reportError(err); }
+}
+
 function stepBookmark(back: boolean, view = activeBookmarkView()): void {
   if (!view) return;
   if (!(back ? view.prevBookmark() : view.nextBookmark())) {
@@ -3725,6 +3779,7 @@ function bookmarkMenu(view: EditorHandle | ListView, line?: number): CtxRow {
     label: "书签",
     icon: "i-bookmark",
     items: [
+      { label: "书签列表…", hint: hints["bookmark-list"], run: () => void openBookmarkList() },
       { label: "切换当前行", hint: hints["bookmark-toggle"], run: () => view.toggleBookmark(line) },
       { label: "下一条", hint: hints["bookmark-next"], disabled: empty, run: () => stepBookmark(false, view) },
       { label: "上一条", hint: hints["bookmark-prev"], disabled: empty, run: () => stepBookmark(true, view) },
@@ -4287,7 +4342,10 @@ function mountList(info: DocInfo, path: string): void {
       return lists.get(info.docId) === list && list.bookmarkLines().includes(line) &&
         (!subset || subset.has(line - 1));
     }),
-    onSubsetChange: () => logFindBars.get(info.docId)?.scopeChanged(),
+    onSubsetChange: () => {
+      logFindBars.get(info.docId)?.scopeChanged();
+      if (bookmarkDialog?.id === info.docId) bookmarkDialog.invalidate();
+    },
     onLocationMismatch: () => toastMsg("此行内容与查找结果不同，请重新查找"),
     onInspectLine: (line) => void recordAction(recordSnapshot(info.docId, [[line, line]], 1), "inspect"),
     onCopySelection: (numbered) => void recordAction(listSnapshot(list), numbered ? "numbered" : "copy"),
@@ -5091,6 +5149,7 @@ const ACTION_DEFS: ActionDef[] = [
   { id: "fif-next", title: "下一处目录查找结果", run: () => stepDirectoryResult(1) },
   { id: "fif-prev", title: "上一处目录查找结果", run: () => stepDirectoryResult(-1) },
   { id: "jump", title: "跳转到行…", run: () => openJumpPrompt() },
+  { id: "bookmark-list", title: "书签列表：查找、复制与提取…", run: () => void openBookmarkList() },
   { id: "bookmark-toggle", title: "书签：切换当前行", run: () => activeBookmarkView()?.toggleBookmark() },
   { id: "bookmark-next", title: "书签：下一条", run: () => stepBookmark(false) },
   { id: "bookmark-prev", title: "书签：上一条", run: () => stepBookmark(true) },

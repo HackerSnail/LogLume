@@ -18,9 +18,9 @@ export function recordName(name: string, selection: RecordSelection): string {
 
 /** A cancelled range has no useful partial result. Wait for the backend to
  * confirm cancellation before closing the progress dialog. */
-export async function saveRecords(selection: RecordSelection, name: string): Promise<string | null> {
+export async function saveRecords(selection: RecordSelection, name: string, valid?: () => boolean): Promise<string | null> {
   const path = await save({ defaultPath: recordName(name, selection) });
-  if (!path) return null;
+  if (!path || (valid && !valid())) return null;
   const controller = new AbortController();
   const dialog = document.createElement("dialog");
   dialog.className = "record-export";
