@@ -86,6 +86,10 @@ export class QueryWorkspace {
     this.tabs.get(id)?.invalidate(afterEdit);
   }
 
+  showSourceLine(id: number, line: number): void {
+    this.tabs.get(id)?.showSourceLine(line);
+  }
+
   result(id: number): QueryResult | undefined { return this.tabs.get(id)?.result; }
 
   cycle(id: number, direction: number): boolean {
@@ -469,6 +473,14 @@ class QueryPanel {
     notice.classList.toggle("q-error", this.error);
     notice.hidden = !notice.textContent;
     this.get("progress").hidden = !this.task;
+  }
+
+  /** An explicit source jump should not silently highlight the nearest match. */
+  showSourceLine(line: number): void {
+    if (!this.result || !this.input("hide").checked || this.result.hits.rows.has(line - 1)) return;
+    this.input("hide").checked = false;
+    this.renderView(false);
+    this.render();
   }
 
   private renderView(jump: boolean, cycleOnly = false): void {

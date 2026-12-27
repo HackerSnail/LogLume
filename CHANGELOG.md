@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-27 — 桌面表格按需读取可见行列，按标签筛选、排序、选区提取和导出
+
+**Files:** `app/src-tauri/src/{table,table/tests,commands,dto,lib,menu}.rs`、`app/frontend/src/{tablemodel,tablemodel.test,tablegrid,tableview,tableview.test,ipc,main,querypanel,querypanel.test}.ts`、`app/frontend/src/tableview.css`、`crates/lumelog-core/src/{csv/index,csv/predicate,bin/lumelog/table}.rs`、`README.md`、`docs/features.md`、`CHANGELOG.md`。
+**Why:** 原表格按行推送全部单元格，列数和行数被截断，插件重载、切标签和停止可能留下错误结果。现在菜单、命令面板、插件入口共用按需加载的表格，桌面和 CLI 共用条件、排序、记录回读和输出规则。编辑内容可直接解析，后端独立游标与会话管理支持后台任务、停止、源文件版本和其他标签目标保护。双向虚拟滚动、固定原行号、异常列定位、可调列宽、矩形选区、复制完整单元格、新建文档、原行号和选列重排可组合使用。隐藏行会先显示再定位，插件请求与完成、切换和清空分开处理。修正大日志列表把底部面板挤成零高度、提示遮住首末行、切标签重置水平滚动和正则报错丢失原因。
+**验证:** Windows WebView2 独立调试窗口配测试文件选择器和剪贴板替身。81 列样本按 3 条记录读取，回跳原行、筛选降序、按 3,1 导出 TSV 逐字节一致，草稿、编辑失效与错误条件保留旧结果通过。UTF-16、4,096 列末格完整复制，切标签恢复原位，拖动列宽和三主题窄面板通过。223,378,013 字节、1,200,001 条记录首屏和末屏位置、回跳第 1,200,002 行、停止刷新保留结果、停止导出保留旧文件、复制超限提示和大整数筛选均通过。`table::tests`、`tableview.test.ts`、`tablemodel.test.ts`、`querypanel.test.ts` 等通过。`cargo test --locked --workspace` 580 通过、1 个手动基准忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings`、前端 `npm run build`、`npm test`（420 项）通过。未测 macOS/Linux、真实系统剪贴板及第三方解析插件。单元格预览 512 字节，复制和提取限 16 MiB，表格取消导出直接丢弃暂存结果。
+
 ## 2026-12-27 — 分隔符表格按完整记录解析，命令行筛选、排序与选列导出
 
 **Files:** `crates/lumelog-core/src/{csv,csv/index,csv/predicate,csv/write,csv/tests,doc/mod,doc/records,doc/source,bin/lumelog,bin/lumelog/filter,bin/lumelog/output,bin/lumelog/table}.rs`、`crates/lumelog-core/tests/{cli_table,cli_smoke}.rs`、`README.md`、`docs/features.md`、`CHANGELOG.md`。

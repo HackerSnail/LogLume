@@ -88,7 +88,6 @@ import {
   type AiConfigView,
   fifRun,
   fifCancel,
-  csvRun,
   type FifHit,
   ocrImage,
 } from "./ipc";
@@ -289,6 +288,8 @@ const tabs = new TabStrip(tabsEl, {
     const changed = modifiedDocs.get(id);
     if (changed) showExtBar(id, changed);
     queries?.activate(id);
+    if (parserOwner !== null && id !== parserOwner) clearParser("文档已切换，请重新解析");
+    tables?.activate(id);
     saveSession();
     if (id >= 0 && blfView) {
       blfView = null; // switching to a real document leaves the BLF view
@@ -486,7 +487,10 @@ function layout(): void {
   panel.id = "search-panel";
   panel.className = "search-panel";
   panel.style.display = "none";
-  center.append(tabsEl, panel, buildCanDock(), buildMf4Dock(), buildParserDock(), buildViewerDock());
+  const tableDock = document.createElement("div");
+  tableDock.id = "table-dock";
+  tableDock.hidden = true;
+  center.append(tabsEl, panel, buildCanDock(), buildMf4Dock(), buildParserDock(), buildViewerDock(), tableDock);
 
   sidebarHandleEl = document.createElement("div");
   sidebarHandleEl.className = "pane-resizer";
@@ -605,6 +609,7 @@ function industrialRows(): MenuRow[] {
     "sep",
     { label: "打开 MF4 测量文件…", run: () => void openMf4File() },
     "sep",
+    { label: "分隔符表格…", hint: "CSV / TSV", run: () => void openTable() },
     {
       label: parserDockVisible ? "隐藏解析面板" : "插件解析为表格…",
       run: () => toggleParserDock(),
@@ -1632,6 +1637,7 @@ async function openMf4File(): Promise<void> {
     mf4SessionId = info.id;
     opened = null; // the session now belongs to mf4SessionId/closeMf4
     mf4Path = picked;
+    tables?.hide();
     if (canDockVisible) toggleCanDock();
     if (parserDockVisible) toggleParserDock();
     if (viewerDockVisible) toggleViewerDock();
@@ -1771,7 +1777,63 @@ function closeMf4(): void {
   }
 }
 
-// ---- parser plugin dock (plugin interface, increment 2) ---------------------
+let tables: import("./tableview").TableWorkspace | undefined;
+const pendingSourceLines = new Map<number, number>();
+
+function invalidateDocumentTools(id: number, afterEdit = false): void {
+  pendingSourceLines.delete(id);
+  queries?.invalidate(id, afterEdit);
+  tables?.invalidate(id);
+  if (parserOwner === id) clearParser("文档已变化，请重新解析");
+}
+
+function locateRecord(id: number, line: number): void {
+  if (tabs.active()?.info.docId !== id || !Number.isSafeInteger(line) || line < 1) return;
+  if (indexing.has(id) && (indexed.get(id) ?? 0) < line) {
+    pendingSourceLines.set(id, line);
+    toastMsg(`原文第 ${line} 行仍在索引，完成后将自动定位`);
+    return;
+  }
+  pendingSourceLines.delete(id);
+  const list = lists.get(id);
+  if (list) {
+    queries?.showSourceLine(id, line);
+    list.revealLine(line - 1, 2);
+  } else editors.get(id)?.revealLine(line);
+}
+
+async function openTable(): Promise<void> {
+  try {
+    if (!tabs.active()) {
+      const path = await open({ multiple: false, filters: [
+        { name: "分隔符表格", extensions: ["csv", "tsv", "txt", "log"] },
+        { name: "所有文件", extensions: ["*"] },
+      ] });
+      if (typeof path !== "string" || !await openPath(path)) return;
+    }
+    const id = tabs.active()?.info.docId;
+    if (id === undefined) return;
+    const { TableWorkspace } = await import("./tableview");
+    if (tabs.active()?.info.docId !== id || !docStates.has(id)) return;
+    tables ??= new TableWorkspace({
+      panel: document.getElementById("table-dock")!,
+      doc: key => {
+        const state = docStates.get(key);
+        return state ? { ...state, editor: editors.get(key) } : null;
+      },
+      show: () => {
+        if (mf4SessionId !== null) closeMf4();
+        if (canDockVisible) toggleCanDock();
+        if (parserDockVisible) toggleParserDock();
+        if (viewerDockVisible) toggleViewerDock();
+      },
+      reveal: locateRecord, create: newDraft, copy: text => navigator.clipboard.writeText(text), toast: toastMsg,
+    });
+    tables.open(id);
+  } catch (err) { reportError(err); }
+}
+
+// ---- Parser plugin dock ----------------------------------------------------
 
 let parserDockEl: HTMLElement | null = null;
 let parserDockVisible = false;
@@ -1781,11 +1843,10 @@ let parserSel: HTMLSelectElement | null = null;
 let parserRunBtn: HTMLButtonElement | null = null;
 let parserConsoleEl: HTMLElement | null = null;
 let parserStore: RowStore | null = null;
-let parserCsvBar: HTMLElement | null = null;
-let parserCsvDelim: HTMLSelectElement | null = null;
-let parserCsvHeader: HTMLInputElement | null = null;
 let parserList: ParserPluginInfo[] = [];
-let parserReqId: number | null = null;
+let parserOwner: number | null = null;
+interface ParserJob { request?: number; stopped: boolean }
+let parserJob: ParserJob | undefined;
 let parserToken = 0;
 
 function buildParserDock(): HTMLElement {
@@ -1794,56 +1855,23 @@ function buildParserDock(): HTMLElement {
   dock.id = "parser-dock";
   dock.className = "can-dock";
   dock.style.display = "none";
-
   const bar = document.createElement("div");
   bar.className = "can-dockbar";
   parserSel = document.createElement("select");
   parserSel.className = "can-src";
-  parserSel.addEventListener("change", () => applyParserColumns());
+  parserSel.addEventListener("change", () => {
+    parserToken++;
+    applyParserColumns();
+  });
   parserRunBtn = mkBtn("解析", "用选中的解析插件解析当前文档", () => void onParserRunClick());
   const reloadBtn = mkBtn("重载插件", "重新扫描 plugins 目录", () => void loadParserPlugins(true));
-  const clearBtn = mkBtn("清空", "清空解析结果", () => {
-    parserStore?.clear();
-    parserPanel?.render();
-    parserPanel?.setStatus("已清空");
-  });
+  const clearBtn = mkBtn("清空", "清空解析结果", () => clearParser("已清空"));
   bar.append(document.createTextNode("插件 "), parserSel, parserRunBtn, reloadBtn, clearBtn);
-
-  // Builtin delimited-table controls (Plan 45): visible when the builtin
-  // pseudo-plugin is selected.
-  const csvBar = document.createElement("div");
-  csvBar.className = "can-dockbar";
-  csvBar.style.display = "none";
-  const csvDelim = document.createElement("select");
-  csvDelim.className = "can-src";
-  for (const [v, t] of [
-    [",", "逗号 ,"],
-    ["\t", "Tab"],
-    [";", "分号 ;"],
-    ["|", "竖线 |"],
-  ] as const) {
-    const o = document.createElement("option");
-    o.value = v;
-    o.textContent = t;
-    csvDelim.append(o);
-  }
-  const csvHeaderLabel = document.createElement("label");
-  csvHeaderLabel.className = "fif-case";
-  const csvHeader = document.createElement("input");
-  csvHeader.type = "checkbox";
-  csvHeader.checked = true;
-  csvHeaderLabel.append(csvHeader, document.createTextNode("首行为表头"));
-  csvBar.append(document.createTextNode("分隔符 "), csvDelim, csvHeaderLabel);
-
   const consoleBox = document.createElement("div");
   consoleBox.className = "parser-console";
   consoleBox.style.display = "none";
   parserConsoleEl = consoleBox;
-
-  dock.append(bar, csvBar, (parserHostEl = mkHost()), consoleBox);
-  parserCsvBar = csvBar;
-  parserCsvDelim = csvDelim;
-  parserCsvHeader = csvHeader;
+  dock.append(bar, (parserHostEl = mkHost()), consoleBox);
   parserDockEl = dock;
   return dock;
 }
@@ -1852,209 +1880,122 @@ function toggleParserDock(): void {
   parserDockVisible = !parserDockVisible;
   if (parserDockEl) parserDockEl.style.display = parserDockVisible ? "" : "none";
   if (parserDockVisible) {
-    // One bottom dock at a time (CanPanel/MF4 同款互斥).
+    tables?.hide();
     if (mf4SessionId !== null) closeMf4();
     if (canDockVisible) toggleCanDock();
     if (viewerDockVisible) toggleViewerDock();
     ensureParserPanel();
     void loadParserPlugins(false);
-  }
-  if (!parserDockVisible && parserReqId !== null) {
-    stopParserRun(); // hiding the dock stops the run (results are ephemeral)
+  } else {
+    parserToken++;
+    clearParser("已停止");
   }
 }
 
 function ensureParserPanel(): void {
   if (parserPanel || !parserHostEl) return;
   parserPanel = new ParserPanel(parserHostEl, {
-    onRowActivate: (lineNumber) => revealSourceLine(lineNumber),
-    onError: (e) => toastMsg(e),
+    onRowActivate: lineNumber => {
+      if (parserOwner !== null) locateRecord(parserOwner, lineNumber);
+    },
+    onError: e => toastMsg(e),
   });
 }
 
-/** Refresh the plugin dropdown; preselects the plugin matching the active
- *  document's extension. `report` surfaces load errors as a toast. */
 async function loadParserPlugins(report: boolean): Promise<void> {
   const token = ++parserToken;
   try {
     const reply = await parserPluginsList();
     if (token !== parserToken) return;
     for (const e of reply.errors) console.warn(e);
-    if (reply.errors.length > 0 && report) {
-      toastMsg(`${reply.errors.length} 个解析插件加载失败（详情见控制台）`);
-    }
+    if (reply.errors.length > 0 && report) toastMsg(`${reply.errors.length} 个解析插件加载失败（详情见控制台）`);
     parserList = reply.parsers;
     const sel = parserSel;
     if (!sel) return;
-    sel.textContent = "";
-    const builtin = document.createElement("option");
-    builtin.value = "builtin-csv";
-    builtin.textContent = "内置：分隔符表格（CSV/TSV）";
-    sel.append(builtin);
-    for (const p of reply.parsers) {
-      const o = document.createElement("option");
-      o.value = p.id;
-      o.textContent = `${p.name}（${p.columns.length} 列）`;
-      sel.append(o);
-    }
-    // Preselect by the active doc's extension, else the first plugin.
-    const a = tabs.active();
-    const ds = a ? docStates.get(a.info.docId) : undefined;
-    const ext = ds ? extOf(ds.path) : "";
-    const match = reply.parsers.find((p) =>
-      p.extensions.some((e) => e.toLowerCase() === ext),
-    );
-    if (match) sel.value = match.id;
-    else if (reply.parsers.length === 0) sel.value = "builtin-csv";
+    const current = sel.value;
+    sel.replaceChildren(new Option("内置：分隔符表格（CSV/TSV）", "builtin-csv"));
+    for (const p of parserList) sel.add(new Option(`${p.name}（${p.columns.length} 列）`, p.id));
+    const ext = extOf(tabs.active()?.info.path ?? "");
+    const match = parserList.find(p => p.extensions.some(e => e.toLowerCase() === ext));
+    sel.value = (report && parserList.find(p => p.id === current)?.id) || match?.id || parserList[0]?.id || "builtin-csv";
     applyParserColumns();
-    if (reply.parsers.length === 0) parserPanel?.setStatus("plugins 目录没有可用插件，可用内置分隔符表格");
   } catch (err) {
-    reportError(err);
+    if (token === parserToken) reportError(err);
   }
 }
 
-/** Swap the column set for the selected plugin; rows from other plugins are
- *  dropped (different shape). */
+function clearParser(statusText: string): void {
+  stopParserRun();
+  parserOwner = null;
+  parserStore?.clear();
+  parserPanel?.render();
+  parserPanel?.setStatus(statusText);
+  if (parserConsoleEl) {
+    parserConsoleEl.replaceChildren();
+    parserConsoleEl.style.display = "none";
+  }
+}
+
 function applyParserColumns(): void {
-  const id = parserSel?.value;
-  if (id === "builtin-csv") {
-    if (parserCsvBar) parserCsvBar.style.display = "";
-    parserStore = new RowStore();
-    parserPanel?.attachStore(parserStore);
-    parserPanel?.setColumns([]);
-    parserPanel?.render();
-    parserPanel?.setStatus("内置分隔符表格：选好分隔符后点「解析」");
-    return;
-  }
-  if (parserCsvBar) parserCsvBar.style.display = "none";
-  const plugin = parserList.find((p) => p.id === id);
-  if (!plugin) {
-    parserPanel?.setColumns([]);
-    return;
-  }
+  const plugin = parserList.find(p => p.id === parserSel?.value);
+  clearParser(plugin ? `已选插件：${plugin.name}，点「解析」开始` : "点击解析打开分隔符表格");
   parserStore = new RowStore();
   parserPanel?.attachStore(parserStore);
-  parserPanel?.setColumns(plugin.columns);
+  parserPanel?.setColumns(plugin?.columns ?? []);
   parserPanel?.render();
-  parserPanel?.setStatus(`已选插件：${plugin.name}，点「解析」开始`);
 }
 
 async function onParserRunClick(): Promise<void> {
-  if (parserReqId !== null) {
-    stopParserRun();
-    return;
-  }
-  const a = tabs.active();
-  if (!a) {
-    toastMsg("请先打开一个文档");
-    return;
-  }
+  if (parserJob) { stopParserRun(); return; }
   const pluginId = parserSel?.value;
-  if (!pluginId) {
-    toastMsg("没有可用的解析插件");
-    return;
-  }
-  if (pluginId === "builtin-csv") {
-    void onCsvRunClick(a);
-    return;
-  }
-  const plugin = parserList.find((p) => p.id === pluginId);
-  if (!plugin) return;
-  parserStore = new RowStore();
-  parserPanel?.attachStore(parserStore);
-  parserPanel?.setColumns(plugin.columns);
-  parserPanel?.setStatus("解析中…");
+  if (pluginId === "builtin-csv") { await openTable(); return; }
+  const a = tabs.active();
+  if (!a) { toastMsg("请先打开一个文档"); return; }
+  const plugin = parserList.find(p => p.id === pluginId);
+  if (!plugin) { toastMsg("没有可用的解析插件"); return; }
+  parserToken++;
+  clearParser("解析中…");
+  const job: ParserJob = { stopped: false };
+  parserJob = job;
+  parserOwner = a.info.docId;
   setParserBusy(true);
-  if (parserConsoleEl) parserConsoleEl.textContent = "";
-  const token = ++parserToken;
   try {
-    parserReqId = await parserRun({
-      docId: a.info.docId,
-      pluginId,
-      onBatch: (rows) => {
-        if (token !== parserToken) return; // dock closed / plugin switched
+    const request = await parserRun({
+      docId: parserOwner, pluginId: plugin.id,
+      onBatch: rows => {
+        if (parserJob !== job) return;
         parserStore?.push(rows);
         parserPanel?.render();
       },
-      onConsole: (m) => appendParserConsole(m),
-      onDone: (s) => {
-        if (token !== parserToken) return;
-        parserReqId = null;
+      onConsole: m => { if (parserJob === job) appendParserConsole(m); },
+      onDone: s => {
+        if (parserJob !== job) return;
+        parserJob = undefined;
         setParserBusy(false);
-        parserPanel?.setStatus(
-          s.error
-            ? `解析失败：${s.error}`
-            : s.cancelled
-              ? "已取消"
-              : `已解析 ${s.rows} 行 · 跳过 ${s.skipped} 行 · 共扫描 ${s.lines} 行`,
-        );
+        parserPanel?.setStatus(s.error ? `解析失败：${s.error}` : s.cancelled ? "已取消" :
+          `已解析 ${s.rows} 行 · 跳过 ${s.skipped} 行 · 共扫描 ${s.lines} 行`);
       },
     });
+    // Completion, stop and clearing may all beat the reply carrying the id.
+    job.request = request;
+    if (job.stopped) void parserCancel(request).catch(() => {});
   } catch (err) {
-    parserReqId = null;
+    if (parserJob !== job) return;
+    parserJob = undefined;
     setParserBusy(false);
+    parserPanel?.setStatus("解析失败");
     reportError(err);
   }
 }
 
 function stopParserRun(): void {
-  if (parserReqId !== null) void parserCancel(parserReqId).catch(() => {});
-}
-
-/** Builtin delimited-table run (Plan 45): streams through csv_run into the
- *  same store/panel; column labels come from the header batch or grow with
- *  the widest row seen. */
-async function onCsvRunClick(a: { info: { docId: number } }): Promise<void> {
-  parserStore = new RowStore();
-  parserPanel?.attachStore(parserStore);
-  parserPanel?.setColumns([]);
-  parserPanel?.setStatus("解析中…");
-  setParserBusy(true);
-  const token = ++parserToken;
-  let cols = 0;
-  try {
-    parserReqId = await csvRun({
-      docId: a.info.docId,
-      delimiter: parserCsvDelim?.value ?? ",",
-      header: parserCsvHeader?.checked ?? true,
-      onBatch: (b) => {
-        if (token !== parserToken) return; // dock closed / mode switched
-        const width = Math.max(
-          cols,
-          b.columns?.length ?? 0,
-          ...b.rows.map((r) => r.cells.length),
-        );
-        if (width > cols) {
-          cols = width;
-          parserPanel?.setColumns(
-            Array.from({ length: width }, (_, i) => ({
-              key: `c${i}`,
-              label: b.columns?.[i] || `列${i + 1}`,
-            })),
-          );
-        }
-        parserStore?.push(b.rows);
-        parserPanel?.render();
-      },
-      onDone: (s) => {
-        if (token !== parserToken) return;
-        parserReqId = null;
-        setParserBusy(false);
-        parserPanel?.setStatus(
-          s.error
-            ? `解析失败：${s.error}`
-            : s.cancelled
-              ? "已取消"
-              : `已解析 ${s.rows} 行 · 跳过 ${s.skipped} 行 · 共扫描 ${s.lines} 行` +
-                (s.rows >= 500_000 ? "（达 50 万行上限）" : ""),
-        );
-      },
-    });
-  } catch (err) {
-    parserReqId = null;
-    setParserBusy(false);
-    reportError(err);
-  }
+  const job = parserJob;
+  if (!job) return;
+  job.stopped = true;
+  parserJob = undefined;
+  if (job.request !== undefined) void parserCancel(job.request).catch(() => {});
+  setParserBusy(false);
+  parserPanel?.setStatus("已停止");
 }
 
 function setParserBusy(busy: boolean): void {
@@ -2239,6 +2180,7 @@ function toggleViewerDock(): void {
   viewerDockVisible = !viewerDockVisible;
   if (viewerDockEl) viewerDockEl.style.display = viewerDockVisible ? "" : "none";
   if (viewerDockVisible) {
+    tables?.hide();
     // One bottom dock at a time.
     if (mf4SessionId !== null) closeMf4();
     if (canDockVisible) toggleCanDock();
@@ -2479,6 +2421,7 @@ function toggleCanDock(): void {
     canDockEl.classList.toggle("is-open", canDockVisible);
   }
   if (canDockVisible) {
+    tables?.hide();
     if (mf4SessionId !== null) closeMf4(); // one bottom dock at a time
     if (parserDockVisible) toggleParserDock();
     if (viewerDockVisible) toggleViewerDock();
@@ -3007,6 +2950,11 @@ function onIndexProgress(p: IndexProgress): void {
   indexed.set(p.docId, p.indexedLines);
   const list = lists.get(p.docId);
   if (!list) return;
+  const target = pendingSourceLines.get(p.docId);
+  if (target !== undefined && (p.indexedLines >= target || p.done || p.error)) {
+    pendingSourceLines.delete(p.docId);
+    if (p.indexedLines >= target) requestAnimationFrame(() => locateRecord(p.docId, target));
+  }
   if (p.done || p.error) {
     indexing.delete(p.docId);
     ds.totalLines = p.indexedLines;
@@ -3959,7 +3907,7 @@ async function reloadDocFromDisk(docId: number, path: string, discard?: EditorSn
     }
     indexing.delete(docId);
     pendingTail.delete(docId);
-    queries?.invalidate(docId);
+    invalidateDocumentTools(docId);
     canStores.delete(docId);
     cancelRecovery(docId);
     clearExternalWarning(docId);
@@ -4019,7 +3967,7 @@ async function mountDoc(info: DocInfo, path: string): Promise<void> {
     onDirty: () => tabs.refreshDirty(info.docId),
     onEdit: () => {
       if (!editorRef) return;
-      queries?.invalidate(info.docId, true);
+      invalidateDocumentTools(info.docId, true);
       state.totalLines = editorRef.view.state.doc.lines;
       if (editorRef.isDirty()) scheduleRecovery(info.docId);
       else cancelRecovery(info.docId);
@@ -4223,7 +4171,7 @@ function afterSave(
   // A one-line file has no detectable EOL. Keep the user's choice for typing.
   const applied = snapshot.eol.toUpperCase() === "MIXED" ? "CRLF" : snapshot.eol;
   handle.markSaved(snapshot, applied);
-  queries?.invalidate(docId);
+  invalidateDocumentTools(docId);
   ds.eol = handle.eol();
   ds.totalLines = handle.view.state.doc.lines;
   indexed.set(docId, info.totalLines ?? info.lineCountEstimate);
@@ -4343,7 +4291,7 @@ async function changeEncoding(label: string): Promise<void> {
       list.setView(null, false, false);
       list.clearSelection();
     }
-    queries?.invalidate(docId);
+    invalidateDocumentTools(docId);
     if (docId === tabs.active()?.info.docId) {
       syncStatus(docId);
       updateInspector(docId);
@@ -4476,7 +4424,7 @@ function registerCloseGuard(): void {
 
 function removeDocument(docId: number): void {
   cancelRecovery(docId);
-  if (parserReqId !== null) stopParserRun(); // results are per-run, not per-doc
+  if (parserOwner === docId) clearParser("文档已关闭");
   clearExternalWarning(docId);
   watchPending.delete(docId);
   followStates.delete(docId);
@@ -4493,6 +4441,8 @@ function removeDocument(docId: number): void {
   canSources.delete(docId);
   canFilters.delete(docId); // a closed doc drops its table; the panel is rebuilt on demand
   queries?.drop(docId);
+  tables?.drop(docId);
+  pendingSourceLines.delete(docId);
   refreshPanels(); // after the maps drop, so a closed doc leaves the sidebar
   void docClose(docId).catch(() => {}); // release the shell-side doc (I5)
   saveSession();
@@ -4603,7 +4553,7 @@ async function handleReadonlyAppend(docId: number, path: string): Promise<void> 
     ds.eol = r.eol;
     ds.totalLines = r.totalLines;
     indexed.set(docId, r.totalLines);
-    queries?.invalidate(docId);
+    invalidateDocumentTools(docId);
     list.refreshTail(previous);
     const st = followStates.get(docId);
     if (st?.on && !st.paused) list.scrollToBottom();
@@ -5236,11 +5186,7 @@ function buildCommands(): Command[] {
     {
       id: "csv-view",
       title: "分隔符表格（CSV/TSV）…",
-      run: () => {
-        if (!parserDockVisible) toggleParserDock();
-        if (parserSel) parserSel.value = "builtin-csv";
-        applyParserColumns();
-      },
+      run: () => void openTable(),
     },
     { id: "fif", title: "在文件中查找…", run: () => openFindInFiles() },
     { id: "keymap", title: "快捷键设置…", run: () => openKeymapSettings() },
@@ -5697,6 +5643,9 @@ function runMenuAction(raw: string): void {
       break;
     case "can-export-jsonl":
       void onCanExport("jsonl");
+      break;
+    case "table-panel":
+      void openTable();
       break;
     case "parser-panel":
       toggleParserDock();

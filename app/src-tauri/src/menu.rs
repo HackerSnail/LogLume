@@ -123,6 +123,7 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         .item(&mi(app, "menu:can-export-csv", "导出报文 CSV…", None)?)
         .item(&mi(app, "menu:can-export-jsonl", "导出报文 JSONL…", None)?)
         .separator()
+        .item(&mi(app, "menu:table-panel", "分隔符表格…", None)?)
         .item(&mi(app, "menu:parser-panel", "插件解析面板", None)?)
         .item(&mi(app, "menu:script", "脚本管理器…", None)?)
         .build()?;

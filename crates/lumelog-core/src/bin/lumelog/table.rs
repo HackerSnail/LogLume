@@ -46,25 +46,14 @@ fn condition(input: &str, case_sensitive: bool) -> Result<Condition, CliError> {
     let mut parts = input.splitn(3, ':');
     let col = parts.next().unwrap_or_default();
     let column = if col == "*" { None } else { Some(column(col)?) };
-    let comparison = match parts.next() {
-        Some("contains") => Contains,
-        Some("excludes") => Excludes,
-        Some("equals") => Equals,
-        Some("regex") => Regex,
-        Some("not-regex") => NotRegex,
-        Some("empty") => Empty,
-        Some("nonempty") => NonEmpty,
-        Some("lt") => Less,
-        Some("le") => LessEqual,
-        Some("gt") => Greater,
-        Some("ge") => GreaterEqual,
-        Some("eq") => NumberEqual,
-        _ => {
-            return Err(CliError::Usage(format!(
+    let comparison = parts
+        .next()
+        .and_then(Comparison::from_code)
+        .ok_or_else(|| {
+            CliError::Usage(format!(
                 "invalid --where '{input}', expected COLUMN:OP:VALUE"
-            )))
-        }
-    };
+            ))
+        })?;
     let value = parts.next().unwrap_or_default();
     if value.is_empty() != matches!(comparison, Empty | NonEmpty) {
         return Err(CliError::Usage(

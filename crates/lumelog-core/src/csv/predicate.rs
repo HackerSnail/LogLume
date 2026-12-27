@@ -20,6 +20,28 @@ pub enum Comparison {
     NumberEqual,
 }
 
+impl Comparison {
+    /// Shared operator names for the CLI and desktop filters.
+    pub fn from_code(code: &str) -> Option<Self> {
+        use Comparison::*;
+        Some(match code {
+            "contains" => Contains,
+            "excludes" => Excludes,
+            "equals" => Equals,
+            "regex" => Regex,
+            "not-regex" => NotRegex,
+            "empty" => Empty,
+            "nonempty" => NonEmpty,
+            "lt" => Less,
+            "le" => LessEqual,
+            "gt" => Greater,
+            "ge" => GreaterEqual,
+            "eq" => NumberEqual,
+            _ => return None,
+        })
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Condition {
     /// Zero-based column, or any column. Negative matches exclude the whole row.
@@ -66,7 +88,9 @@ impl Condition {
                     RegexBuilder::new(&pattern)
                         .case_insensitive(!self.case_sensitive)
                         .build()
-                        .map_err(|e| CoreError::InvalidPattern(e.to_string()))?,
+                        .map_err(|e| {
+                            CoreError::InvalidPattern(format!("请检查正则表达式（{e}）"))
+                        })?,
                 )
             }
         };

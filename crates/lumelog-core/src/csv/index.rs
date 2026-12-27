@@ -328,7 +328,15 @@ impl Table {
         let filters = options
             .conditions
             .iter()
-            .map(Condition::compile)
+            .enumerate()
+            .map(|(i, condition)| {
+                condition.compile().map_err(|e| match e {
+                    CoreError::InvalidPattern(why) => {
+                        CoreError::InvalidPattern(format!("第 {} 条筛选条件无效：{why}", i + 1))
+                    }
+                    e => e,
+                })
+            })
             .collect::<Result<Vec<_>, _>>()?;
         let wanted = options
             .conditions

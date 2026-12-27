@@ -66,6 +66,17 @@ afterEach(() => {
 });
 
 describe("per-document line queries", () => {
+  it("preserves a filtered subset until a source jump would land on the wrong original row", async () => {
+    const { workspace, lists, key, run } = setup();
+    await run("fault");
+    expect(key("hide").checked).toBe(true);
+    workspace.showSourceLine(0, 4);
+    expect(key("hide").checked).toBe(true);
+    workspace.showSourceLine(0, 5);
+    expect(key("hide").checked).toBe(false);
+    expect(lists[0].setView).toHaveBeenLastCalledWith(workspace.result(0)!.hits, false, true);
+    expect(io.run).toHaveBeenCalledOnce();
+  });
   it("cycles only direct hits, reuses the index for display changes, and copies exact context ranges", async () => {
     const { workspace, panel, lists, key, set, run, click, host, input, button } = setup();
     set(key("before"), "1");

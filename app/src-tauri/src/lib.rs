@@ -22,6 +22,7 @@ mod recovery;
 mod script;
 mod selection;
 mod state;
+mod table;
 mod viewers;
 mod wasmi_host;
 mod watch;
@@ -69,6 +70,7 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .manage(state::AppDocs::default())
+        .manage(table::Sessions::default())
         .manage(mf4::Mf4Sessions::default())
         .manage(watch::AppWatch::default())
         .manage(std::sync::Arc::new(std::sync::Mutex::new(
@@ -180,7 +182,10 @@ pub fn run() {
             commands::git_resolve_conflict,
             commands::fif_run,
             commands::fif_cancel,
-            commands::csv_run,
+            table::table_open,
+            table::table_rows,
+            table::table_output,
+            table::table_close,
             launch::launch_args,
         ])
         .run(tauri::generate_context!())

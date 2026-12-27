@@ -59,6 +59,10 @@ Windows 需要 10 及以上，这是 Tauri v2 与 WebView2 运行时的最低要
 
 复制和提取会带上上下文，最多 16 MiB 和 10 万个分散区间。更大范围可直接按当前条件导出。磁盘查询保留原始编码和换行。新建文档、未保存的改动和含单独回车的编辑器文本按当前内容查询，导出为 UTF-8。文字高亮最多 5 万处，仍可遍历和导出全部命中。
 
+**查看分隔符表格**可从「工控工具」打开，或在命令面板中搜索「分隔符表格」。程序会读取当前文档，包括尚未保存的编辑。可指定分隔符、表头和要跳过的说明行。点击列头依次切换升序、降序和文件原序，按住 `Alt` 点击可按文本排序，拖动列边缘可调整宽度。筛选中留空列号会搜索所有列，多个条件需要同时满足。
+
+方向键移动，`Shift` 扩选，点击原行号选整行，`Ctrl+A` 选中全部结果，`Ctrl+C` 复制单元格原值或选区 TSV。双击或按 `Enter` 定位到原文。斜纹表示该行缺少这一列。长单元格仅预览开头，提取仍读取完整值。在「提取 / 导出」选择全部结果或选区，填入 `3,1,5-8` 等列号即可重排列，再复制、新建文档或导出 UTF-8 CSV / TSV。复制和新建文档限 16 MiB。清空表格可释放索引。
+
 排查丢帧或周期抖动时，在「工控工具」中解析日志，点「ID 统计」查看同通道、同 ID、同格式和帧类型的数量、平均/最小/最大间隔和时间倒退次数。点一组查看明细，再点「返回统计」恢复原筛选。「复制统计」可直接粘贴到表格。明细表里用 ↑/↓ 选帧、空格展开与同组上一帧的字节差异、回车定位源行。可按通道、帧类型和连续字节（如 `DE AD`）等条件筛选后导出 CSV 或 JSONL。
 
 **从源码运行**：需要 Rust 1.89+ 与 Node.js 20+（开发环境实测 Node 24 / npm 11）。
@@ -224,6 +228,10 @@ Open a log with `Ctrl+O`, filter and highlight lines with `Ctrl+Shift+F`, jump t
 **To investigate a fault**, open the line query panel with `Ctrl+Shift+F`. Pick a preset or combine include and exclude conditions. Press `Enter` to run and `F3` / `Shift+F3` to visit direct hits. Combine line and time limits, including clock ranges across midnight. Overlapping context is merged and still respects exclusions and bounds. Read-only files can show just the selected rows. Editable files keep the original text visible. Each tab has its own query. Named presets are saved locally.
 
 Copy or extract up to 16 MiB in 100,000 separate ranges, including context. Use export for larger results. Queries on disk preserve the original bytes and line endings. Drafts, modified buffers and editor text normalized from lone carriage returns use the current text and export UTF-8. Text highlights stop at 50,000 spans. Navigation and export still cover every match.
+
+**Inspect delimited data** from Industrial Tools or the command palette (「分隔符表格」). The table includes unsaved edits. Set the delimiter, header and number of introductory lines to skip. Click a column header to cycle through ascending, descending and source order. Hold `Alt` for text order or drag a column edge to resize it. Filters combine with AND. Leave the column number empty to search across cells.
+
+Move with the arrow keys, extend a selection with `Shift`, or click a source line number to select its row. `Ctrl+A` selects all results and `Ctrl+C` copies the cell value or a TSV selection. Double-click or press `Enter` to jump to the original record. Hatching marks missing fields. Extraction uses complete values even when previews are shortened. Use 「提取 / 导出」 to copy, create a draft or export all results or a selection as UTF-8 CSV or TSV. A column list such as `3,1,5-8` sets the output order. Clipboard and draft extraction are limited to 16 MiB. Clear the table to release the index.
 
 For CAN timing checks, open ID statistics (「ID 统计」) after decoding a log. Each channel, ID, ID format and frame type has its own count, mean/min/max interval and clock reversal count. Open any group to inspect frames, return to restore the previous filters, or copy the summary into a spreadsheet. In the frame grid, use ↑/↓ to select a frame, Space to compare bytes with the previous visible frame in its group, and Enter to jump to the source. Channel, frame type and contiguous byte filters such as `DE AD` also apply to CSV and JSONL exports.
 

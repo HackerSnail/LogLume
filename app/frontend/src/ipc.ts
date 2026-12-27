@@ -1854,33 +1854,110 @@ export function fifCancel(requestId: number): Promise<void> {
   return call<void>("fif_cancel", { requestId });
 }
 
-// ---- builtin delimited-table view (Plan 45) -------------------------------------
+// ---- Delimited records. All view offsets are zero-based and half-open. --------
 
-export interface CsvBatch {
-  rows: ParserRow[];
-  /** Column labels when 首行为表头 is on (first batch only). */
-  columns?: string[] | null;
+export type TableOp = "contains" | "excludes" | "equals" | "regex" | "not-regex" |
+  "empty" | "nonempty" | "lt" | "le" | "gt" | "ge" | "eq";
+
+export interface TableFilter {
+  column: number | null;
+  op: TableOp;
+  value: string;
+  caseSensitive: boolean;
 }
 
-/** Stream the document through the delimiter splitter into the parser dock. */
-export function csvRun(args: {
-  docId: number;
-  delimiter: string;
+export interface TableSort {
+  column: number;
+  descending: boolean;
+  text: boolean;
+}
+
+export interface TableSpec {
+  delimiter: string | null;
   header: boolean;
-  onBatch: (b: CsvBatch) => void;
-  onDone: (s: ParserStats) => void;
-}): Promise<number> {
-  const batchCh = new Channel<CsvBatch>();
-  batchCh.onmessage = args.onBatch;
-  const doneCh = new Channel<ParserStats>();
-  doneCh.onmessage = args.onDone;
-  return call<number>("csv_run", {
-    docId: args.docId,
-    delimiter: args.delimiter,
-    header: args.header,
-    onBatch: batchCh,
-    onDone: doneCh,
-  });
+  skipLines: number;
+  conditions: TableFilter[];
+  order: TableSort | null;
+}
+
+export interface TableRequest extends TableSpec {
+  docId: number;
+  revision: number;
+  encoding: string;
+  text?: string;
+}
+
+export interface TableInfo {
+  sessionId: number;
+  delimiter: string;
+  header: string[] | null;
+  columns: number;
+  records: number;
+  matched: number;
+  lines: number;
+  skipped: number;
+  multiline: number;
+  ragged: number;
+  firstRagged: number | null;
+  invalidLines: number;
+  editor: boolean;
+}
+
+export interface TableProgress {
+  requestId: number;
+  completed: number;
+  total: number;
+  scanned: number;
+  matched: number;
+  sorting: boolean;
+}
+
+export interface TableWindow {
+  sessionId: number;
+  start: number;
+  end: number;
+  firstColumn: number;
+  endColumn: number;
+}
+
+export interface TableRow {
+  /** One-based physical source line, including header and skipped lines. */
+  line: number;
+  width: number;
+  cells: string[];
+  clipped: number[];
+}
+
+export interface TableSelection {
+  sessionId: number;
+  start: number;
+  end: number;
+  columns: number[];
+  header: boolean;
+  lineNumbers: boolean;
+  format: "tsv" | "csv" | "cell";
+}
+
+export interface TableOutput {
+  written: number;
+  text: string | null;
+}
+
+export function tableOpen(request: TableRequest, progress: (p: TableProgress) => void, signal?: AbortSignal): Promise<TableInfo> {
+  return runWithProgress("table_open", { request }, progress, signal);
+}
+
+export function tableRows(page: TableWindow): Promise<TableRow[]> {
+  return call("table_rows", { page });
+}
+
+export function tableOutput(selection: TableSelection, targetPath: string | null,
+  progress: (p: TableProgress) => void, signal?: AbortSignal): Promise<TableOutput> {
+  return runWithProgress("table_output", { selection, targetPath }, progress, signal);
+}
+
+export function tableClose(sessionId: number): Promise<void> {
+  return call("table_close", { sessionId });
 }
 
 // ---- AI assist (OpenAI-compatible, opt-in) ------------------------------------
