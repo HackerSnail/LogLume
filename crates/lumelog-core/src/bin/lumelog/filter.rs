@@ -1,12 +1,10 @@
 //! Command-line adapter for the desktop line filter.
-use super::{open_doc, Args, CliError};
-use lumelog_core::doc::OutputTarget;
+use super::{open_doc, output, Args, CliError};
 use lumelog_core::filter::{
     CondKind, CondMode, CondSpec, LineFilter, ScanOptions, TimeFormat, TimeSpec, MAX_CONTEXT,
 };
 use std::collections::HashSet;
-use std::io::{BufWriter, Write};
-use std::path::Path;
+use std::io::Write;
 
 pub(super) const OPTIONS: &[&str] = &[
     "file",
@@ -147,42 +145,14 @@ pub(super) fn run(args: &Args, out: &mut impl Write) -> Result<(), CliError> {
             "filter requires a condition, time window or line range".into(),
         ));
     }
-    if args.has("overwrite") && !args.has("out") {
-        return Err(CliError::Usage("--overwrite requires --out".into()));
-    }
-    if args.get("out") == Some("") {
-        return Err(CliError::Usage("--out must not be empty".into()));
-    }
+    output::validate(args)?;
     let matcher =
         LineFilter::build(specs, !args.has("ignore-case"), time, range)?.with_any(args.has("any"));
     let mut source = open_doc(args)?.read_snapshot()?;
-    let stats = if let Some(path) = args.get("out") {
-        let path = Path::new(path);
-        let target = OutputTarget::prepare(path)?;
-        if target.disk_meta().is_some() {
-            if same_file::is_same_file(source.path(), path)? {
-                return Err(CliError::Usage("--out refers to the input file".into()));
-            }
-            if !args.has("overwrite") {
-                return Err(CliError::Usage(
-                    "output exists, choose another path or pass --overwrite".into(),
-                ));
-            }
-        }
-        let mut file = target.stage()?;
-        let mut writer = BufWriter::with_capacity(256 * 1024, &mut file);
-        let stats = lumelog_core::export::filtered(
-            &mut source,
-            &matcher,
-            options,
-            &mut writer,
-            |_| {},
-            || false,
-        )?;
-        writer.flush()?;
-        drop(writer);
-        target.publish(file)?;
-        stats
+    let stats = if let Some(target) = output::prepare(args, source.path())? {
+        output::publish(target, |writer| {
+            lumelog_core::export::filtered(&mut source, &matcher, options, writer, |_| {}, || false)
+        })?
     } else {
         matcher.scan(&mut source, options, |_| Ok(()), |_| {}, || false)?
     };

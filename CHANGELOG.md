@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-27 — 分隔符表格按完整记录解析，命令行筛选、排序与选列导出
+
+**Files:** `crates/lumelog-core/src/{csv,csv/index,csv/predicate,csv/write,csv/tests,doc/mod,doc/records,doc/source,bin/lumelog,bin/lumelog/filter,bin/lumelog/output,bin/lumelog/table}.rs`、`crates/lumelog-core/tests/{cli_table,cli_smoke}.rs`、`README.md`、`docs/features.md`、`CHANGELOG.md`。
+**Why:** 旧版按物理行拆分、超过 64 列会合并、50 万行即停止。新增独立读取游标和逻辑记录索引，支持多行引号、转义引号、自动探测及自定义分隔符、说明行与无表头。`lumelog table` 支持全表及单列多条件、精确十进制及文本排序、JSON 统计和预览、选列重排、原行号和带引号转义的 CSV / TSV。只统计时不存行索引。排序后按磁盘顺序分批读取，再按显示顺序输出。与 `filter` 共用输入及硬链接保护、同目录暂存和旧目标复查。
+**验证:** Windows 上复现 81 列样本被解析为 4 条、64 列，现命令行预览为 3 条、81 列，首条保留引号内换行，末条回跳第 5 行。`csv::tests`、`doc::records::tests`、`cli_table` 等覆盖 7 种编码、随机字段回读、跨批次排序、取消、旧文件保护、磁盘变更和写入失败。发布版自建 60,177,877 字节、1,200,001 条记录，全部导出逐字节相同，仅统计峰值工作集约 4.4 MiB。乱序列降序导出实测从 11.27 秒降至 1.57 秒，逐条检查单调性。`cargo test --locked --workspace` 576 通过、1 个手动基准忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings` 通过。单条限 16 MiB、4,096 列，排序键限 256 MiB，分隔符有歧义时可指定。此批尚未切换桌面入口，未测 macOS/Linux。
+
 ## 2026-12-27 — 桌面按标签查询原文与草稿，提取故障前后文并按相同条件导出
 
 **Files:** `app/src-tauri/src/{query,commands,dto,export_file,selection,lib}.rs`、`app/frontend/src/{query,query.test,queryindex,queryindex.test,querymarks,querypanel,querypanel.test,ipc,ipc-doc.test,editor,editor.test,listview,listview-dom.test,main}.ts`、`app/frontend/src/{querypanel,styles}.css`、`README.md`、`docs/features.md`、`CHANGELOG.md`。

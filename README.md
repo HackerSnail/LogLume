@@ -106,6 +106,8 @@ lumelog search --file bench.log --pattern "传感器异常" --max 10
 lumelog search --file ecu.log --encoding utf16le --regex --pattern "故障码=[0-9]+" --max 0
 lumelog filter --file bench.log --include ERROR --include WARN --any --exclude DEBUG --context 3 --out faults.log
 lumelog filter --file ecu.log --time-format clock --since 23:59:59.900 --until 00:00:00.100
+lumelog table --file sensors.csv --head 5
+lumelog table --file sensors.csv --where "2:equals:CAN1" --where "4:ge:90" --sort 4 --desc --columns 1,4,5 --line-numbers --out hot.tsv
 lumelog-can decode --log bus.log --format candump --out csv --limit 100 > sample.csv
 lumelog-can decode --log bench.blf --format blf --dbc bench.dbc --out jsonl > frames.jsonl
 lumelog-can decode --log - --format candump --limit 0 < bus.log
@@ -118,6 +120,10 @@ lumelog-can decode --log - --format candump --limit 0 < bus.log
 `--time-format` 支持 `iso`、`clock`（时分秒，允许跨午夜）、`epoch_s`、`epoch_ms`。默认取第一个对应格式的时间，可用 `--time-pattern "time=(?<ts>[0-9]+)"` 指定来源。`--since` 和 `--until` 包含两端。`--keep-untimed` 同时保留没有可解析时间的行。
 
 默认只输出 JSON 计数，`matched` 是直接命中行数，`selected` 包括上下文。加 `--out` 后按原始字节和换行导出，非空结果保留文件 BOM。替换已有目标另加 `--overwrite`，禁止覆盖源文件和硬链接。字面条件支持分块扫描超长行，正则和时间条件要求单条记录不超过 200 MiB。
+
+`table` 自动识别逗号、Tab、分号、竖线和 `sep=` 指示行，也可用 `--delimiter` 指定单个字符。可先 `--skip N` 跳过说明行，默认首条记录是表头，无表头时加 `--no-header`。报告包含数据记录数、列数、跨行记录、列数异常和解码异常。`--head N` 在统计前显示前 N 条命中，附从 1 开始的原始行号。
+
+`--where "列号:操作:值"` 可重复，所有条件须同时满足。列号从 1 开始，`*` 表示任意列。支持 `contains`、`excludes`、`equals`、`regex`、`not-regex`、`empty`、`nonempty`，以及数值比较 `lt/le/gt/ge/eq`。空值判断省略末尾的值。自动排序保留长整数精度，同值按原始行号排列，空值置后。用 `--text-sort` 按文本排序。`--columns 3,1` 可选列并重排，`--out` 导出所有匹配记录，按扩展名选择 CSV 或 TSV，可用 `--format` 指定。输出为 UTF-8 和 CRLF，`--no-bom` 去掉 BOM。已有文件需另加 `--overwrite`。单条记录限 16 MiB、4,096 列，排序键预算为 256 MiB。
 
 `--tail` 按文件编码读取最后几行，保留实际空行。CAN 命令逐行读取 UTF-8 文件或标准输入，默认预览 20 帧。指定 `--out jsonl` 或 `--out csv` 后默认输出全部帧，也可以用 `--limit` 限制输出。设为 0 时只做统计，CSV 仍保留表头。统计始终覆盖整份输入，写在 JSONL 最后一行或 CSV 的标准错误流中。
 
@@ -260,6 +266,8 @@ lumelog search --file bench.log --pattern "sensor error" --max 10
 lumelog search --file ecu.log --encoding utf16le --regex --pattern "DTC=[0-9]+" --max 0
 lumelog filter --file bench.log --include ERROR --include WARN --any --exclude DEBUG --context 3 --out faults.log
 lumelog filter --file ecu.log --time-format clock --since 23:59:59.900 --until 00:00:00.100
+lumelog table --file sensors.csv --head 5
+lumelog table --file sensors.csv --where "2:equals:CAN1" --where "4:ge:90" --sort 4 --desc --columns 1,4,5 --line-numbers --out hot.tsv
 lumelog-can decode --log bus.log --format candump --out csv --limit 100 > sample.csv
 lumelog-can decode --log bench.blf --format blf --dbc bench.dbc --out jsonl > frames.jsonl
 lumelog-can decode --log - --format candump --limit 0 < bus.log
@@ -272,6 +280,10 @@ lumelog-can decode --log - --format candump --limit 0 < bus.log
 `--time-format` accepts `iso`, `clock` (including midnight crossings), `epoch_s` and `epoch_ms`. Override the first timestamp of that format with a named capture such as `--time-pattern "time=(?<ts>[0-9]+)"`. `--since` and `--until` are inclusive. Use `--keep-untimed` to keep records with missing or unreadable timestamps.
 
 By default the command prints JSON counts. `matched` counts direct hits and `selected` includes context. Add `--out` to preserve original bytes and line endings, including the original BOM for nonempty results. Existing outputs require `--overwrite`. The source and hard links to it are protected. Literal filters stream long lines. Regex and time filters require individual records of 200 MiB or less.
+
+`table` detects commas, tabs, semicolons, pipes and `sep=` lines. Set `--delimiter` for a custom separator. Use `--skip N` to skip an introduction and `--no-header` if the first record is data. The JSON summary includes record and column counts, multiline rows, uneven widths and decoding errors. `--head N` prints matching rows with their one-based source lines before the summary.
+
+Repeat `--where "column:operator:value"` to require all conditions. Use a one-based column or `*` for any cell. Operators include `contains`, `excludes`, `equals`, `regex`, `not-regex`, `empty`, `nonempty` and numeric `lt/le/gt/ge/eq`. Omit the value for empty checks. Sorting preserves long integer precision and original order for ties, with blanks last. Use `--text-sort` for lexical order. `--columns 3,1` selects and reorders fields. `--out` exports all matches as CSV or TSV by extension or `--format`. Output uses UTF-8 and CRLF. Add `--no-bom` to omit the BOM and `--overwrite` to replace an existing output. Each record can contain up to 4,096 fields and 16 MiB of source bytes. Sort keys are limited to 256 MiB.
 
 `--tail` preserves blank records and uses the file's encoding. The CAN decoder streams UTF-8 files or stdin and previews 20 frames by default. With `--out jsonl` or `--out csv`, it prints all frames unless you set `--limit`. A zero limit skips frame output and keeps the CSV header. Totals cover the entire input and appear on the final JSONL line or on stderr for CSV.
 

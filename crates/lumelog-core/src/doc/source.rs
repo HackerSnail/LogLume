@@ -84,6 +84,28 @@ impl ReadSnapshot {
         Ok(file)
     }
 
+    /// Give an independent job its own cursor and check that it referred to
+    /// the same source both before and after the read. Page fetches need not
+    /// wait behind a long export, even if they read the same table.
+    pub fn with_reader<T>(
+        &self,
+        read: impl FnOnce(&mut File) -> Result<T, CoreError>,
+    ) -> Result<T, CoreError> {
+        let mut other = Self {
+            file: self.copy_reader()?,
+            path: self.path.clone(),
+            meta: self.meta,
+            signature: self.signature,
+            label: self.label,
+            bom_len: self.bom_len,
+        };
+        other.verify()?;
+        other.file.seek(SeekFrom::Start(0))?;
+        let value = read(&mut other.file)?;
+        other.verify()?;
+        Ok(value)
+    }
+
     pub fn verify(&mut self) -> Result<(), CoreError> {
         let meta = self.file.metadata()?;
         let mut head = [0; 512];

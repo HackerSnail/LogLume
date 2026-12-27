@@ -7,6 +7,7 @@
 //! lumelog open   --file PATH [--encoding LABEL] [--line-count | --head N | --tail N]
 //! lumelog search --file PATH --pattern STR [--encoding LABEL] [--regex] [--ignore-case] [--max N]
 //! lumelog filter --file PATH [--include TEXT] [--exclude TEXT] [--context N] [--out PATH]
+//! lumelog table  --file PATH [--where 2:ge:10] [--sort 2] [--head N] [--out PATH]
 //! lumelog save   --file PATH [--encoding LABEL] [--eol LF|CRLF] [--out PATH]   (new text on stdin)
 //! ```
 //!
@@ -16,6 +17,10 @@
 
 #[path = "lumelog/filter.rs"]
 mod filter;
+#[path = "lumelog/table.rs"]
+mod table;
+#[path = "lumelog/output.rs"]
+mod output;
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -28,7 +33,7 @@ use lumelog_core::search::{search_stream_capped, Match, Mode, SearchQuery};
 
 use lumelog_core::doc::file::MAX_DOCUMENT_BYTES as SIZE_LIMIT;
 
-const USAGE: &str = "usage: lumelog <open|search|filter|save> --file PATH [options]\n\
+const USAGE: &str = "usage: lumelog <open|search|filter|table|save> --file PATH [options]\n\
        open   [--encoding LABEL] [--line-count | --head N | --tail N]\n\
        search --pattern STR [--encoding LABEL] [--regex] [--ignore-case] [--max N]\n\
        filter [--include STR | --include-regex RE]... [--exclude STR | --exclude-regex RE]...\n\
@@ -37,6 +42,12 @@ const USAGE: &str = "usage: lumelog <open|search|filter|save> --file PATH [optio
               [--time-format iso|clock|epoch_s|epoch_ms] [--time-pattern RE]\n\
               [--since TIME] [--until TIME] [--keep-untimed]\n\
               Prints JSON counts. --out writes original records. Time regex requires (?<ts>...).\n\
+       table  [--encoding LABEL] [--delimiter auto|comma|tab|semicolon|pipe|CHAR] [--skip N] [--no-header]\n\
+              [--where COLUMN:OP:VALUE]... [--ignore-case] [--sort COLUMN [--desc] [--text-sort]]\n\
+              [--head N] [--columns 3,1] [--out PATH [--format csv|tsv] [--line-numbers] [--no-bom] [--overwrite]]\n\
+              Columns start at 1. Use * to match any cell. Multiple conditions must all match.\n\
+              Operators: contains, excludes, equals, regex, not-regex, empty, nonempty, lt, le, gt, ge, eq (numeric).\n\
+              Prints JSON counts. --head previews JSON rows. --out exports every matching record.\n\
        save   [--encoding LABEL] [--eol LF|CRLF] [--out PATH]   (reads new text from stdin)\n\
        --max 0 counts matches without printing them. --tail ignores a trailing line terminator.\n\
        Use --pattern=-text or --include=-text for a leading dash. Search byte offsets start at 0.\n\
@@ -85,6 +96,7 @@ impl Args {
     fn validate(&self) -> Result<(), String> {
         let allowed: &[&str] = match self.sub.as_str() {
             "filter" => filter::OPTIONS,
+            "table" => table::OPTIONS,
             "open" => &["file", "encoding", "line-count", "head", "tail"],
             "search" => &[
                 "file",
@@ -107,7 +119,8 @@ impl Args {
                     self.sub
                 ));
             }
-            let switch = matches!(key.as_str(), "line-count" | "regex" | "ignore-case" | "stdin" | "any" | "keep-untimed" | "overwrite");
+            let switch = matches!(key.as_str(), "line-count" | "regex" | "ignore-case" | "stdin" | "any" | "keep-untimed" | "overwrite"
+                | "no-header" | "desc" | "text-sort" | "line-numbers" | "no-bom");
             if switch && value.is_some() {
                 return Err(format!("--{key} does not take a value"));
             }
@@ -129,7 +142,7 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
     if matches!(argv[0].as_str(), "help" | "-h" | "--help")
-        || (matches!(argv[0].as_str(), "open" | "search" | "filter" | "save")
+        || (matches!(argv[0].as_str(), "open" | "search" | "filter" | "table" | "save")
             && argv[1..].iter().any(|s| matches!(s.as_str(), "-h" | "--help")))
     {
         print!("{USAGE}");
@@ -152,6 +165,7 @@ fn main() -> ExitCode {
         "open" => cmd_open(&args, &mut lock),
         "search" => cmd_search(&args, &mut lock),
         "filter" => filter::run(&args, &mut lock),
+        "table" => table::run(&args, &mut lock),
         "save" => cmd_save(&args, &mut lock),
         other => {
             eprintln!("lumelog: unknown subcommand '{other}'\n{USAGE}");
@@ -221,9 +235,9 @@ fn open_doc(args: &Args) -> Result<DocFile, CliError> {
         EncodingLabel::from_label(label)
             .ok_or_else(|| CliError::Usage(format!("unknown encoding '{label}'")))
     }).transpose()?;
-    // Search and filter derive line numbers while scanning. Skipping the initial index
+    // Streaming commands derive line numbers while scanning. Skipping the initial index
     // pass also keeps count-only runs independent of the number of lines.
-    let doc = if matches!(args.sub.as_str(), "search" | "filter") {
+    let doc = if matches!(args.sub.as_str(), "search" | "filter" | "table") {
         let mut doc = DocFile::open_deferred(Path::new(path), SIZE_LIMIT)?;
         if let Some(label) = encoding {
             doc.set_encoding(label)?;

@@ -204,7 +204,7 @@ fn unknown_subcommand_exits_2() {
 fn help_does_not_open_files_or_read_stdin() {
     for args in [
         &["help"][..], &["-h"], &["--help"], &["open", "--file", "missing", "--help"],
-        &["search", "-h"], &["save", "--help"],
+        &["search", "-h"], &["save", "--help"], &["table", "--help"],
     ] {
         let out = lumelog().args(args).output().unwrap();
         assert!(out.status.success(), "{args:?}");
