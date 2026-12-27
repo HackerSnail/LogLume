@@ -21,6 +21,7 @@ export class VirtualScroll {
   private native = 0;
   private content = -1;
   private viewport = -1;
+  private activeY?: number;
   private bounds = scrollBounds(0, 0);
   private observer?: ResizeObserver;
 
@@ -72,7 +73,14 @@ export class VirtualScroll {
   update(content: number): void {
     const viewport = this.height;
     if (content === this.content && viewport === this.viewport) return;
-    const previous = this.logical;
+    let previous = this.logical;
+    // A focused row near the bottom would disappear when the dialog shrinks.
+    // Respect manual scrolling if that row was already outside the viewport.
+    const y = this.activeY;
+    if (y !== undefined && viewport > 0 && viewport < this.viewport &&
+        y >= previous - 1 && y + this.lineHeight <= previous + this.viewport + 1) {
+      previous = Math.max(previous, y + this.lineHeight - viewport);
+    }
     this.content = content;
     this.viewport = viewport;
     this.bounds = scrollBounds(content, viewport);
@@ -88,6 +96,14 @@ export class VirtualScroll {
     // Read back the browser's rounded value so native scroll events fired for
     // this write don't move the selection by a row (or a thousand rows).
     this.native = this.root.scrollTop;
+  }
+
+  /** Keep keyboard focus visible without re-centering on each key press. */
+  revealRow(index: number): void {
+    const y = this.activeY = index * this.lineHeight;
+    const top = this.top;
+    if (!this.height || y < top) this.scrollTo(y);
+    else if (y + this.lineHeight > top + this.height) this.scrollTo(y + this.lineHeight - this.height);
   }
 
   /** Native Y of a row whose uncompressed offset is logicalPx. */

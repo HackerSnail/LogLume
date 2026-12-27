@@ -1,0 +1,151 @@
+.rp-dialog {
+  --rp-columns: 132px minmax(0, 1fr) minmax(0, 1fr);
+  --rp-secondary: color-mix(in srgb, var(--fg) 34%, var(--muted));
+  width: min(940px, 95vw);
+  height: min(710px, 88vh);
+  max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 16px);
+  margin: auto;
+  padding: 0;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-3);
+  font: 13px/1.45 var(--font-ui);
+  overflow: auto;
+}
+.rp-dialog[open] { display: flex; flex-direction: column; }
+.rp-dialog::backdrop { background: var(--overlay); }
+.rp-dialog [hidden] { display: none !important; }
+.rp-dialog :is(header, footer, .rp-controls, label) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+.rp-dialog :is(header, footer) { padding: 10px 16px; }
+.rp-dialog header { border-bottom: 1px solid var(--border); }
+.rp-dialog header strong { font: 600 15px var(--font-ui); flex: none; }
+.rp-dialog .rp-file { color: var(--rp-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+.rp-dialog :is(button, textarea, select) {
+  font: inherit;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  height: 30px;
+  padding: 0 10px;
+}
+.rp-dialog :is(button, select, .rp-controls label, .rp-heading label, input) { cursor: pointer; }
+.rp-dialog :is(button, select, textarea, input, .rp-list):focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.rp-dialog button:disabled { opacity: .45; cursor: default; }
+.rp-dialog button:hover:enabled { background: var(--hover); }
+.rp-dialog button[data-act=close] { width: 30px; padding: 0; border: 0; font-size: 20px; }
+.rp-form { padding: 10px 16px; flex: none; }
+.rp-fields, .rp-detail { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.rp-dialog .rp-fields label {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  white-space: nowrap;
+  font-weight: 500;
+  gap: 8px;
+}
+.rp-dialog textarea {
+  width: 100%;
+  min-width: 0;
+  min-height: 42px;
+  max-height: 22vh;
+  height: 56px;
+  resize: vertical;
+  font: 13px/1.5 var(--font-mono);
+  padding: 6px 9px;
+}
+.rp-dialog .rp-controls { flex-wrap: wrap; column-gap: 16px; margin-top: 8px; }
+.rp-dialog .rp-controls label { font-size: 12px; gap: 4px; }
+.rp-dialog input { width: 14px; height: 14px; margin: 0; accent-color: var(--accent); }
+.rp-controls button { margin-left: auto; min-width: 80px; }
+.rp-controls button:enabled { color: var(--accent); border-color: var(--accent); }
+.rp-heading, .rp-list [role=option] {
+  display: grid;
+  grid-template-columns: var(--rp-columns);
+  align-items: center;
+}
+.rp-heading {
+  border-block: 1px solid var(--border);
+  background: var(--bg-panel);
+  padding-block: 7px;
+  font-size: 12px;
+  font-weight: 500;
+}
+.rp-heading label { padding-left: 16px; gap: 14px; }
+.rp-heading span { padding-left: 10px; }
+.rp-body { position: relative; flex: 1 0 76px; min-height: 0; }
+.rp-list, .rp-empty { position: absolute; inset: 0; }
+.rp-list { overflow: auto; }
+.rp-empty { display: grid; place-items: center; pointer-events: none; color: var(--rp-secondary); }
+.rp-list [role=option] {
+  grid-template-columns: 46px calc(132px - 46px) minmax(0, 1fr) minmax(0, 1fr);
+  font: 13px var(--font-mono);
+  height: var(--rp-row);
+  cursor: pointer;
+  user-select: none;
+  border-bottom: 1px solid var(--border);
+}
+.rp-list [role=option]:hover { background: var(--hover); }
+.rp-list [role=option].current { background: var(--accent-soft); box-shadow: inset 3px 0 var(--accent); }
+.rp-list .rp-check { display: grid; place-items: center; height: 100%; }
+.rp-list .rp-check::before {
+  content: "";
+  width: 14px;
+  height: 14px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--muted);
+  border-radius: 3px;
+  box-sizing: border-box;
+  font: 700 11px/1 var(--font-ui);
+}
+.rp-list [aria-selected=true] .rp-check::before { content: "✓"; border-color: var(--accent); background: var(--accent); color: var(--bg); }
+.rp-list b { font: 12px var(--font-mono); color: var(--rp-secondary); text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
+.rp-list code {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+  font: inherit;
+  color: var(--rp-secondary);
+  padding: 4px 10px;
+}
+.rp-list code + code { border-left: 1px solid var(--border); }
+.rp-list mark { color: var(--fg); padding-block: 3px; background: var(--highlight-pink); }
+.rp-list code + code mark { background: var(--highlight-green); }
+.rp-list mark.empty { background: transparent; color: var(--rp-secondary); font: italic 12px var(--font-ui); }
+.rp-list [aria-selected=false] code { opacity: .65; }
+.rp-detail {
+  border-top: 1px solid var(--border);
+  background: var(--bg-panel);
+  padding: 8px 14px;
+  flex: none;
+  max-height: 90px;
+  overflow: auto;
+  user-select: text;
+}
+.rp-detail code { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 var(--font-mono); }
+.rp-detail code::before { content: "− "; color: var(--danger); font-weight: bold; }
+.rp-detail code + code::before { content: "+ "; color: var(--success); }
+.rp-status { border-top: 1px solid var(--border); font-size: 12px; color: var(--rp-secondary); padding: 8px 16px 0; overflow-wrap: anywhere; }
+.rp-status.error { color: var(--danger); }
+.rp-dialog footer { flex-wrap: wrap; }
+.rp-count { margin-right: auto; font-size: 12px; }
+.rp-dialog button.rp-primary { background: var(--accent); border-color: var(--accent); color: var(--bg); font-weight: 600; }
+.rp-dialog button.rp-primary:hover:enabled { background: color-mix(in srgb, var(--accent) 90%, var(--fg)); }
+@media (max-width: 760px), (max-height: 520px) {
+  .rp-dialog { width: calc(100vw - 16px); height: calc(100vh - 16px); }
+  .rp-dialog :is(header, footer, .rp-form, .rp-status, .rp-detail) { padding: 5px 10px; }
+  .rp-dialog :is(button, select) { height: 26px; font-size: 12px; padding-inline: 7px; }
+  .rp-dialog :is(.rp-controls, footer) { gap: 6px; }
+  .rp-dialog textarea { height: 42px; padding-block: 3px; }
+  .rp-controls button { min-width: 54px; }
+  .rp-heading { padding-block: 4px; }
+  .rp-detail { max-height: 50px; }
+}

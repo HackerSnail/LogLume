@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-27 — 可停止的替换对照预览、多选区和生成副本
+
+**Files:** `app/frontend/src/{replacetools,replace-job,replace-list,replace-view,replace.worker,text-job,main,keymap,virtualscroll,bookmark-list}.ts`、`replace-view.css`、`{replacetools,replace-view,text-job,keymap,virtualscroll}.test.ts`、`README.md`、`docs/features.md`。
+**Why:** 旧预览漏报跨行后的行号，跳过的空匹配仍可能写入，应用时重算并重写整段，还可能卡住界面。Ctrl+H 或右键打开对照预览。后台扫描不可变快照，独立处理多选区，支持整词、捕获组、逐行锚点和可选零宽插入。可勾选、连选、反选、回原文，替换只提交预览过的改动，或生成独立草稿。条件变化和取消会终止旧任务。窄窗口缩放保留替换与书签列表当前项。
+**验证:** `npm --prefix app/frontend run build`、`npm --prefix app/frontend test` 561 项通过。Windows WebView2 验证 3 选 2、撤销、跨行副本、选区、跳转、640×400 和三个主题。合成 10 万行 10 万处测试预览约 0.33–0.47 秒，只绘制 18 行，应用约 0.84–1.03 秒，一步撤销 0.50–0.78 秒，慢正则停止约 15–31 毫秒。350 万处计数后整批拒绝。另在独立 WebView2 加载生产 dist 资源验证逐行前缀、撤销和命名分组。未打包安装或在 macOS/Linux 实测。上限 10 万处改动、插入合计 33,554,432 个 UTF-16 码元，生成副本限 16 MiB。
+
 ## 2026-12-27 — 右键剪贴板防止延迟误改、多光标和查找框修复
 
 **Files:** `app/frontend/src/{clipboard,clipboard.test,main}.ts`、`styles.css`、`docs/features.md`。

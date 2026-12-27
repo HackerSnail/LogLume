@@ -34,6 +34,20 @@ function mount(content = 600_000_000, headerHeight = 0, follow = false) {
 }
 
 describe("virtual scrollbar", () => {
+  it("keeps a visible active row after shrinking, without following an offscreen row", () => {
+    const { scroll, resize } = mount(3_800_000);
+    scroll.revealRow(189_999);
+    expect(scroll.top).toBe(3_799_600);
+    resize(105);
+    expect(scroll.top).toBe(3_799_895);
+    scroll.scrollTo(0);
+    resize(80);
+    expect(scroll.top).toBe(0);
+    scroll.revealRow(1);
+    expect(scroll.top).toBe(0);
+    scroll.destroy();
+  });
+
   it("keeps short documents unscaled and subtracts a sticky header", () => {
     expect(scrollBounds(12, 450)).toEqual({ height: 12, nativeMax: 0, logicalMax: 0 });
     const { scroll, root, drag, wheel } = mount(1000, 24);

@@ -142,7 +142,6 @@ import {
   minifyJson,
   type FormatResult,
 } from "./formatters";
-import { replacePreview, type Mode } from "./replacetools";
 import { macroForAccel, parseMacroBindings, serializeMacroBindings, type MacroBindings } from "./macrokeys";
 import { ClosedFiles, historyKey, parseSession, serializeSession, type FileLocation } from "./session";
 import {
@@ -281,6 +280,7 @@ const tabs = new TabStrip(tabsEl, {
   onActivate: (id) => {
     aiPanel?.cancelPreparation("切换了文档，取样已取消，未发送");
     if (bookmarkDialog && bookmarkDialog.id !== id) bookmarkDialog.close();
+    if (replaceDialog && replaceDialog.id !== id) replaceDialog.close();
     document.getElementById("jump-panel")?.remove();
     if (extBarDocId !== null) hideExtBar(extBarDocId);
     const changed = modifiedDocs.get(id);
@@ -920,6 +920,7 @@ function openEditorContextMenu(e: MouseEvent, handle: EditorHandle): void {
     ...editorClipboardRows(view, () => activeEditor() === handle, toastMsg),
     "sep",
     { label: "查找 / 替换…", hint: "Ctrl+F", icon: "i-search", run: () => handle.openSearch() },
+    { label: "替换预览…", hint: keymapState.bindings["replace-preview"], run: () => void openReplacePreview() },
     { label: hasSel ? "用选中文字查询整行" : "打开行查询", icon: "i-search", run: () => {
       const { from, to } = view.state.selection.main;
       openQueryPanel(to - from <= 32_768 ? singleLineSelection(view.state.sliceDoc(from, to)) : undefined);
@@ -1665,6 +1666,7 @@ function invalidateDocumentTools(id: number, afterEdit = false): void {
   aiPanel?.cancelPreparation("文档已变化，未发送", id);
   scriptModal?.invalidateSource(id);
   if (bookmarkDialog?.id === id) bookmarkDialog.invalidate();
+  if (replaceDialog?.id === id) replaceDialog.invalidate();
   pendingSourceLines.delete(id);
   invalidateCan(id);
   logFindBars.get(id)?.invalidate();
@@ -3325,119 +3327,32 @@ async function revealFileMatch(hit: FifHit): Promise<boolean> {
   return true;
 }
 
-/** Replace-with-preview modal (Plan 46): edit-mode only; the replace is one
- *  dispatch over the previewed range, so undo restores it in a single step. */
-function openReplacePreview(): void {
-  const h = activeEditor();
-  if (!h) {
-    toastMsg("只读视图不支持替换");
-    return;
-  }
-  if (document.getElementById("rp-modal")) return;
-  const sel = h.view.state.selection.main;
-  const whole = sel.empty;
-  const rangeFrom = whole ? 0 : sel.from;
-  const rangeTo = whole ? h.view.state.doc.length : sel.to;
+let replaceDialog: import("./replace-view").ReplaceDialog | undefined;
 
-  const overlay = document.createElement("div");
-  overlay.id = "rp-modal";
-  overlay.className = "palette-overlay";
-  const box = document.createElement("div");
-  box.className = "palette-box commit-box";
-  const title = document.createElement("div");
-  title.className = "panel-title";
-  title.textContent = `查找并替换（${whole ? "整篇" : "选区"}）`;
-  const find = document.createElement("input");
-  find.type = "text";
-  find.className = "commit-field";
-  find.placeholder = "查找内容";
-  const repl = document.createElement("input");
-  repl.type = "text";
-  repl.className = "commit-field";
-  repl.placeholder = "替换为（正则模式可用 $1 组引用）";
-  const row = document.createElement("div");
-  row.className = "fif-row-inputs";
-  const mode = document.createElement("select");
-  mode.className = "commit-field";
-  for (const [v, t] of [
-    ["literal", "字面量"],
-    ["regex", "正则"],
-  ] as const) {
-    const o = document.createElement("option");
-    o.value = v;
-    o.textContent = t;
-    mode.append(o);
-  }
-  const caseLabel = document.createElement("label");
-  caseLabel.className = "fif-case";
-  const caseChk = document.createElement("input");
-  caseChk.type = "checkbox";
-  caseLabel.append(caseChk, document.createTextNode("区分大小写"));
-  row.append(mode, caseLabel);
-  const status = document.createElement("div");
-  status.className = "fif-status";
-  const results = document.createElement("div");
-  results.className = "fif-results";
-
-  const slice = (): string => h.view.state.sliceDoc(rangeFrom, rangeTo);
-  const doPreview = (): { matches: number; result: string } | null => {
-    results.textContent = "";
-    const r = replacePreview(slice(), find.value, repl.value, mode.value as Mode, caseChk.checked);
-    if (!r.ok) {
-      status.textContent = r.error;
-      return null;
-    }
-    status.textContent = `${r.matches.length} 处匹配`;
-    let shown = 0;
-    for (const m of r.matches) {
-      shown++;
-      if (shown > 1000) {
-        const note = document.createElement("div");
-        note.className = "fif-status";
-        note.textContent = "仅显示前 1000 处，计数仍为全量";
-        results.append(note);
-        break;
-      }
-      const rowEl = document.createElement("div");
-      rowEl.className = "fif-hit";
-      rowEl.textContent = `L${m.line}: ${m.preview}`;
-      rowEl.title = rowEl.textContent;
-      results.append(rowEl);
-    }
-    return { matches: r.matches.length, result: r.result };
-  };
-
-  const applyBtn = document.createElement("button");
-  applyBtn.className = "insp-git-init";
-  applyBtn.textContent = "全部替换";
-  applyBtn.addEventListener("click", () => {
-    const r = doPreview();
-    if (!r || r.matches === 0) {
-      if (r) toastMsg("没有匹配");
+async function openReplacePreview(seed?: import("./replacetools").ReplaceOptions): Promise<void> {
+  const editor = activeEditor();
+  if (!editor) { toastMsg("请先打开可编辑的文档"); return; }
+  if (replaceDialog) return;
+  const id = editor.docId;
+  const state = docStates.get(id);
+  if (!state) return;
+  const { view } = editor;
+  const { doc, selection } = view.state;
+  const revision = state.revision;
+  const valid = () => activeEditor() === editor && view.state.doc === doc &&
+    docStates.get(id)?.revision === revision;
+  try {
+    const { ReplaceDialog } = await import("./replace-view");
+    if (replaceDialog || document.querySelector("dialog[open]")) return;
+    if (!valid() || !view.state.selection.eq(selection)) {
+      toastMsg("原文或选区发生变化，请重新打开替换预览");
       return;
     }
-    h.view.dispatch({ changes: { from: rangeFrom, to: rangeTo, insert: r.result } });
-    toastMsg(`已替换 ${r.matches} 处（一步可撤销）`);
-    overlay.remove();
-  });
-  const previewBtn = document.createElement("button");
-  previewBtn.className = "insp-git-init";
-  previewBtn.textContent = "预览";
-  previewBtn.addEventListener("click", () => void doPreview());
-  const cancel = document.createElement("button");
-  cancel.className = "insp-git-init";
-  cancel.textContent = "关闭";
-  cancel.addEventListener("click", () => overlay.remove());
-  const actions = document.createElement("div");
-  actions.className = "commit-actions";
-  actions.append(previewBtn, applyBtn, cancel);
-  box.append(title, find, repl, row, status, results, actions);
-  overlay.append(box);
-  document.getElementById("app")?.append(overlay);
-  overlay.addEventListener("mousedown", (e) => {
-    if (e.target === overlay) overlay.remove();
-  });
-  find.focus();
+    replaceDialog = new ReplaceDialog({
+      id, view, name: basenameOf(state.path), valid, notify: toastMsg, create: newDraft,
+      closed: () => { replaceDialog = undefined; },
+    }, seed);
+  } catch (e) { reportError(e); }
 }
 
 let savingSessionTimer = 0;
@@ -5017,6 +4932,7 @@ const ACTION_DEFS: ActionDef[] = [
   { id: "save-as", title: "另存为…", run: () => void saveActive(true) },
   { id: "save-all", title: "全部保存", run: () => void saveAll() },
   { id: "query", title: "行过滤 / 高亮命中…", run: () => openQueryPanel() },
+  { id: "replace-preview", title: "查找并替换（预览）…", run: () => void openReplacePreview() },
   { id: "fif", title: "在文件中查找…", run: () => openFindInFiles() },
   { id: "fif-next", title: "下一处目录查找结果", run: () => stepDirectoryResult(1) },
   { id: "fif-prev", title: "上一处目录查找结果", run: () => stepDirectoryResult(-1) },
@@ -5308,7 +5224,6 @@ function buildCommands(): Command[] {
     { id: "fmt-xml", title: "XML：格式化", run: () => applyFormatter("xml") },
     { id: "fmt-sql", title: "SQL：排版", run: () => applyFormatter("sql") },
     { id: "find-current", title: "在当前文档中查找…", hint: "Ctrl+F", run: () => openDocumentFind() },
-    { id: "replace-preview", title: "查找并替换（预览）…", run: () => openReplacePreview() },
     {
       id: "macro-start",
       title: "宏：开始录制",
@@ -5631,6 +5546,7 @@ function registerShortcuts(): void {
     }
     if (action === "jump") openJumpPrompt();
     else if (action === "query") openQueryPanel();
+    else if (action === "replace-preview") void openReplacePreview();
     else if (action === "quick-open") void quickOpen();
     else if (action === "reopen") void reopenTab();
     else if (action?.startsWith("tab-") || action?.startsWith("bookmark-")) {
@@ -5720,9 +5636,6 @@ function runMenuAction(raw: string): void {
       break;
     case "recent-clear":
       void clearRecentList();
-      break;
-    case "replace-preview":
-      openReplacePreview();
       break;
     case "wrap":
       toggleEditorWrap();

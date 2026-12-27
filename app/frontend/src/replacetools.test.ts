@@ -1,87 +1,89 @@
 import { describe, expect, it } from "vitest";
-import {
-  applyReplace,
-  buildReplaceRe,
-  escapeRegex,
-  findMatches,
-  replacePreview,
-} from "./replacetools";
+import { buildReplaceRe, escapeRegex, planReplacements, scanMatches, type ReplaceOptions } from "./replacetools";
 
-describe("buildReplaceRe", () => {
-  it("escapes literal metacharacters", () => {
-    const re = buildReplaceRe("a.b(c)", "literal", true) as RegExp;
-    expect("xa.b(c)y".replace(re, "Z")).toBe("xZy");
+const options: ReplaceOptions = { find: "val", replacement: "X", mode: "literal", caseSensitive: true };
+function plan(text: string, extra: Partial<ReplaceOptions> = {}) {
+  const result = planReplacements([{ text, from: 0 }], { ...options, ...extra });
+  const parts = [];
+  let prev = 0;
+  for (const { from, to, insert } of result.changes) {
+    parts.push(text.slice(prev, from), insert);
+    prev = to;
+  }
+  return { ...result, result: parts.join("") + text.slice(prev) };
+}
+
+describe("reviewed replacement plans", () => {
+  it("escapes literal metacharacters and treats dollars verbatim", () => {
+    expect(escapeRegex("a.b*c[d]e(f)g{}h$^i|j\\k")).toBe("a\\.b\\*c\\[d\\]e\\(f\\)g\\{\\}h\\$\\^i\\|j\\\\k");
+    expect(plan("xa.b(c)y", { find: "a.b(c)", replacement: "$&$1" }).result).toBe("x$&$1y");
+    expect(plan("a,b\na,c", { find: "a" })).toMatchObject({ matches: 2, result: "X,b\nX,c" });
   });
 
-  it("rejects empty find and bad regex", () => {
+  it("rejects an empty pattern and invalid regular expressions", () => {
     expect(buildReplaceRe("", "literal", true)).toHaveProperty("error");
     expect(buildReplaceRe("([", "regex", true)).toHaveProperty("error");
-  });
-});
-
-describe("findMatches", () => {
-  it("reports line numbers and previews", () => {
-    const re = buildReplaceRe("val", "literal", true) as RegExp;
-    const m = findMatches("row val=1\nrow val=2\nno hit", re);
-    expect(m.map((x) => x.line)).toEqual([1, 2]);
-    expect(m[1].preview).toBe("row val=2");
+    expect(() => plan("x", { find: "([", mode: "regex" })).toThrow(/正则无效/);
   });
 
-  it("skips zero-length matches without looping", () => {
-    // "x*" on a text without x: every match is empty → none recorded, no hang.
-    const re = buildReplaceRe("x*", "regex", true) as RegExp;
-    expect(findMatches("bab", re).length).toBe(0);
+  it("keeps match offsets, counts and insertion text in the same stream", () => {
+    expect(plan("row val=1\nrow val=2\nno hit").changes).toEqual([
+      { from: 4, to: 7, insert: "X" }, { from: 14, to: 17, insert: "X" },
+    ]);
+    const reg = { mode: "regex" as const, find: "x*" };
+    expect(plan("bab", reg)).toMatchObject({ matches: 0, skipped: 4, changes: [], result: "bab" });
+    expect(plan("axx", reg)).toMatchObject({ matches: 1, skipped: 2, result: "aX" });
+    expect(plan("🚗x", { ...reg, allowEmpty: true })).toMatchObject({ matches: 3, result: "X🚗XX" });
+    expect([...scanMatches("🚗", /^|$/gu)].map(m => m.index)).toEqual([0, 2]);
   });
 
-  it("respects case sensitivity", () => {
-    const cs = buildReplaceRe("can", "literal", true) as RegExp;
-    const ci = buildReplaceRe("can", "literal", false) as RegExp;
-    expect(findMatches("CAN can", cs)).toHaveLength(1);
-    expect(findMatches("CAN can", ci)).toHaveLength(2);
-  });
-});
-
-describe("applyReplace", () => {
-  it("keeps $ literal in literal mode", () => {
-    const re = buildReplaceRe("x", "literal", true) as RegExp;
-    expect(applyReplace("x", re, "$&$1", "literal")).toBe("$&$1");
+  it("supports line anchors, optional empty matches and escaping for Windows paths and newlines", () => {
+    const re: ReplaceOptions = { ...options, find: "^", mode: "regex", multiline: true, allowEmpty: true };
+    expect(plan("A\nB\n", re).result).toBe("XA\nXB\nX");
+    expect(plan("C:\\new\\temp", { find: "\\new", replacement: "\\n" }).result).toBe("C:\\n\\temp");
+    expect(plan("a\nb\tc", { find: "\\r\\nb\\t", replacement: "\\t\\\\\\n", escapes: true }).result).toBe("a\t\\\nc");
+    expect(plan("a\nb", { ...re, find: "(a)\\n(b)", replacement: "$2\\n$1", escapes: true }).result).toBe("b\na");
   });
 
-  it("expands group references in regex mode", () => {
-    const re = buildReplaceRe("id=(\\d+)", "regex", true) as RegExp;
-    expect(applyReplace("id=42", re, "[$1]", "regex")).toBe("[42]");
-  });
-});
-
-describe("replacePreview", () => {
-  it("combines find + replace with a full result", () => {
-    const r = replacePreview("a,b\na,c", "a", "X", "literal", true);
-    expect(r).toEqual({
-      ok: true,
-      matches: [
-        { from: 0, to: 1, line: 1, preview: "a,b" },
-        { from: 4, to: 5, line: 2, preview: "a,c" },
-      ],
-      result: "X,b\nX,c",
-    });
+  it("matches Unicode characters intact, including case-insensitive and whole-word searches", () => {
+    expect(plan("🚗", { find: ".", mode: "regex" })).toMatchObject({ matches: 1, result: "X" });
+    const words = "CAN can CAN_2 CANBUS 台CAN架";
+    expect(plan(words, { find: "can" }).matches).toBe(1);
+    expect(plan(words, { find: "can", caseSensitive: false }).matches).toBe(5);
+    expect(plan(words, { find: "can", caseSensitive: false, wholeWord: true }).result).toBe("X X CAN_2 CANBUS 台CAN架");
+    expect(plan("传感器 左传感器", { find: "传感器", wholeWord: true }).matches).toBe(1);
   });
 
-  it("propagates pattern errors", () => {
-    const r = replacePreview("x", "([", "", "regex", true);
-    expect("error" in r).toBe(true);
+  it("matches JS substitutions for lookaround, named, missing and optional groups, dollars and context", () => {
+    const text = "v1=2 v05=09 # zQ";
+    for (const re of [/(?<=v)(\d+)=(0)?(\d)(?!\d)/gu, /v(?<key>\d+)=(?<zero>0)?(?<n>\d)/gu]) {
+      for (const replacement of ["[$1][$2][$3][$0][$01][$03][$30][$10][$99][$100][$0001]",
+        "$<n>=$<key> $<zero> $<absent>", "$&|$$|$$1|$\x60|$'|$<$&>|$"]) {
+        expect(plan(text, { mode: "regex", find: re.source, replacement }).result).toBe(text.replace(re, replacement));
+      }
+    }
   });
 
-  it("caps long line previews", () => {
-    const long = "x".repeat(300);
-    const r = replacePreview(long, "x", "y", "literal", true);
-    expect(r.ok && r.matches[0].preview).toHaveLength(201);
+  it("uses absolute offsets and evaluates independent selected ranges without crossing gaps", () => {
+    const slices = [{ from: 4, text: "🚗a" }, { from: 20, text: "b🚗" }];
+    expect(planReplacements(slices, { ...options, find: "ab" }).changes).toEqual([]);
+    expect(planReplacements(slices, { ...options, mode: "regex", find: "a|b", replacement: "<$&>" }).changes)
+      .toEqual([{ from: 6, to: 7, insert: "<a>" }, { from: 20, to: 21, insert: "<b>" }]);
+    expect(() => planReplacements(slices.reverse(), options)).toThrow(/选区/);
+    const adjacent = [{ from: 0, text: "a" }, { from: 1, text: "b" }];
+    expect(planReplacements(adjacent, { ...options, mode: "regex", find: "^|$", allowEmpty: true }).matches).toBe(3);
+    expect(() => planReplacements(adjacent, { ...options, mode: "regex", find: "^|$", replacement: "$'", allowEmpty: true }))
+      .toThrow(/冲突/);
   });
-});
 
-describe("escapeRegex", () => {
-  it("escapes the metacharacter set", () => {
-    expect(escapeRegex("a.b*c[d]e(f)g{}h$^i|j\\k")).toBe(
-      "a\\.b\\*c\\[d\\]e\\(f\\)g\\{\\}h\\$\\^i\\|j\\\\k",
-    );
+  it("skips unchanged replacements and rejects excess output without returning a partial plan", () => {
+    expect(plan("val val", { mode: "regex", replacement: "$&" }))
+      .toMatchObject({ matches: 2, unchanged: 2, changes: [], result: "val val" });
+    const slices = [{ from: 0, text: "val val val" }];
+    expect(() => planReplacements(slices, options, { changes: 1, insert: 20 })).toThrow(/共 3 处匹配/);
+    expect(() => planReplacements(slices, options, { changes: 3, insert: 2 })).toThrow(/总计/);
+    expect(() => planReplacements(slices, { ...options, mode: "regex", replacement: "$'".repeat(20) },
+      { changes: 3, insert: 8 })).toThrow(/总计/);
+    expect(planReplacements(slices, options, { changes: 3, insert: 3 }).changes).toHaveLength(3);
   });
 });

@@ -1,93 +1,155 @@
-//! Replace-with-preview rules (Plan 46): pure match/replace over a text
-//! slice; the editor modal owns DOM and dispatches one change.
-
+/** Matching and expansion use the same stream. Only reviewed changes are
+ * sent to CodeMirror. All offsets are UTF-16 positions in the original text. */
 export type Mode = "literal" | "regex";
 
-export interface MatchInfo {
-  /** Absolute [from, to) into the scanned text. */
+export interface MatchOptions {
+  find: string;
+  mode: Mode;
+  caseSensitive: boolean;
+  wholeWord?: boolean;
+  multiline?: boolean;
+  escapes?: boolean;
+  allowEmpty?: boolean;
+}
+
+export interface ReplaceOptions extends MatchOptions {
+  replacement: string;
+}
+
+export interface Replacement {
   from: number;
   to: number;
-  /** 1-based line of `from`. */
-  line: number;
-  /** The match's whole line, capped at 200 chars. */
-  preview: string;
+  insert: string;
 }
+
+export interface ReplacePlan {
+  matches: number;
+  unchanged: number;
+  skipped: number;
+  changes: Replacement[];
+}
+
+export const MAX_CHANGES = 100_000;
+export const MAX_INSERT = 32 * 1024 * 1024;
+const LIMIT_MESSAGE = "替换内容总计超过 33,554,432 个 UTF-16 码元，请缩小范围";
 
 export function escapeRegex(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-/** Global matcher for the pattern; literal mode escapes metacharacters. */
+/** Backslash sequences are opt-in for literal strings and replacement text.
+ * Regex patterns already have their own escaping rules. */
+export function unescapeText(text: string): string {
+  return text.replace(/\\([nrt\\])/g, (_, ch) => ch === "n" ? "\n" : ch === "r" ? "\r" : ch === "t" ? "\t" : "\\");
+}
+
 export function buildReplaceRe(
-  find: string,
-  mode: Mode,
-  caseSensitive: boolean,
+  find: string, mode: Mode, caseSensitive: boolean,
+  options: Pick<MatchOptions, "wholeWord" | "multiline" | "escapes"> = {},
 ): RegExp | { error: string } {
-  if (find === "") return { error: "查找内容为空" };
-  const src = mode === "literal" ? escapeRegex(find) : find;
+  if (!find) return { error: "查找内容为空" };
+  const literal = options.escapes && mode === "literal" ? unescapeText(find).replace(/\r\n?/g, "\n") : find;
+  let src = mode === "literal" ? escapeRegex(literal) : find;
+  if (options.wholeWord) {
+    const word = "[\\p{L}\\p{N}\\p{M}\\p{Pc}]";
+    src = `(?<!${word})(?:${src})(?!${word})`;
+  }
   try {
-    return new RegExp(src, caseSensitive ? "g" : "gi");
+    return new RegExp(src, "gu" + (caseSensitive ? "" : "i") + (options.multiline ? "m" : ""));
   } catch (e) {
-    return { error: `正则无效：${(e as Error).message}` };
+    const why = (e as Error).message;
+    return { error: "正则无效，" + (why.length > 240 ? why.slice(0, 110) + "…" + why.slice(-110) : why) };
   }
 }
 
-/** Every non-empty match with its line number and line preview. */
-export function findMatches(text: string, re: RegExp): MatchInfo[] {
-  const rx = new RegExp(re.source, re.flags.includes("g") ? re.flags : re.flags + "g");
-  const out: MatchInfo[] = [];
-  let line = 1;
-  let lineStart = 0;
-  // Lines are counted as the scan advances between matches — counting inside
-  // the match alone misses newlines in the gaps.
-  let scanned = 0;
-  let m: RegExpExecArray | null;
-  const capped = (s: string): string => (s.length > 200 ? s.slice(0, 200) + "…" : s);
-  while ((m = rx.exec(text)) !== null) {
-    if (m[0].length === 0) {
-      rx.lastIndex++; // zero-width match: step over, do not record
-      continue;
+/** Use the engine's Unicode-aware iteration so an empty match cannot split
+ * a surrogate pair or restart forever at the same position. */
+export function* scanMatches(text: string, re: RegExp): IterableIterator<RegExpExecArray> {
+  const global = new RegExp(re.source, re.global ? re.flags : re.flags + "g");
+  yield* text.matchAll(global);
+}
+
+function expansion(match: RegExpExecArray, template: string, budget: number): string {
+  if (!template.includes("$")) {
+    if (template.length > budget) throw new Error(LIMIT_MESSAGE);
+    return template;
+  }
+  let pos = 0;
+  const pieces: string[] = [];
+  const add = (piece: string) => {
+    budget -= piece.length;
+    if (budget < 0) throw new Error(LIMIT_MESSAGE);
+    pieces.push(piece);
+  };
+  // JavaScript GetSubstitution, without re-running the expression on an
+  // isolated match (which would lose lookaround, captures and context).
+  const tokens = match.groups ? /\$([$&'\x60]|\d{1,2}|<[^>]*>)/g : /\$([$&'\x60]|\d{1,2})/g;
+  for (const token of template.matchAll(tokens)) {
+    const start = token.index!;
+    add(template.slice(pos, start));
+    pos = start + token[0].length;
+    const ref = token[1];
+    if (ref === "$") add("$");
+    else if (ref === "&") add(match[0]);
+    else if (ref === "\x60") add(match.input.slice(0, match.index));
+    else if (ref === "'") add(match.input.slice(match.index + match[0].length));
+    else if (ref.startsWith("<")) {
+      add(match.groups![ref.slice(1, -1)] ?? "");
+    } else {
+      const n = Number(ref);
+      const first = Number(ref[0]);
+      if (n && n < match.length) add(match[n] ?? "");
+      else if (first && first < match.length) {
+        add(match[first] ?? "");
+        add(ref.slice(1));
+      } else add(token[0]);
     }
-    for (let i = scanned; i < m.index; i++) {
-      if (text[i] === "\n") {
-        line++;
-        lineStart = i + 1;
+  }
+  add(template.slice(pos));
+  return pieces.join("");
+}
+
+/** Each slice is an independent selected range. Anchors, lookaround and
+ * prefix/suffix substitutions cannot inspect text outside that range. */
+export function planReplacements(
+  slices: Iterable<{ from: number; text: string }>, options: ReplaceOptions,
+  limits = { changes: MAX_CHANGES, insert: MAX_INSERT },
+): ReplacePlan {
+  const re = buildReplaceRe(options.find, options.mode, options.caseSensitive, options);
+  if ("error" in re) throw new Error(re.error);
+  const replacement = (options.escapes ? unescapeText(options.replacement) : options.replacement).replace(/\r\n?/g, "\n");
+  const out: ReplacePlan = { matches: 0, unchanged: 0, skipped: 0, changes: [] };
+  let budget = limits.insert;
+  let overflow = false;
+  let last = -1;
+  let lastEmpty: Replacement | undefined;
+  for (const { from, text } of slices) {
+    if (!Number.isSafeInteger(from) || from < 0 || from < last) throw new Error("选区已变化，请重新选择");
+    last = from + text.length;
+    for (const match of scanMatches(text, re)) {
+      if (!match[0] && !options.allowEmpty) { out.skipped++; continue; }
+      out.matches++;
+      if (overflow) continue;
+      const insert = options.mode === "regex" ? expansion(match, replacement, budget + match[0].length) : replacement;
+      const start = from + match.index;
+      // Adjacent selections can share a zero-width endpoint. Apply it once.
+      if (!match[0] && lastEmpty?.from === start) {
+        if (lastEmpty.insert !== insert) throw new Error("相邻选区边界的零宽替换互相冲突，请调整选区");
+        out.matches--;
+        continue;
       }
+      if (!match[0]) lastEmpty = { from: start, to: start, insert };
+      if (match[0] === insert) { out.unchanged++; continue; }
+      if (out.changes.length >= limits.changes) {
+        overflow = true;
+        out.changes.length = 0;
+        continue;
+      }
+      budget -= insert.length;
+      if (budget < 0) throw new Error(LIMIT_MESSAGE);
+      out.changes.push({ from: start, to: start + match[0].length, insert });
     }
-    scanned = m.index + m[0].length;
-    const lineEnd = text.indexOf("\n", m.index);
-    const stop = lineEnd === -1 ? text.length : lineEnd;
-    out.push({
-      from: m.index,
-      to: m.index + m[0].length,
-      line,
-      preview: capped(text.slice(lineStart, stop)),
-    });
   }
+  if (overflow) throw new Error(`共 ${out.matches.toLocaleString()} 处匹配，改动超过 ${limits.changes.toLocaleString()} 处，请缩小范围`);
   return out;
-}
-
-/** Apply the replacement over `text`. Literal mode treats `repl` verbatim
- *  (`$` has no meaning); regex mode keeps `$1` group references. */
-export function applyReplace(text: string, re: RegExp, repl: string, mode: Mode): string {
-  if (mode === "literal") return text.replace(re, () => repl);
-  return text.replace(re, repl);
-}
-
-export type ReplacePreview =
-  | { ok: true; matches: MatchInfo[]; result: string }
-  | { ok: false; error: string };
-
-/** Build + find + replace in one step over the given text slice. */
-export function replacePreview(
-  text: string,
-  find: string,
-  repl: string,
-  mode: Mode,
-  caseSensitive: boolean,
-): ReplacePreview {
-  const built = buildReplaceRe(find, mode, caseSensitive);
-  if ("error" in built) return { ok: false, error: built.error };
-  const matches = findMatches(text, built);
-  return { ok: true, matches, result: applyReplace(text, built, repl, mode) };
 }

@@ -48,11 +48,7 @@ export class BookmarkList {
 
   private select(index: number): void {
     this.index = Math.max(0, Math.min(this.rows.length - 1, index));
-    const y = this.index * ROW;
-    if (y < this.scroll.top) this.scroll.scrollTo(y);
-    else if (y + ROW > this.scroll.top + this.scroll.height) {
-      this.scroll.scrollTo(y + ROW - this.scroll.height);
-    }
+    this.scroll.revealRow(this.index);
     this.paintChecked();
   }
 
