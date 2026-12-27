@@ -5,22 +5,25 @@
 
 use std::cell::RefCell;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(test)]
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 #[cfg(test)]
 use std::sync::Mutex;
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 #[cfg(test)]
 use lumelog_core::doc::DocFile;
 use rquickjs::function::Func;
 use rquickjs::{Context, FromJs, Function, Object, Runtime, Value};
 use serde::Serialize;
-use tauri::AppHandle;
+mod store;
+pub(crate) use store::*;
 
-use crate::input::DocLines;
 use crate::dto::IpcError;
+use crate::input::DocLines;
 
 pub(crate) const MAX_CONSOLE_MESSAGES: usize = 200;
 pub(crate) const MAX_CONSOLE_CHARS: usize = 4096;
@@ -31,14 +34,6 @@ pub(crate) const MAX_SECONDS: u64 = 300;
 pub(crate) const PROGRESS_EVERY: u64 = 100_000;
 pub(crate) const MEMORY_LIMIT: usize = 64 * 1024 * 1024;
 pub(crate) const STACK_LIMIT: usize = 1024 * 1024;
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ScriptEntry {
-    pub name: String,
-    pub size_bytes: u64,
-    pub modified_ms: u64,
-}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -65,29 +60,6 @@ pub struct ScriptStats {
     pub output_message: Option<String>,
     pub truncated_console: bool,
     pub error: Option<String>,
-}
-
-/// `[A-Za-z0-9_-]{1,64}.js` — no separators, no traversal, no empty stem.
-pub(crate) fn validate_name(name: &str) -> Result<(), IpcError> {
-    let stem = name
-        .strip_suffix(".js")
-        .ok_or_else(|| IpcError::new("invalid_argument", "脚本名必须以 .js 结尾"))?;
-    if stem.is_empty() || stem.len() > 64 {
-        return Err(IpcError::new(
-            "invalid_argument",
-            "脚本名主体需 1–64 个字符",
-        ));
-    }
-    if !stem
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-    {
-        return Err(IpcError::new(
-            "invalid_argument",
-            "脚本名仅允许字母、数字、下划线与连字符",
-        ));
-    }
-    Ok(())
 }
 
 /// Bounded console sink: caps each message and the total count; once the cap is
@@ -130,98 +102,6 @@ impl ConsoleBuf {
             level: level.into(),
             text,
         })
-    }
-}
-
-pub(crate) fn scripts_dir(app: &AppHandle) -> Result<PathBuf, IpcError> {
-    let config = crate::commands::config_path(app)?;
-    Ok(config
-        .parent()
-        .map(|p| p.join("scripts"))
-        .unwrap_or_else(|| PathBuf::from("scripts")))
-}
-
-pub(crate) fn list_scripts_in(dir: &Path) -> Result<Vec<ScriptEntry>, IpcError> {
-    let rd = match std::fs::read_dir(dir) {
-        Ok(rd) => rd,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(IpcError::new("io", format!("read scripts dir: {e}"))),
-    };
-    let mut out = Vec::new();
-    for entry in rd.flatten() {
-        let path = entry.path();
-        if !path.is_file() {
-            continue;
-        }
-        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-            continue;
-        };
-        if validate_name(name).is_err() {
-            continue;
-        }
-        let meta = match entry.metadata() {
-            Ok(m) => m,
-            Err(_) => continue, // raced with a delete: skip
-        };
-        let modified_ms = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0);
-        out.push(ScriptEntry {
-            name: name.to_string(),
-            size_bytes: meta.len(),
-            modified_ms,
-        });
-    }
-    out.sort_by(|a, b| a.name.cmp(&b.name));
-    Ok(out)
-}
-
-pub(crate) fn read_script_in(dir: &Path, name: &str) -> Result<String, IpcError> {
-    validate_name(name)?;
-    let path = dir.join(name);
-    let meta = std::fs::metadata(&path).map_err(|e| IpcError::new("io", format!("read script: {e}")))?;
-    if meta.len() > MAX_SCRIPT_BYTES {
-        return Err(IpcError::new("invalid_argument", "脚本过大（超过 1 MiB）"));
-    }
-    let bytes = std::fs::read(&path).map_err(|e| IpcError::new("io", format!("read script: {e}")))?;
-    // Scripts may be saved by an external editor as UTF-8 (with or without BOM)
-    // or a legacy ANSI code page; decode leniently rather than failing.
-    let body = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF][..]).unwrap_or(&bytes);
-    Ok(String::from_utf8_lossy(body).into_owned())
-}
-
-/// Atomic write (tmp in the same dir → rename) so a failed save never leaves a
-/// half-written script behind.
-pub(crate) fn write_script_in(dir: &Path, name: &str, text: &str) -> Result<(), IpcError> {
-    validate_name(name)?;
-    std::fs::create_dir_all(dir)
-        .map_err(|e| IpcError::new("io", format!("create scripts dir: {e}")))?;
-    let tmp = dir.join(format!(
-        ".{name}.tmp-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
-    ));
-    let result = std::fs::write(&tmp, text)
-        .and_then(|_| std::fs::rename(&tmp, dir.join(name)));
-    if let Err(e) = result {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(IpcError::new("io", format!("write script: {e}")));
-    }
-    Ok(())
-}
-
-pub(crate) fn delete_script_in(dir: &Path, name: &str) -> Result<(), IpcError> {
-    validate_name(name)?;
-    match std::fs::remove_file(dir.join(name)) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(IpcError::new("io", format!("delete script: {e}"))),
     }
 }
 
@@ -283,6 +163,10 @@ pub fn run_script(
     cancel: Arc<dyn Fn() -> bool + Send + Sync>,
 ) -> ScriptStats {
     let mut stats = ScriptStats::default();
+    if let Err(err) = check_script_size(code.len()) {
+        stats.error = Some(err.message);
+        return stats;
+    }
     let source = lines.path().to_owned();
     let mut output = match crate::export_file::ExportFile::create(&source, target) {
         Ok(file) => file,
@@ -330,13 +214,11 @@ pub fn run_script(
         let log = {
             let pending = console_pending.clone();
             let buf = console_buf.clone();
-            Func::from(
-                move |level: String, text: String| {
-                    if let Some(msg) = buf.borrow_mut().push(&level, text) {
-                        pending.borrow_mut().push(msg);
-                    }
-                },
-            )
+            Func::from(move |level: String, text: String| {
+                if let Some(msg) = buf.borrow_mut().push(&level, text) {
+                    pending.borrow_mut().push(msg);
+                }
+            })
         };
         globals
             .set("__log", log)
@@ -344,10 +226,7 @@ pub fn run_script(
         ctx.eval::<(), _>(CONSOLE_SHIM)
             .map_err(|e| RunStop::Js(catch_message(&ctx, e)))?;
         if let Err(e) = ctx.eval::<(), _>(code) {
-            return Err(RunStop::Js(format!(
-                "脚本错误：{}",
-                catch_message(&ctx, e)
-            )));
+            return Err(RunStop::Js(format!("脚本错误：{}", catch_message(&ctx, e))));
         }
         // A top-level `const/let onLine` lives in the global lexical scope, not
         // on `globalThis`, so a property lookup alone would reject modern style.
@@ -357,9 +236,8 @@ pub fn run_script(
                 let v: Value = ctx
                     .eval("typeof onLine === 'function' ? onLine : undefined")
                     .map_err(|e| RunStop::Js(catch_message(&ctx, e)))?;
-                Function::from_js(&ctx, v).map_err(|_| {
-                    RunStop::Js("脚本必须定义 onLine(line, ctx)".into())
-                })?
+                Function::from_js(&ctx, v)
+                    .map_err(|_| RunStop::Js("脚本必须定义 onLine(line, ctx)".into()))?
             }
         };
 
@@ -374,8 +252,8 @@ pub fn run_script(
                 break;
             }
             stats.scanned += 1;
-            let ctx_obj = Object::new(ctx.clone())
-                .map_err(|e| RunStop::Js(format!("创建 ctx 失败：{e}")))?;
+            let ctx_obj =
+                Object::new(ctx.clone()).map_err(|e| RunStop::Js(format!("创建 ctx 失败：{e}")))?;
             ctx_obj
                 .set("lineNumber", line_number as f64)
                 .map_err(|e| RunStop::Js(format!("设置 ctx.lineNumber 失败：{e}")))?;
@@ -391,10 +269,7 @@ pub fn run_script(
                 } else if start.elapsed() > deadline {
                     RunStop::Js(format!("脚本超时（{MAX_SECONDS}s）"))
                 } else {
-                    RunStop::Js(format!(
-                        "第 {line_number} 行：{}",
-                        catch_message(&ctx, e)
-                    ))
+                    RunStop::Js(format!("第 {line_number} 行：{}", catch_message(&ctx, e)))
                 }
             })?;
             if value.is_null() || value.is_undefined() {
@@ -410,13 +285,13 @@ pub fn run_script(
                     script_error = Some("输出超过 4 GiB 上限".into());
                     break;
                 }
-            if writer
-                .write_all(s.as_bytes())
-                .and_then(|_| writer.write_all(b"\n"))
-                .is_err()
-            {
-                return Err(RunStop::Io("写入输出文件失败".into()));
-            }
+                if writer
+                    .write_all(s.as_bytes())
+                    .and_then(|_| writer.write_all(b"\n"))
+                    .is_err()
+                {
+                    return Err(RunStop::Io("写入输出文件失败".into()));
+                }
                 out_bytes += bytes;
                 stats.written += 1;
             } else {
@@ -484,10 +359,8 @@ mod run_tests {
         doc_text: &str,
         code: &str,
     ) -> (ScriptStats, String, Vec<ScriptConsole>) {
-        let dir = std::env::temp_dir().join(format!(
-            "lumelog-script-run-{name}-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("lumelog-script-run-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let doc_path = dir.join("in.log");
         std::fs::write(&doc_path, doc_text).unwrap();
@@ -545,11 +418,18 @@ mod run_tests {
         let stats = run_script(
             DocLines::capture(doc, None, None).unwrap(),
             "function onLine(line) { if (line === 'b') throw new Error('stop'); return line; }",
-            &target, || Ok(()), &mut |_| {}, &mut |_| {}, Arc::new(|| false),
+            &target,
+            || Ok(()),
+            &mut |_| {},
+            &mut |_| {},
+            Arc::new(|| false),
         );
         assert!(stats.error.is_some());
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "previous");
-        assert_eq!(std::fs::read_to_string(dir.path().join("output.partial.txt")).unwrap(), "a\n");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("output.partial.txt")).unwrap(),
+            "a\n"
+        );
     }
 
     #[test]
@@ -581,11 +461,7 @@ mod run_tests {
 
     #[test]
     fn utf8_lf_bytes() {
-        let (stats, out, _) = run_case(
-            "utf8",
-            "中文",
-            "function onLine(line) { return line; }",
-        );
+        let (stats, out, _) = run_case("utf8", "中文", "function onLine(line) { return line; }");
         assert_eq!(out.as_bytes(), "中文\n".as_bytes());
         assert_eq!(stats.written, 1);
     }
@@ -614,10 +490,7 @@ mod run_tests {
 
     #[test]
     fn successful_run_leaves_no_tmp() {
-        let dir = std::env::temp_dir().join(format!(
-            "lumelog-script-tmp-{}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("lumelog-script-tmp-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let doc_path = dir.join("in.log");
         std::fs::write(&doc_path, "a\n").unwrap();
@@ -650,10 +523,8 @@ mod store_tests {
     use super::*;
 
     fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "lumelog-script-{name}-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("lumelog-script-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -663,14 +534,7 @@ mod store_tests {
         assert!(validate_name("a.js").is_ok());
         assert!(validate_name("filter-1_x.js").is_ok());
         for bad in [
-            "",
-            ".js",
-            "a",
-            "a.txt",
-            "a/b.js",
-            "../a.js",
-            "a b.js",
-            "a.js.js",
+            "", ".js", "a", "a.txt", "a/b.js", "../a.js", "a b.js", "a.js.js",
         ] {
             assert!(validate_name(bad).is_err(), "{bad:?} must be rejected");
         }
@@ -682,8 +546,8 @@ mod store_tests {
     fn store_roundtrip_and_atomicity() {
         let dir = temp_dir("store");
         assert!(list_scripts_in(&dir).unwrap().is_empty());
-        write_script_in(&dir, "a.js", "return line;\n").unwrap();
-        assert_eq!(read_script_in(&dir, "a.js").unwrap(), "return line;\n");
+        let version = write_script_in(&dir, "a.js", "return line;\n", None).unwrap();
+        assert_eq!(read_script_in(&dir, "a.js").unwrap().text, "return line;\n");
         let list = list_scripts_in(&dir).unwrap();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].name, "a.js");
@@ -694,8 +558,8 @@ mod store_tests {
             .filter(|e| e.file_name().to_string_lossy().contains(".tmp-"))
             .collect();
         assert!(leftovers.is_empty(), "tmp files must not survive");
-        delete_script_in(&dir, "a.js").unwrap();
-        delete_script_in(&dir, "a.js").unwrap(); // idempotent
+        delete_script_in(&dir, "a.js", &version).unwrap();
+        delete_script_in(&dir, "a.js", &version).unwrap(); // idempotent
         assert!(list_scripts_in(&dir).unwrap().is_empty());
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -723,13 +587,16 @@ mod store_tests {
         let mut bytes = vec![0xEF, 0xBB, 0xBF];
         bytes.extend_from_slice("function onLine(){ return 1; }".as_bytes());
         std::fs::write(dir.join("bom.js"), &bytes).unwrap();
-        assert!(read_script_in(&dir, "bom.js").unwrap().starts_with("function"));
+        assert!(read_script_in(&dir, "bom.js")
+            .unwrap()
+            .text
+            .starts_with("function"));
         std::fs::write(
             dir.join("gbk.js"),
             [0xC0, 0xCF, b'a'], // 非 UTF-8 字节（如 GBK 保存）
         )
         .unwrap();
-        assert!(read_script_in(&dir, "gbk.js").unwrap().contains('a'));
+        assert!(read_script_in(&dir, "gbk.js").unwrap().text.contains('a'));
         std::fs::remove_dir_all(&dir).ok();
     }
 

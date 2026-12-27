@@ -108,7 +108,7 @@ import {
   type AiContext,
   type LogLine,
 } from "./aitasks";
-import { openScriptModal } from "./script-ui";
+import type { ScriptModal } from "./script-ui";
 import { Mf4View, type Mf4Query } from "./mf4-ui";
 import { openEditable, type EditorHandle, type EditorSnapshot } from "./editor";
 import {
@@ -225,6 +225,7 @@ let keymapOverrides: Record<string, string> = {};
 let keymapState = mergeBindings({});
 let keymapModalOpen = false;
 let scriptModalOpen = false;
+let scriptModal: ScriptModal | undefined;
 /** AI is opt-in: `null` until the first config read, `enabled=false` by default. */
 let aiConfig: AiConfigView | null = null;
 let aiModalOpen = false;
@@ -4583,6 +4584,10 @@ function registerCloseGuard(): void {
   if (!("__TAURI_INTERNALS__" in window)) return;
   void getCurrentWindow().onCloseRequested(async (event) => {
     try {
+      if (scriptModalOpen && !await scriptModal?.requestClose()) {
+        event.preventDefault();
+        return;
+      }
       if (ocrReview && !await ocrReview.requestClose()) {
         event.preventDefault();
         return;
@@ -5350,54 +5355,41 @@ function openAiSettings(): void {
   });
 }
 
-/** Script manager (Roadmap-3): all IO/dialog work is injected into the modal. */
+/** Keep script shortcuts and input bound to the document that opened the manager. */
 function openScriptManager(): void {
-  if (scriptModalOpen || document.querySelector(".script-modal") || document.querySelector(".keymap-modal")) {
-    return;
-  }
+  if (scriptModalOpen || document.querySelector(".keymap-modal, .modal-3way, dialog[open]")) return;
+  const id = tabs.active()?.info.docId;
+  const source = () => id === undefined ? undefined : docStates.get(id);
   scriptModalOpen = true;
-  try {
-    openScriptModal({
-    hasDocument: () => tabs.active() !== null,
-    defaultOutputBase: () => {
-      const a = tabs.active();
-      const ds = a ? docStates.get(a.info.docId) : undefined;
-      return ds ? basenameOf(ds.path) : "script";
-    },
-    list: scriptList,
-    read: scriptRead,
-    write: scriptWrite,
-    remove: scriptDelete,
-    chooseTarget: async (base) => {
-      const picked = await save({
-        defaultPath: `${base}.out.txt`,
-        filters: [{ name: "文本", extensions: ["txt"] }],
-      });
-      return typeof picked === "string" ? picked : null;
-    },
-    run: (a) => {
-      const active = tabs.active();
-      if (!active) return Promise.reject(new Error("请先打开一个文档"));
-      return scriptRun({
-        docId: active.info.docId,
-        input: lineInput(docStates.get(active.info.docId), editors.get(active.info.docId)),
-        code: a.code,
-        targetPath: a.targetPath,
-        onConsole: a.onConsole,
-        onProgress: a.onProgress,
-        onDone: a.onDone,
-      });
-    },
-    cancel: scriptCancel,
-    confirm: (msg) => ask(msg, { title: "脚本", kind: "warning" }),
-    onClose: () => {
-      scriptModalOpen = false;
-    },
+  void import("./script-ui").then(({ openScriptModal }) => {
+    scriptModal = openScriptModal({
+      hasDocument: () => !!source(),
+      defaultOutputBase: () => basenameOf(source()?.path ?? "script"),
+      list: scriptList,
+      read: scriptRead,
+      write: scriptWrite,
+      remove: scriptDelete,
+      chooseTarget: async (base) => {
+        const picked = await save({
+          defaultPath: `${base}.out.txt`,
+          filters: [{ name: "文本", extensions: ["txt"] }],
+        });
+        return typeof picked === "string" ? picked : null;
+      },
+      run: (a) => {
+        if (id === undefined || !source()) throw new Error("请先打开一个文档");
+        return scriptRun({ ...a, docId: id, input: lineInput(source(), editors.get(id)) });
+      },
+      cancel: scriptCancel,
+      onClose: () => {
+        scriptModalOpen = false;
+        scriptModal = undefined;
+      },
     });
-  } catch (err) {
-    scriptModalOpen = false; // never leave shortcuts disabled on a failed open
+  }).catch((err) => {
+    scriptModalOpen = false;
     reportError(err);
-  }
+  });
 }
 
 /** The command set offered by the palette, rebuilt per open so it reflects
@@ -5854,7 +5846,7 @@ void listen<string[]>("second-instance-open", (e) => {
 void listen<string>("menu://action", (e) => runMenuAction(e.payload));
 
 function runMenuAction(raw: string): void {
-  if (document.querySelector(".modal-3way") || ((ocrReview || document.querySelector("dialog[open]")) && raw !== "menu:quit")) return;
+  if (document.querySelector(".modal-3way") || ((ocrReview || scriptModalOpen || document.querySelector("dialog[open]")) && raw !== "menu:quit")) return;
   const id = raw.replace(/^menu:/, "");
   const def = ACTION_DEFS.find((d) => d.id === id);
   if (def) {

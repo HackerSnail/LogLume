@@ -88,6 +88,7 @@ LumeLog 功能规划与交付记录。`[x]` 已交付，`[ ]` 待做；`↳` 为
       ↳ Plan 35 `feat/git-commit` Git 内置化 + 暂存并提交：探测层从 git CLI 换成编译期内置的 `git2`（libgit2，不再依赖 PATH；release exe +约1.6MB）；新增「暂存并提交…」——对话框（信息必填 + 作者预填仓库配置，缺身份报 `git_identity` 引导），index add 当前文件后提交整个暂存区（与命令行语义一致），空仓库首提交兼容；不跑仓库钩子、不支持 GPG 签名。
 - [x] 脚本引擎（QuickJS 逐行变换）
       ↳ Plan 12 `feat/roadmap-script`：工具栏/面板“脚本…”开启脚本管理器（`$APP_CONFIG/LumeLog/scripts/*.js`，列表/新建模板/保存/删除 + 控制台）；`onLine(line, ctx)` 对当前文档**逐行流式**变换（返回 string 保留/改写、null 丢弃），输出 UTF-8/LF 新文件；`rquickjs 0.14` 沙箱（无 fs/net/require，64MiB 内存/1MiB 栈/300s 超时/4GiB 输出上限、可取消），workspace MSRV 1.79→1.87。
+      ↳ 支持未命名代码、脚本名筛选、模板新建（`Ctrl+N`）、刷新、重新加载、保存（`Ctrl+S`）、另存为 UTF-8 副本（`Ctrl+Shift+S`）、运行并导出（`Ctrl+Enter`）。脚本名主体支持 1–64 个英文字母、数字、下划线和连字符，自动补 .js。脚本文件及执行源码的 UTF-8 大小各限 1 MiB。新建和另存不覆盖，保存和删除核对原始字节版本，保护已经打开的文件。更新保留可无损往返的原编码、BOM 和统一换行，无法还原时可另存副本。切换和关闭窗口会提示保存、不保存或取消。
 - [x] 插件接口，支持用户扩展解析器：冷门编程语言的高亮/解析、冷门日志与报文格式，都应能以插件形式补入，不改主程序
       ↳ 三增量全部交付：增量1（Plan 17，见上）声明式高亮；增量2（Plan 18）QuickJS 逐行解析；增量3（Plan 23 `feat/plugin-wasm`，spec `docs/specs/2026-10-30-plugin-wasm-impl-design.md`）wasmi Wasm 解析插件——`plugins/*.wasm`（wasm32-unknown-unknown）导出 `memory/alloc/meta/parse/finish` 朴素 ABI，i64 打包 ptr/len 传 UTF-8 JSON（元数据与行记录同增量2 形状），256KB 完整行块喂入、fuel 每调用 5×10⁸ + 16MB 内存上限 + 300s/取消，512 行/批进同一虚拟表格；Rust/Go 等工具链均可产出，模板见 spec §3。体积账：wasmi 使应用 exe +2.07MB（立项预估 2–3MB 内）。
 

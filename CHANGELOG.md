@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-27 — 脚本库防覆盖、未命名保存、模板和退出保护
+
+**Files:** `app/src-tauri/src/{commands,script,script/store}.rs`、`app/frontend/src/{main,ipc,script-library,script-ui,script-ui.test}.ts`、`app/frontend/src/{script-ui,styles}.css`、`README.md`、`docs/features.md`、`CHANGELOG.md`。
+**Why:** 实测同名“新建”会把原脚本静默换成模板。现在新建及另存只允许新目标，保存和删除校验读取时的完整字节版本，拒绝修改已在标签打开的脚本。更新保留可无损编码的原格式，限制脚本大小。按需加载的管理器支持未命名、名称筛选、刷新与重载、六个模板、另存、快捷键、修改提示与退出确认。运行绑定打开管理器时的文档，提前停止和过期回调互相隔离。
+**验证:** Windows 独立 WebView2 复现并验证同名保护，外部改写后保存、删除均被拦截，另存、取消关闭、退出确认和已打开标签保护通过。真实 QuickJS 逐一运行 6 个模板，中文、表情、重复行、空行、JSONL 零值输出字节一致。检查三主题和 640×400、504×435 等布局。`script::store::tests` 覆盖并发、等长且修改时间相同的中段改动、BOM/GBK/UTF-16 和大小限制。`script-ui.test.ts` 10 项通过。`cargo test --locked --workspace` 628 通过、1 个手动基准忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings`、前端 `npm run build`、`npm test` 471 项通过。未在 macOS/Linux 实机验证。跨进程文件检查与最后一步替换或删除之间仍有短暂竞态窗口。
+
 ## 2026-12-27 — CAN、脚本与解析插件使用当前文档，并完整读取索引中的文件
 
 **Files:** `crates/lumelog-core/src/doc/{records,source}.rs`、`app/src-tauri/src/{input,input/tests,lib,commands,dto,can_export,plugins,script,wasmi_host}.rs`、`app/frontend/src/{main,lineinput,lineinput.test,ipc,ipc-doc.test}.ts`、`README.md`、`docs/features.md`、`CHANGELOG.md`。

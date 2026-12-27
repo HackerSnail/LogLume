@@ -1831,18 +1831,35 @@ pub fn script_list(app: AppHandle) -> Result<Vec<crate::script::ScriptEntry>, Ip
 }
 
 #[tauri::command]
-pub fn script_read(app: AppHandle, name: String) -> Result<String, IpcError> {
+pub fn script_read(app: AppHandle, name: String) -> Result<crate::script::ScriptSource, IpcError> {
     read_script_in(&scripts_dir(&app)?, &name)
 }
 
 #[tauri::command]
-pub fn script_write(app: AppHandle, name: String, text: String) -> Result<(), IpcError> {
-    write_script_in(&scripts_dir(&app)?, &name, &text)
+pub fn script_write(
+    state: tauri::State<'_, AppDocs>,
+    app: AppHandle,
+    name: String,
+    text: String,
+    expected: Option<String>,
+) -> Result<String, IpcError> {
+    crate::script::validate_name(&name)?;
+    let dir = scripts_dir(&app)?;
+    reject_open_target(&state, u64::MAX, &dir.join(&name))?;
+    write_script_in(&dir, &name, &text, expected.as_deref())
 }
 
 #[tauri::command]
-pub fn script_delete(app: AppHandle, name: String) -> Result<(), IpcError> {
-    delete_script_in(&scripts_dir(&app)?, &name)
+pub fn script_delete(
+    state: tauri::State<'_, AppDocs>,
+    app: AppHandle,
+    name: String,
+    expected: String,
+) -> Result<(), IpcError> {
+    crate::script::validate_name(&name)?;
+    let dir = scripts_dir(&app)?;
+    reject_open_target(&state, u64::MAX, &dir.join(&name))?;
+    delete_script_in(&dir, &name, &expected)
 }
 
 /// Run a script over the document's lines into `target_path`; cancel with
@@ -1870,7 +1887,14 @@ pub fn script_run(
         None => return Err(fail(IpcError::new("unknown_doc", format!("no document {doc_id}")))),
     };
     let lines = DocLines::capture(doc_arc, input, Some(cancel.clone())).map_err(fail)?;
+    crate::script::check_script_size(code.len()).map_err(fail)?;
     let target = PathBuf::from(&target_path);
+    let scripts = scripts_dir(&app).map_err(fail)?;
+    if target.parent().is_some_and(|p| same_path(p, &scripts))
+        && target.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("js"))
+    {
+        return Err(fail(IpcError::new("invalid_argument", "输出文件不能覆盖脚本库中的脚本")));
+    }
     reject_open_target(&state, doc_id, &target).map_err(fail)?;
     if same_path(lines.path(), &target) {
         return Err(fail(IpcError::new(

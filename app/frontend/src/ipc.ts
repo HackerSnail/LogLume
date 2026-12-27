@@ -1501,16 +1501,23 @@ export function scriptList(): Promise<ScriptEntry[]> {
   return call<ScriptEntry[]>("script_list", {});
 }
 
-export function scriptRead(name: string): Promise<string> {
-  return call<string>("script_read", { name });
+export interface ScriptSource {
+  text: string;
+  version: string;
+  encoding: string;
 }
 
-export function scriptWrite(name: string, text: string): Promise<void> {
-  return call<void>("script_write", { name, text });
+export function scriptRead(name: string): Promise<ScriptSource> {
+  return call<ScriptSource>("script_read", { name });
 }
 
-export function scriptDelete(name: string): Promise<void> {
-  return call<void>("script_delete", { name });
+/** An absent expected version is always a create, including Save As. */
+export function scriptWrite(name: string, text: string, expected: string | null): Promise<string> {
+  return call<string>("script_write", { name, text, expected });
+}
+
+export function scriptDelete(name: string, expected: string): Promise<void> {
+  return call<void>("script_delete", { name, expected });
 }
 
 /** Run `code` over a document's lines; cancel via `scriptCancel`. */
