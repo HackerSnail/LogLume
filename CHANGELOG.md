@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-27 — 桌面跨文件查找支持大日志、按路径跳转、筛选和复用结果
+
+**Files:** `app/src-tauri/src/{fif,commands,dto,lib,menu}.rs`、`app/frontend/src/{findfiles,findfiles.test,findresults,ipc,ipc-doc.test,keymap,keymap.test,main}.ts`、`app/frontend/src/findfiles.css`、`README.md`、`docs/features.md`、`CHANGELOG.md`。
+**Why:** 旧弹窗把结果相对路径直接当文件打开，超过 64 MiB 的日志被跳过，后端 10,000 项里只能看到前 1,000 项。桌面接入分块目录搜索，可选编码、文件通配符、整词、范围和计数，显示进度与跳过原因。任务开始即发送取消编号，分组传输并校验序列及数量。独立弹窗虚拟滚动、保留结果、路径和预览筛选、复制和生成清单。`Ctrl+Shift+H` 打开，`F4` / `Shift+F4` 按绝对路径导航，核对编辑内容后选中，保护未保存修改，等待只读文件索引后定位原行。
+**验证:** Windows WebView2 独立调试窗口与测试文件选择器、剪贴板替身。旧版嵌套路径打开失败、长行预览看不见关键词、69,350,014 字节日志缺失三项复现后回归通过。UTF-16 第 2 行第 762 列与大日志第 950001 行互跳选中、保留未保存修改、筛选清单及草稿、显式 GBK、失效路径、错误正则、三主题窄窗口、50,000 项末条、950,000 行只计数、4 GiB 文件零命中停止及索引完成自动定位第 33554435 行通过。`fif::tests`、`findfiles.test.ts`、`ipc-doc.test.ts`、`keymap.test.ts` 等通过。`cargo test --locked --workspace` 597 通过、1 个手动基准忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings`、前端 `npm run build` 及 `npm test`（427 项）通过。未测 macOS/Linux 和真实系统剪贴板。清单仅含预览，限制约 8 百万 UTF-16 单元。只读视图本批定位到行。
+
 ## 2026-12-27 — 目录查找分块扫描混合编码大日志，命令行输出命中位置与跳过原因
 
 **Files:** `crates/lumelog-core/src/{fif,fif/matcher,fif/scope,fif/tests,doc/records,bin/lumelog,bin/lumelog/find}.rs`、`crates/lumelog-core/tests/cli_find.rs`、`README.md`、`docs/features.md`、`CHANGELOG.md`。

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { docLinesAt, filterRun, exportLines, type QueryRequest, type QueryBatch, docSelectionExport, docSelectionText, docLinePage, loadAllText, loadWindow, ocrImage, type ChunkPayload, type OcrProgress } from "./ipc";
+import { docLinesAt, fifRun, type FifRequest, filterRun, exportLines, type QueryRequest, type QueryBatch, docSelectionExport, docSelectionText, docLinePage, loadAllText, loadWindow, ocrImage, type ChunkPayload, type OcrProgress } from "./ipc";
 
 const ipc = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({
@@ -200,5 +200,50 @@ describe("line query IPC", () => {
     }
     expect(await docLinesAt(3, [])).toEqual({ lines: [], invalidCount: 0 });
     expect(ipc.invoke).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe("directory search IPC", () => {
+  const request: FifRequest = {
+    root: "C:\\logs", pattern: "DTC", mode: "literal", word: true, caseSensitive: false, recursive: true,
+    hiddenDirs: false, include: "*.log", exclude: "cache", maxHits: 10000,
+  };
+  it("waits for the last group after the command resolves and rejects gaps", async () => {
+    vi.useFakeTimers();
+    const batch = vi.fn();
+    ipc.invoke.mockImplementationOnce(async (name, args) => {
+      expect(name).toBe("fif_run");
+      expect(args.request).toBe(request);
+      setTimeout(() => args.onBatch.onmessage({ sequence: 0, files: [] }), 20);
+      return { batches: 1, cancelled: false };
+    });
+    const pending = fifRun(request, batch, vi.fn());
+    await vi.advanceTimersByTimeAsync(30);
+    await pending;
+    expect(batch).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+    ipc.invoke.mockImplementationOnce(async (_, args) => {
+      args.onBatch.onmessage({ sequence: 3, files: [] });
+      return { batches: 1, cancelled: false };
+    });
+    await expect(fifRun(request, batch, vi.fn())).rejects.toThrow("传输不完整");
+    expect(batch).toHaveBeenCalledOnce();
+  });
+
+  it("forwards a stop issued before the first file even if there are no hits", async () => {
+    const controller = new AbortController();
+    const tick = vi.fn();
+    ipc.invoke.mockImplementation(async (name, args) => {
+      if (name === "search_cancel") return;
+      controller.abort();
+      args.onProgress.onmessage({ requestId: 93 });
+      args.onProgress.onmessage({ requestId: 93 });
+      return { batches: 0, cancelled: true };
+    });
+    const stats = await fifRun(request, vi.fn(), tick, controller.signal);
+    expect(stats.cancelled).toBe(true);
+    expect(ipc.invoke).toHaveBeenCalledTimes(2);
+    expect(ipc.invoke).toHaveBeenLastCalledWith("search_cancel", { requestId: 93 });
+    expect(tick).not.toHaveBeenCalled();
   });
 });

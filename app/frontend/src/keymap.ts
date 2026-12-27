@@ -9,6 +9,9 @@ export type ActionId =
   | "save-as"
   | "save-all"
   | "query"
+  | "fif"
+  | "fif-next"
+  | "fif-prev"
   | "jump"
   | "palette"
   | "close"
@@ -28,6 +31,9 @@ export const ACTION_IDS: ActionId[] = [
   "save-as",
   "save-all",
   "query",
+  "fif",
+  "fif-next",
+  "fif-prev",
   "jump",
   "palette",
   "close",
@@ -49,6 +55,9 @@ export const DEFAULT_BINDINGS: Partial<Record<ActionId, string>> = {
   "save-all": "Ctrl+Alt+S",
   close: "Ctrl+W",
   query: "Ctrl+Shift+F",
+  fif: "Ctrl+Shift+H",
+  "fif-next": "F4",
+  "fif-prev": "Shift+F4",
   jump: "Ctrl+G",
   palette: "Ctrl+Shift+P",
 };

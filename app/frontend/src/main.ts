@@ -86,8 +86,6 @@ import {
   revealInFolder,
   aiConfigGet,
   type AiConfigView,
-  fifRun,
-  fifCancel,
   type FifHit,
   ocrImage,
 } from "./ipc";
@@ -1023,6 +1021,10 @@ function openEditorContextMenu(e: MouseEvent, handle: EditorHandle): void {
       const { from, to } = view.state.selection.main;
       openQueryPanel(to - from <= 32_768 ? singleLineSelection(view.state.sliceDoc(from, to)) : undefined);
     } },
+    { label: hasSel ? "在文件中查找所选文字…" : "在文件中查找…", hint: keymapState.bindings.fif, run: () => {
+      const { from, to } = view.state.selection.main;
+      openFindInFiles(to - from <= 32_768 ? singleLineSelection(view.state.sliceDoc(from, to)) : undefined);
+    } },
     "sep",
     {
       label: "行操作",
@@ -1165,6 +1167,7 @@ function openListContextMenu(e: MouseEvent, list: ListView, docId: number): void
       items: aiMenuItems(logDoc, !!sel),
     },
     "sep",
+    { label: "在文件中查找…", hint: keymapState.bindings.fif, run: () => openFindInFiles(singleLineSelection(selectedText)) },
     { label: singleLineSelection(selectedText) ? "用选中文字查询整行" : "打开行查询", icon: "i-search", run: () => openQueryPanel(singleLineSelection(selectedText)) },
     {
       label: "跟随尾部",
@@ -3229,184 +3232,68 @@ function persistTags(): void {
 
 const SESSION_KEY = "lumelog.session.v1";
 
-/** Find-in-Files panel (Plan 44): directory scan, hit list, click → open +
- *  reveal. Render caps at 1000 rows (more hits need a narrower pattern). */
-function openFindInFiles(): void {
-  if (document.getElementById("fif-modal")) return;
-  const overlay = document.createElement("div");
-  overlay.id = "fif-modal";
-  overlay.className = "palette-overlay";
-  const box = document.createElement("div");
-  box.className = "palette-box fif-box";
+let directorySearch: import("./findfiles").FindFiles | undefined;
 
-  const dirRow = document.createElement("div");
-  dirRow.className = "fif-row-inputs";
-  const dir = document.createElement("input");
-  dir.type = "text";
-  dir.className = "commit-field";
-  dir.placeholder = "目录";
-  const a = tabs.active();
-  const ds = a ? docStates.get(a.info.docId) : undefined;
-  if (ds && !isDraft(ds.path)) dir.value = dirOf(ds.path);
-  const browse = document.createElement("button");
-  browse.className = "insp-git-init";
-  browse.textContent = "浏览…";
-  browse.addEventListener("click", () => {
-    void open({ directory: true, multiple: false }).then((p) => {
-      if (typeof p === "string") dir.value = p;
+function openFindInFiles(initial?: string): void {
+  void import("./findfiles").then(({ FindFiles }) => {
+    directorySearch ??= new FindFiles({
+      currentPath: () => docPathOf(tabs.active()?.info.docId ?? -1) ?? "",
+      copy: text => navigator.clipboard.writeText(text),
+      create: newDraft,
+      reveal: revealFileMatch,
     });
-  });
-  dirRow.append(dir, browse);
-
-  const patRow = document.createElement("div");
-  patRow.className = "fif-row-inputs";
-  const pat = document.createElement("input");
-  pat.type = "text";
-  pat.className = "commit-field";
-  pat.placeholder = "查找内容";
-  const mode = document.createElement("select");
-  mode.className = "commit-field";
-  for (const [v, t] of [
-    ["literal", "字面量"],
-    ["regex", "正则"],
-  ] as const) {
-    const o = document.createElement("option");
-    o.value = v;
-    o.textContent = t;
-    mode.append(o);
-  }
-  const caseLabel = document.createElement("label");
-  caseLabel.className = "fif-case";
-  const caseChk = document.createElement("input");
-  caseChk.type = "checkbox";
-  caseLabel.append(caseChk, document.createTextNode("区分大小写"));
-  const go = document.createElement("button");
-  go.className = "insp-git-init";
-  go.textContent = "查找";
-  const stop = document.createElement("button");
-  stop.className = "insp-git-init";
-  stop.textContent = "停止";
-  stop.disabled = true;
-  patRow.append(pat, mode, caseLabel, go, stop);
-
-  const status = document.createElement("div");
-  status.className = "fif-status";
-  const results = document.createElement("div");
-  results.className = "fif-results";
-
-  let reqId: number | null = null;
-  let rendered = 0;
-  const addHit = (h: FifHit): void => {
-    rendered++;
-    if (rendered > 1000) {
-      if (rendered === 1001) {
-        const note = document.createElement("div");
-        note.className = "fif-status";
-        note.textContent = "仅显示前 1000 条命中，请收窄查找范围";
-        results.append(note);
-      }
-      return;
-    }
-    const row = document.createElement("div");
-    row.className = "fif-hit";
-    row.textContent = `${h.path}:${h.line}: ${h.text}`;
-    row.title = row.textContent;
-    const openHit = (): void => {
-      void openPath(h.path).then((ok) => {
-        if (ok) revealSourceLine(h.line);
-      });
-    };
-    row.addEventListener("click", openHit);
-    row.addEventListener("contextmenu", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      const rows: CtxRow[] = [
-        { label: "打开并定位", run: openHit },
-        "sep",
-        { label: "复制路径", run: () => copyText(h.path, "已复制路径") },
-        { label: "复制命中行", run: () => copyText(`${h.path}:${h.line}: ${h.text}`, "已复制命中行") },
-        "sep",
-        { label: "全部命令…", hint: "Ctrl+Shift+P", run: () => openPalette() },
-      ];
-      showContextMenu(e.clientX, e.clientY, rows, "搜索命中");
-    });
-    results.append(row);
-  };
-
-  const finish = (s: { files: number; skipped: number; hits: number; truncated: boolean }): void => {
-    reqId = null;
-    stop.disabled = true;
-    go.disabled = false;
-    status.textContent =
-      `已扫 ${s.files} 个文件 · 命中 ${s.hits}` +
-      (s.truncated ? "（达上限截断）" : "") +
-      (s.skipped > 0 ? ` · 跳过 ${s.skipped} 个` : "");
-  };
-  const start = (): void => {
-    const root = dir.value.trim();
-    if (root === "" || pat.value === "") {
-      toastMsg("请填写目录与查找内容");
-      return;
-    }
-    results.textContent = "";
-    rendered = 0;
-    status.textContent = "搜索中…";
-    go.disabled = true;
-    stop.disabled = false;
-    void fifRun({
-      root,
-      pattern: pat.value,
-      mode: mode.value as "literal" | "regex",
-      caseSensitive: caseChk.checked,
-      onBatch: (b) => {
-        for (const h of b.hits) addHit(h);
-      },
-      onDone: finish,
-    })
-      .then((id) => {
-        reqId = id;
-      })
-      .catch((err) => {
-        reqId = null;
-        go.disabled = false;
-        stop.disabled = true;
-        status.textContent = "";
-        reportError(err);
-      });
-  };
-  go.addEventListener("click", start);
-  pat.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !isIMEEvent(e)) start();
-  });
-  stop.addEventListener("click", () => {
-    if (reqId !== null) void fifCancel(reqId);
-  });
-
-  const closeRow = document.createElement("div");
-  closeRow.className = "commit-actions";
-  const closeBtn = document.createElement("button");
-  closeBtn.className = "insp-git-init";
-  closeBtn.textContent = "关闭";
-  closeBtn.addEventListener("click", () => {
-    if (reqId !== null) void fifCancel(reqId);
-    overlay.remove();
-  });
-  closeRow.append(closeBtn);
-  box.append(dirRow, patRow, status, results, closeRow);
-  overlay.append(box);
-  document.getElementById("app")?.append(overlay);
-  overlay.addEventListener("mousedown", (e) => {
-    if (e.target === overlay) {
-      if (reqId !== null) void fifCancel(reqId);
-      overlay.remove();
-    }
-  });
-  pat.focus();
+    directorySearch.show(initial);
+  }).catch(reportError);
 }
 
-function dirOf(path: string): string {
-  const i = Math.max(path.lastIndexOf("\\"), path.lastIndexOf("/"));
-  return i > 0 ? path.slice(0, i) : path;
+function stepDirectoryResult(step: number): void {
+  if (!directorySearch) openFindInFiles();
+  else void directorySearch.next(step).catch(reportError);
+}
+
+async function revealFileMatch(hit: FifHit): Promise<boolean> {
+  const opened = new Set(tabs.list().map(t => t.docId));
+  if (!await openPath(hit.absolute, { quiet: true })) return false;
+  const id = tabs.active()?.info.docId;
+  if (id === undefined) return false;
+  const state = docStates.get(id);
+  if (!state) return false;
+  const handle = editors.get(id);
+  // Existing tabs can have a deliberate override or unsaved changes.
+  if (!opened.has(id) && state.encoding !== hit.encoding && !handle?.isDirty()) {
+    await changeEncoding(hit.encoding);
+  }
+  if (tabs.active()?.info.docId !== id || docStates.get(id) !== state) return true;
+  if (state.encoding !== hit.encoding) {
+    toastMsg(`查找时使用 ${hit.encoding}，当前文档保留 ${state.encoding}，请核对第 ${hit.line} 行`);
+    return true;
+  }
+  if (!handle) {
+    if (!indexing.has(id) && hit.line > state.totalLines) {
+      toastMsg("文件内容已变化，请重新查找");
+      return true;
+    }
+    locateRecord(id, hit.line);
+    return true;
+  }
+  const { hitSpan } = await import("./findresults");
+  if (tabs.active()?.info.docId !== id || editors.get(id) !== handle) return true;
+  const view = handle.view;
+  if (hit.line > view.state.doc.lines) {
+    toastMsg("文档行数已变化，已保留当前内容，请重新查找");
+    return true;
+  }
+  const line = view.state.doc.line(hit.line);
+  const span = hitSpan(line.text, hit);
+  if (span) {
+    view.dispatch({ selection: { anchor: line.from + span[0], head: line.from + span[1] }, scrollIntoView: true });
+    updatePos(handle);
+    view.focus();
+  } else {
+    handle.revealLine(hit.line);
+    toastMsg("此行内容与磁盘查找结果不同，已保留当前内容");
+  }
+  return true;
 }
 
 /** Replace-with-preview modal (Plan 46): edit-mode only; the replace is one
@@ -4938,6 +4825,9 @@ const ACTION_DEFS: ActionDef[] = [
   { id: "save-as", title: "另存为…", run: () => void saveActive(true) },
   { id: "save-all", title: "全部保存", run: () => void saveAll() },
   { id: "query", title: "行过滤 / 高亮命中…", run: () => openQueryPanel() },
+  { id: "fif", title: "在文件中查找…", run: () => openFindInFiles() },
+  { id: "fif-next", title: "下一处目录查找结果", run: () => stepDirectoryResult(1) },
+  { id: "fif-prev", title: "上一处目录查找结果", run: () => stepDirectoryResult(-1) },
   { id: "jump", title: "跳转到行…", run: () => openJumpPrompt() },
   { id: "palette", title: "命令面板", run: () => openPalette() },
   {
@@ -5188,7 +5078,6 @@ function buildCommands(): Command[] {
       title: "分隔符表格（CSV/TSV）…",
       run: () => void openTable(),
     },
-    { id: "fif", title: "在文件中查找…", run: () => openFindInFiles() },
     { id: "keymap", title: "快捷键设置…", run: () => openKeymapSettings() },
     { id: "ai-panel", title: "AI 助手（打开 / 聚焦）", run: () => showAiPanel() },
     { id: "ai-explain", title: "AI：解释选中日志行", run: () => void runAiScenario("explain") },
@@ -5541,6 +5430,8 @@ function registerShortcuts(): void {
     const action = accel ? keymapState.accelToAction[accel] : undefined;
     if (action === "jump") openJumpPrompt();
     else if (action === "query") openQueryPanel();
+    else if (action === "fif") openFindInFiles();
+    else if (action === "fif-next" || action === "fif-prev") stepDirectoryResult(action === "fif-next" ? 1 : -1);
     else if (action || e.key !== "F3" || e.altKey || e.metaKey || e.ctrlKey ||
         !queries?.cycle(tabs.active()?.info.docId ?? -1, e.shiftKey ? -1 : 1)) return;
     e.preventDefault();
@@ -5619,9 +5510,6 @@ function runMenuAction(raw: string): void {
       break;
     case "recent-clear":
       void clearRecentList();
-      break;
-    case "fif":
-      openFindInFiles();
       break;
     case "replace-preview":
       openReplacePreview();

@@ -55,6 +55,10 @@ Windows 需要 10 及以上，这是 Tauri v2 与 WebView2 运行时的最低要
 
 打开后用 `Ctrl+O` 选日志文件，`Ctrl+Shift+F` 做行过滤与高亮，`Ctrl+G` 跳到指定行，`Ctrl+Shift+P` 搜命令。导入 DBC 后在报文面板看信号解码结果，MF4 文件有独立的表格与波形视图。
 
+**在一批日志里定位故障码**时，按 `Ctrl+Shift+H` 选择目录，填入 `DTC-P6104`。在「包含」中填 `*.log;*.txt`，「排除」中填 `backup;*_bak.*`。按 `Enter` 后可在结果中按路径或预览文字二次筛选。单击或按 `Enter` 打开原文，`F4` / `Shift+F4` 前后跳转。再次打开面板可回到清单，复制或新建文档。清单含路径、行列和命中附近的预览，长行可能省略部分内容。
+
+目录查找读取磁盘，已打开文档的未保存内容会保留。默认递归并自动识别编码，不限制单个文件的大小，最多列出 10,000 条命中行。可改为 50,000 条或只计数。二进制文件、解码异常和读取失败会单独统计。正则查找跳过超过 200 MiB 的单行，字面查找可继续匹配这些行。
+
 **排查故障上下文**时，按 `Ctrl+Shift+F` 打开行查询，选「错误与异常」预设，或添加多条包含、排除条件。按 `Enter` 应用，`F3` / `Shift+F3` 在直接命中间跳转。行号与时间可同时限定，时分秒支持跨午夜。前后文自动合并，仍受排除条件和范围约束。只读日志可切换「只看结果」，普通编辑器会在原文中标记。各标签保留独立条件，可将常用条件命名保存到本机。
 
 复制和提取会带上上下文，最多 16 MiB 和 10 万个分散区间。更大范围可直接按当前条件导出。磁盘查询保留原始编码和换行。新建文档、未保存的改动和含单独回车的编辑器文本按当前内容查询，导出为 UTF-8。文字高亮最多 5 万处，仍可遍历和导出全部命中。
@@ -149,6 +153,8 @@ macOS 上 `Ctrl` 对应 `⌘`（`app/frontend/src/keymap.ts` 里 Ctrl 同时匹�
 | `Ctrl+W` | 关闭当前标签，有修改时可选择保存、不保存或取消 |
 | `Ctrl+Shift+S` | 另存为并切换到新路径，保留所选编码和书签 |
 | `Ctrl+Shift+F` | 行过滤 / 高亮命中… |
+| `Ctrl+Shift+H` | 在文件中查找… |
+| `F4` / `Shift+F4` | 下一处 / 上一处目录查找结果 |
 | `Ctrl+G` | 跳到原行号、`+20` / `-5`、`50%` 或 `末行`，编辑时可用 `行:列` |
 | `Ctrl+Shift+P` | 命令面板 |
 
@@ -229,6 +235,10 @@ The full feature list is in [docs/features.md](docs/features.md), design notes i
 Windows 10 or later is required by Tauri v2 and the WebView2 runtime. Linux needs WebKit2GTK and the other Tauri v2 prerequisites; macOS needs the Xcode Command Line Tools.
 
 Open a log with `Ctrl+O`, filter and highlight lines with `Ctrl+Shift+F`, jump to a line with `Ctrl+G`, and search commands with `Ctrl+Shift+P`. Import a DBC file to see decoded signals in the message panel; MF4 files get their own table and waveform views.
+
+**To locate a fault code across a folder**, press `Ctrl+Shift+H`, choose the directory, and enter `DTC-P6104`. Include `*.log;*.txt` and exclude `backup;*_bak.*`. Press `Enter` to search. Narrow the results by path or preview text, click a hit to open the source, and use `F4` / `Shift+F4` to step through the list. Reopen the panel to copy the list or create a draft. The list contains paths, locations and previews, which can omit parts of long lines.
+
+Directory searches read files on disk and preserve unsaved edits in open tabs. The default is recursive with per-file encoding detection, no file size limit and a 10,000-line result cap. You can raise the cap to 50,000 or choose count-only mode. Binary files, decode issues and read errors are reported separately. Regex search skips lines larger than 200 MiB. Use literal search for those lines.
 
 **To investigate a fault**, open the line query panel with `Ctrl+Shift+F`. Pick a preset or combine include and exclude conditions. Press `Enter` to run and `F3` / `Shift+F3` to visit direct hits. Combine line and time limits, including clock ranges across midnight. Overlapping context is merged and still respects exclusions and bounds. Read-only files can show just the selected rows. Editable files keep the original text visible. Each tab has its own query. Named presets are saved locally.
 
@@ -318,6 +328,8 @@ On macOS `Ctrl` means `⌘` (`app/frontend/src/keymap.ts` matches Ctrl to Cmd). 
 | `Ctrl+W` | Close the active document, prompting for unsaved changes |
 | `Ctrl+Shift+S` | Save As and follow the new path, retaining encoding and bookmarks |
 | `Ctrl+Shift+F` | Filter / highlight lines… |
+| `Ctrl+Shift+H` | Find in files… |
+| `F4` / `Shift+F4` | Next / previous directory search result |
 | `Ctrl+G` | Jump to an original line number, `+20` / `-5`, `50%` or `end`. Editable files also accept `line:column`. |
 | `Ctrl+Shift+P` | Command palette |
 

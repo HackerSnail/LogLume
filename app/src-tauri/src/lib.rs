@@ -8,6 +8,7 @@ mod can_export;
 mod commands;
 mod dto;
 mod export_file;
+mod fif;
 mod gitinfo;
 mod keymap;
 mod launch;
@@ -180,8 +181,7 @@ pub fn run() {
             commands::git_merge_abort,
             commands::git_conflicts,
             commands::git_resolve_conflict,
-            commands::fif_run,
-            commands::fif_cancel,
+            fif::fif_run,
             table::table_open,
             table::table_rows,
             table::table_output,

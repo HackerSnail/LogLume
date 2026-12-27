@@ -801,13 +801,16 @@ export interface QueryProgress extends RecordProgress {
 
 /** Channel batches are ordered, but the terminal invoke can resolve before
  * the last channel callback. Never install an incomplete or stale result. */
-export async function filterRun(
-  query: QueryRequest,
-  batch: (part: QueryBatch) => void,
-  progress: (state: QueryProgress) => void,
-  signal?: AbortSignal,
-): Promise<FilterStats> {
-  const ch = new Channel<QueryBatch>();
+async function orderedBatches<
+  B extends { sequence: number },
+  P extends { requestId: number },
+  R extends { batches: number; cancelled: boolean },
+>(
+  command: string, args: Record<string, unknown>,
+  batch: (part: B) => void, progress: (state: P) => void,
+  signal?: AbortSignal, abortJob = searchCancel,
+): Promise<R> {
+  const ch = new Channel<B>();
   let next = 0;
   let expected: number | undefined;
   let failed = false;
@@ -824,8 +827,8 @@ export async function filterRun(
   };
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const summary = await runWithProgress<FilterStats, QueryProgress>(
-      "filter_run", { query, onBatch: ch }, progress, signal, filterCancel,
+    const summary = await runWithProgress<R, P>(
+      command, { ...args, onBatch: ch }, progress, signal, abortJob,
     );
     expected = summary.batches;
     if (!failed && !summary.cancelled && !signal?.aborted && next < expected) {
@@ -842,6 +845,15 @@ export async function filterRun(
     if (timer !== undefined) clearTimeout(timer);
     signal?.removeEventListener("abort", finish);
   }
+}
+
+export function filterRun(
+  query: QueryRequest,
+  batch: (part: QueryBatch) => void,
+  progress: (state: QueryProgress) => void,
+  signal?: AbortSignal,
+): Promise<FilterStats> {
+  return orderedBatches("filter_run", { query }, batch, progress, signal, filterCancel);
 }
 
 export function filterCancel(requestId: number): Promise<void> {
@@ -1807,51 +1819,74 @@ export function launchArgs(): Promise<string[]> {
   return call<string[]>("launch_args");
 }
 
-// ---- find in files (Plan 44) ---------------------------------------------------
+// ---- Find in files -----------------------------------------------------------
 
-export interface FifHit {
-  path: string;
-  line: number;
-  text: string;
-}
-
-export interface FifStats {
-  files: number;
-  skipped: number;
-  hits: number;
-  truncated: boolean;
-}
-
-export interface FifBatch {
-  hits: FifHit[];
-  stats?: FifStats;
-}
-
-/** Scan a directory tree (literal/regex); streams batches, final stats on done. */
-export function fifRun(args: {
+export interface FifRequest {
   root: string;
   pattern: string;
   mode: "literal" | "regex";
   caseSensitive: boolean;
-  onBatch: (b: FifBatch) => void;
-  onDone: (s: FifStats) => void;
-}): Promise<number> {
-  const batchCh = new Channel<FifBatch>();
-  batchCh.onmessage = args.onBatch;
-  const doneCh = new Channel<FifStats>();
-  doneCh.onmessage = args.onDone;
-  return call<number>("fif_run", {
-    root: args.root,
-    pattern: args.pattern,
-    mode: args.mode,
-    caseSensitive: args.caseSensitive,
-    onBatch: batchCh,
-    onDone: doneCh,
-  });
+  word: boolean;
+  include: string;
+  exclude: string;
+  recursive: boolean;
+  hiddenDirs: boolean;
+  encoding?: string;
+  maxHits: number;
+  maxMib?: number;
 }
 
-export function fifCancel(requestId: number): Promise<void> {
-  return call<void>("fif_cancel", { requestId });
+export interface FifRow {
+  line: number;
+  column: number;
+  length: number;
+  text: string;
+  mark: [number, number];
+}
+
+interface FifSource {
+  path: string;
+  absolute: string;
+  encoding: string;
+}
+
+export interface FifHit extends FifSource, FifRow {}
+
+export interface FifProgress {
+  requestId: number;
+  path: string;
+  files: number;
+  hits: number;
+  bytes: number;
+}
+
+export interface FifStats {
+  files: number;
+  matchedFiles: number;
+  skipped: number;
+  bytes: number;
+  hits: number;
+  truncated: boolean;
+  cancelled: boolean;
+  binary: number;
+  oversized: number;
+  invalidFiles: number;
+  longLines: number;
+  errors: number;
+  issues: string[];
+  batches: number;
+}
+
+export interface FifBatch {
+  sequence: number;
+  files: (FifSource & { rows: FifRow[] })[];
+}
+
+export function fifRun(
+  request: FifRequest, batch: (part: FifBatch) => void,
+  progress: (state: FifProgress) => void, signal?: AbortSignal,
+): Promise<FifStats> {
+  return orderedBatches("fif_run", { request }, batch, progress, signal);
 }
 
 // ---- Delimited records. All view offsets are zero-based and half-open. --------
