@@ -70,6 +70,22 @@ describe("quick open and start page", () => {
     expect(get("[data-action=clear]").hidden).toBe(true);
   });
 
+  it("offers the last closed disk file on the start page even after a session-only restore", () => {
+    const { opts } = mount();
+    let path: string | undefined = "C:\\work\\a.log";
+    const page = new StartPage({ ...opts, lastClosed: () => path });
+    document.body.replaceChildren(page.root);
+    page.update([], []);
+    expect(get(".start-reopen").textContent).toContain("a.log");
+    expect(get("[data-action=clear]").hidden).toBe(false);
+    get(".start-reopen").click();
+    expect(opts.run).toHaveBeenCalledWith("reopen");
+    path = undefined;
+    page.update([], []);
+    expect(get(".start-reopen").hidden).toBe(true);
+    expect(get("[data-action=clear]").hidden).toBe(true);
+  });
+
   it("handles IME, wrapping, late opens and errors without closing the dialog", async () => {
     const { opts, page, input, fill } = mount();
     page.update(source, opened);

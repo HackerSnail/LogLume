@@ -69,6 +69,7 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         .item(&mi(app, "menu:save-all", "全部保存", Some("CmdOrCtrl+Alt+S"))?)
         .separator()
         .item(&mi(app, "menu:close", "关闭当前文档", Some("CmdOrCtrl+W"))?)
+        .item(&mi(app, "menu:reopen", "重新打开关闭的标签", Some("CmdOrCtrl+Shift+T"))?)
         .separator()
         .item(&mi(app, "menu:recent-clear", "清除最近文件记录", None)?)
         .build()?;

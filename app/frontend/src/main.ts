@@ -154,7 +154,7 @@ import {
 } from "./formatters";
 import { replacePreview, type Mode } from "./replacetools";
 import { macroForAccel, parseMacroBindings, serializeMacroBindings, type MacroBindings } from "./macrokeys";
-import { historyKey, normalizeSession, parseSession, serializeSession } from "./session";
+import { ClosedFiles, historyKey, parseSession, serializeSession, type FileLocation } from "./session";
 import {
   addTag,
   parseTagStore,
@@ -1275,6 +1275,13 @@ function openMf4ContextMenu(e: MouseEvent): void {
   showContextMenu(e.clientX, e.clientY, rows);
 }
 
+function reopenItem(): CtxRow {
+  return {
+    label: "重新打开关闭的标签", hint: keymapState.bindings.reopen,
+    disabled: !closedFiles.last, run: () => void reopenTab(),
+  };
+}
+
 function openTabContextMenu(e: MouseEvent, side = false): void {
   const target = (e.target as Element).closest<HTMLElement>(side ? ".side-item" : ".tab");
   const docId = Number(target?.dataset.docId);
@@ -1295,6 +1302,7 @@ function openTabContextMenu(e: MouseEvent, side = false): void {
     "sep",
     { label: "关闭", icon: "i-close", run: () => tabs.requestClose(docId) },
     { label: "关闭右侧", disabled: !right.length, run: () => void requestCloseDocuments(right) },
+    reopenItem(),
     { label: "关闭其他", disabled: order.length < 2, run: () => closeOtherDocs(docId) },
     { label: "关闭全部", run: closeAllDocs },
     { label: "移动标签", disabled: order.length < 2, items: [
@@ -1360,6 +1368,15 @@ function installContextMenus(): void {
     if (target.closest(".tab")) {
       e.preventDefault();
       openTabContextMenu(e);
+      return;
+    }
+    if (target.closest(".tabbar")) {
+      e.preventDefault();
+      showContextMenu(e.clientX, e.clientY, [
+        { label: "新建文档", hint: keymapState.bindings.new, run: () => void newDraft() },
+        { label: "快速打开…", hint: keymapState.bindings["quick-open"], run: () => void quickOpen() },
+        reopenItem(),
+      ], "标签栏");
       return;
     }
     if (target.closest(".side-item")) {
@@ -1776,7 +1793,7 @@ function closeMf4(): void {
 }
 
 let tables: import("./tableview").TableWorkspace | undefined;
-const pendingSourceLines = new Map<number, { line: number; point?: RecordPoint }>();
+const pendingSourceLines = new Map<number, { line: number; point?: RecordPoint; restore?: boolean }>();
 
 function invalidateDocumentTools(id: number, afterEdit = false): void {
   pendingSourceLines.delete(id);
@@ -1790,7 +1807,11 @@ function resumeSourceLine(id: number): void {
   if (!pending || tabs.active()?.info.docId !== id) return;
   if (indexing.has(id) && (indexed.get(id) ?? 0) <= pending.line) return;
   requestAnimationFrame(() => {
-    if (pendingSourceLines.get(id) === pending) locateRecord(id, pending.line, pending.point);
+    if (pendingSourceLines.get(id) !== pending || tabs.active()?.info.docId !== id) return;
+    if (pending.restore) {
+      pendingSourceLines.delete(id);
+      lists.get(id)?.scrollToLine(pending.line - 1);
+    } else locateRecord(id, pending.line, pending.point);
   });
 }
 
@@ -2892,10 +2913,18 @@ async function openPaths(paths: string[]): Promise<void> {
   if (paths.length > 1 && failed) toastMsg(`已处理 ${paths.length} 个文件，${failed} 个无法打开`);
 }
 
-async function openPath(path: string, opts?: { quiet?: boolean; restoring?: boolean }): Promise<boolean> {
+interface OpenOptions {
+  quiet?: boolean;
+  restoring?: boolean;
+  location?: FileLocation;
+  index?: number;
+}
+
+async function openPath(path: string, opts?: OpenOptions): Promise<boolean> {
   while (busy) await new Promise<void>((resolve) => idleWaiters.add(resolve));
   const existing = tabs.list().find((t) => t.path === path);
   if (existing) {
+    closedFiles.forget(path);
     tabs.activate(existing.docId);
     return true;
   }
@@ -2909,8 +2938,9 @@ async function openPath(path: string, opts?: { quiet?: boolean; restoring?: bool
     const info = await docOpen(path, (progress) => {
       if (mounted) onIndexProgress(progress);
       else early = progress;
-    }, tabs.list().map(({ docId }) => docId), opts?.restoring);
+    }, tabs.list().map(({ docId }) => docId), opts?.restoring, opts?.location?.encoding);
     if (tabs.get(info.docId)) {
+      closedFiles.forget(path);
       tabs.activate(info.docId);
       return true;
     }
@@ -2919,6 +2949,9 @@ async function openPath(path: string, opts?: { quiet?: boolean; restoring?: bool
     if (info.mode === "readonly") mountList(info, path);
     else await mountDoc(info, path);
     mounted = true;
+    closedFiles.forget(path);
+    if (opts?.index !== undefined) tabs.moveTo(info.docId, opts.index);
+    if (opts?.location) restoreLocation(info.docId, opts.location);
     if (early) onIndexProgress(early);
     void refreshWatchStatus(); // a new directory may have failed to watch
     if (!opts?.restoring) void refreshRecent();
@@ -3431,41 +3464,125 @@ function openReplacePreview(): void {
   find.focus();
 }
 
-/** Snapshot the open tabs (order + active path) to localStorage. */
+let savingSessionTimer = 0;
+let restoringSession = false;
+const closedFiles = new ClosedFiles();
+
+function locationOf(id: number): FileLocation | undefined {
+  const ds = docStates.get(id);
+  if (!ds || isDraft(ds.path)) return;
+  const place: FileLocation = { path: ds.path, line: 1, column: 1 };
+  if (ds.explicitEncoding) place.encoding = ds.explicitEncoding;
+  if (ds.syntax && ds.syntax !== "auto") place.syntax = ds.syntax;
+  const handle = editors.get(id);
+  if (handle) {
+    const { selection, doc } = handle.view.state;
+    const line = doc.lineAt(selection.main.head);
+    place.line = line.number;
+    place.column = selection.main.head - line.from + 1;
+  } else {
+    const pending = pendingSourceLines.get(id);
+    place.line = pending?.restore ? pending.line : (lists.get(id)?.topLine() ?? 0) + 1;
+  }
+  return place;
+}
+
+function restoreLocation(id: number, place: FileLocation): void {
+  const ds = docStates.get(id);
+  if (!ds || ds.path !== place.path) return;
+  if (place.encoding) ds.explicitEncoding = ds.encoding;
+  const h = editors.get(id);
+  if (h) {
+    const syntax = place.syntax;
+    if (syntax && syntaxModes().some(mode => mode.id === syntax)) {
+      applyMode(id, syntax);
+      if (tabs.active()?.info.docId === id) status.setMode(syntax, true);
+    }
+    const doc = h.view.state.doc;
+    const line = doc.line(Math.min(doc.lines, place.line));
+    const at = line.from + columnOffset(line.text, place.column);
+    h.view.dispatch({ selection: { anchor: at }, scrollIntoView: true });
+    updatePos(h);
+  } else if (place.line > 1) {
+    pendingSourceLines.set(id, { line: place.line, restore: true });
+    resumeSourceLine(id);
+  }
+}
+
+function scheduleSession(): void {
+  if (restoringSession) return;
+  window.clearTimeout(savingSessionTimer);
+  savingSessionTimer = window.setTimeout(saveSession, 400);
+}
+
+/** Structural changes and app exit flush immediately. Scrolling and caret
+ * movement are coalesced. Skip interim writes while rebuilding the session. */
 function saveSession(): void {
-  const session = normalizeSession({
-    paths: tabs.list().map((t) => t.path),
-    active: tabs.active()?.info.path ?? null,
-  });
+  window.clearTimeout(savingSessionTimer);
+  if (restoringSession) return;
   try {
-    localStorage.setItem(SESSION_KEY, serializeSession(session));
+    const opened = tabs.list();
+    const locations: FileLocation[] = [];
+    for (const { docId } of opened) {
+      const place = locationOf(docId);
+      if (place) locations.push(place);
+    }
+    localStorage.setItem(SESSION_KEY, serializeSession({
+      paths: opened.map(t => t.path),
+      active: tabs.active()?.info.path ?? null,
+      locations,
+    }));
   } catch {
     /* storage unavailable: no session restore */
   }
 }
 
-/** Reopen last session's tabs at startup; missing files skip silently. */
 async function restoreSession(): Promise<void> {
-  const session = parseSession(localStorage.getItem(SESSION_KEY));
-  if (session.paths.length === 0) return;
+  let saved: string | null;
+  try { saved = localStorage.getItem(SESSION_KEY); } catch { return; }
+  const session = parseSession(saved);
+  if (!session.paths.length) return;
+  const locations = new Map(session.locations?.map(loc => [loc.path, loc]));
   let opened = 0;
   let missing = 0;
-  let activeDocId: number | null = null;
-  for (const p of session.paths) {
-    if (await openPath(p, { quiet: true, restoring: true })) {
-      opened++;
-      const entry = tabs.list().find((t) => t.path === p);
-      if (p === session.active && entry) activeDocId = entry.docId;
-    } else {
-      missing++;
+  let activeDocId: number | undefined;
+  restoringSession = true;
+  try {
+    if (session.locations?.some(loc => loc.syntax?.startsWith("plugin:"))) await syntaxReady;
+    for (const p of session.paths) {
+      if (await openPath(p, { quiet: true, restoring: true, location: locations.get(p) })) {
+        opened++;
+        if (p === session.active) activeDocId = tabs.active()?.info.docId;
+      } else missing++;
     }
+    if (activeDocId !== undefined) tabs.activate(activeDocId);
+  } finally {
+    restoringSession = false;
+    if (opened) saveSession();
   }
-  if (opened === 0 && missing === 0) return;
   const parts: string[] = [];
-  if (opened > 0) parts.push(`已恢复 ${opened} 个文档`);
-  if (missing > 0) parts.push(`${missing} 个文件已缺失，已跳过`);
-  toastMsg(parts.join("；"));
-  if (activeDocId !== null) tabs.activate(activeDocId);
+  if (opened) parts.push(`已恢复 ${opened} 个文档`);
+  if (missing) parts.push(`${missing} 个文件无法打开，已跳过`);
+  toastMsg(parts.join("，"));
+}
+
+let reopening = false;
+async function reopenTab(): Promise<void> {
+  if (reopening || closePending || savingAll) return;
+  const location = closedFiles.pop();
+  if (!location) {
+    toastMsg("没有可重新打开的文件");
+    return;
+  }
+  reopening = true;
+  try {
+    if (!await openPath(location.path, { location, index: location.index, quiet: true })) {
+      toastMsg(`无法重新打开 ${basenameOf(location.path)}，请检查文件或访问权限`);
+    }
+  } finally {
+    reopening = false;
+    updateStartPage();
+  }
 }
 
 // ---- bookmarks across sessions (Plan 38, per file path) ----------------------
@@ -3569,6 +3686,7 @@ async function getStartPage(): Promise<import("./startpage").StartPage> {
       change: changeRecent,
       clear: clearHistory,
       refocus: () => tabs.active()?.view.focus(),
+      lastClosed: () => closedFiles.last?.path,
     });
     startPage.update(recentEntries, tabs.list());
     tabsEl.append(startPage.root);
@@ -3610,6 +3728,7 @@ async function changeRecent(action: import("./startpage").PathAction, path: stri
       return "";
     case "remove":
       await recentRemove(path);
+      closedFiles.forget(path);
       await refreshRecent(true);
       return recentEntries.some(i => historyKey(i.path) === historyKey(path) && i.pinned)
         ? "已移除最近记录，保留固定项" : "已移除最近记录，源文件保持原样";
@@ -3633,11 +3752,12 @@ function pinFileRow(path: string | null): CtxRow {
 }
 
 async function clearHistory(): Promise<string> {
-  if (!recentEntries.some(entry => entry.recent)) return "没有需要清除的记录";
-  if (!await ask("清空全部最近文件记录？固定项和磁盘中的文件会保留。", {
+  if (!closedFiles.last && !recentEntries.some(entry => entry.recent)) return "没有需要清除的记录";
+  if (!await ask("清空最近文件和最近关闭的标签记录？固定项和磁盘中的文件会保留。", {
     title: "清空最近文件记录", kind: "warning",
   })) return "";
   await recentClear();
+  closedFiles.clear();
   await refreshRecent(true);
   return "已清空最近文件记录，保留固定项";
 }
@@ -4057,6 +4177,7 @@ function updatePos(handle: EditorHandle): void {
   const cursors = handle.view.state.selection.ranges.length;
   if (tabs.active()?.info.docId === handle.docId) {
     status.setPos(line, col, handle.view.state.doc.lines, cursors);
+    scheduleSession();
   }
 }
 
@@ -4165,6 +4286,7 @@ function afterSave(
   ds.totalLines = handle.view.state.doc.lines;
   indexed.set(docId, info.totalLines ?? info.lineCountEstimate);
   if (prevPath !== target) {
+    closedFiles.forget(target);
     tabs.rename(docId, target);
     const bookmarks = handle.bookmarkLines();
     if (bookmarks.length) bookmarkStore[target] = bookmarks;
@@ -4257,6 +4379,7 @@ async function changeEncoding(label: string): Promise<void> {
     ds.revision = updated.revision;
     ds.encoding = updated.encoding;
     ds.explicitEncoding = updated.encoding;
+    scheduleSession();
     ds.eol = updated.eol || ds.eol;
     ds.totalLines = total;
     ds.invalid = content?.invalidCount ?? 0;
@@ -4305,6 +4428,7 @@ function applyMode(docId: number, mode: string): void {
   // `mode` comes from the dropdown / caller as a plain string (builtin name or
   // `plugin:<id>`); only AUTO needs resolution against the doc's extension.
   ds.syntax = mode;
+  scheduleSession();
   const resolved = (mode === "auto" ? autoModeIdForPath(ds.path) : mode) as ModeId | null;
   handle.setMode(resolved === "plain" ? null : resolved); // reconfigure language only
 }
@@ -4412,6 +4536,8 @@ function registerCloseGuard(): void {
 }
 
 function removeDocument(docId: number): void {
+  const where = locationOf(docId);
+  if (where) closedFiles.remember(where, tabs.list().findIndex(t => t.docId === docId));
   cancelRecovery(docId);
   if (parserOwner === docId) clearParser("文档已关闭");
   clearExternalWarning(docId);
@@ -4483,6 +4609,11 @@ function setFollow(on: boolean): void {
 }
 
 function onListScroll(docId: number, top: number, maxScroll: number): void {
+  if (docId === tabs.active()?.info.docId) {
+    // Manual scrolling before indexing completes takes priority.
+    if (top > 0 && pendingSourceLines.get(docId)?.restore) pendingSourceLines.delete(docId);
+    scheduleSession();
+  }
   const st = followStates.get(docId);
   if (!st || !st.on) return;
   if (docId !== tabs.active()?.info.docId) return;
@@ -4928,6 +5059,7 @@ const ACTION_DEFS: ActionDef[] = [
   { id: "new", title: "新建文档", run: () => void newDraft() },
   { id: "open", title: "打开文件…", run: () => void openFile() },
   { id: "quick-open", title: "快速打开文档和最近文件…", run: () => void quickOpen() },
+  { id: "reopen", title: "重新打开关闭的标签", run: () => void reopenTab() },
   { id: "tab-next", title: "下一个标签", run: () => tabs.cycle(1) },
   { id: "tab-prev", title: "上一个标签", run: () => tabs.cycle(-1) },
   { id: "tab-left", title: "向左移动标签", run: () => tabs.shiftActive(-1) },
@@ -5538,6 +5670,7 @@ function registerShortcuts(): void {
     if (action === "jump") openJumpPrompt();
     else if (action === "query") openQueryPanel();
     else if (action === "quick-open") void quickOpen();
+    else if (action === "reopen") void reopenTab();
     else if (action?.startsWith("tab-")) {
       if (document.querySelector(".palette-overlay")) return;
       ACTION_DEFS.find(def => def.id === action)?.run();
@@ -5583,7 +5716,7 @@ registerCloseGuard();
 void appPing().catch(() => {});
 const recoveryReady = initRecovery();
 void initWatch();
-void initSyntaxPlugins();
+const syntaxReady = initSyntaxPlugins();
 void initKeymap();
 void initAiConfig();
 void refreshRecent();

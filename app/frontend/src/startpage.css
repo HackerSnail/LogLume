@@ -52,6 +52,20 @@
   color: var(--start-secondary);
 }
 .start-caption { color: var(--start-secondary); font-size: 12px; margin: 10px 0 22px 10px; }
+.start-reopen:not([hidden]) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  margin: 0 0 12px;
+  color: var(--start-secondary);
+  font-size: 12px;
+  text-align: left;
+  white-space: nowrap;
+}
+.start-reopen span { flex: 1; color: var(--fg); overflow: hidden; text-overflow: ellipsis; }
+.start-reopen .ico { width: 15px; height: 15px; color: var(--accent); }
+.start-reopen kbd { font: 11px var(--font-ui); }
 .start-files { display: flex; flex-direction: column; min-height: 0; flex: 1; }
 .start-files [hidden], .start-page [data-action=dismiss] { display: none; }
 .start-files h2 { margin: 0; font-weight: 600; font-size: 15px; }
@@ -132,12 +146,13 @@
 @container (max-width: 520px) {
   .start-launch { gap: 3px 6px; }
   .start-launch button { padding-inline: 5px; }
-  .start-launch kbd { display: none; }
+  .start-launch kbd, .start-reopen kbd { display: none; }
   .start-frame { padding-inline: 14px; }
 }
 @container (max-height: 399px) and (min-width: 306px) {
   .start-frame { padding-block: 7px; min-height: 280px; }
   .start-caption, .start-launch kbd { display: none; }
+  .start-reopen:not([hidden]) { margin-bottom: 2px; height: 22px; }
   .start-launch { gap: 2px 6px; margin-bottom: 5px; }
   .start-launch button, .start-launch :is([data-action=open], [data-action=new]) {
     height: 28px; min-height: 0; font-size: 12px; margin: 0; padding-inline: 4px; gap: 5px;

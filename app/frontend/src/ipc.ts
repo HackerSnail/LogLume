@@ -501,10 +501,11 @@ export function docOpen(
   onProgress: (p: IndexProgress) => void,
   openDocs: number[] = [],
   restoring = false,
+  encoding?: string,
 ): Promise<DocInfo> {
   const ch = new Channel<IndexProgress>();
   ch.onmessage = onProgress;
-  return call<DocInfo>("doc_open", { path, onProgress: ch, openDocs, restoring });
+  return call<DocInfo>("doc_open", { path, onProgress: ch, openDocs, restoring, encoding });
 }
 
 export function docChunk(

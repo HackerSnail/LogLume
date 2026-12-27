@@ -16,6 +16,7 @@ export interface StartOptions {
   change(action: PathAction, path: string): Promise<string>;
   clear(): Promise<string>;
   refocus(): void;
+  lastClosed?(): string | undefined;
 }
 
 /** Keep an already open document in tab order, even if it's also pinned.
@@ -75,6 +76,7 @@ export class StartPage {
   private readonly result = document.createElement("div");
   private readonly note = document.createElement("div");
   private readonly clearButton: HTMLButtonElement;
+  private readonly reopen: HTMLButtonElement;
   private readonly shortcuts = new Map<string, HTMLElement>();
   private readonly failures = new Set<string>();
   private dialog?: HTMLDialogElement;
@@ -101,7 +103,12 @@ export class StartPage {
       launch.append(b);
     }
     const caption = textNode("div", "start-caption", "也可以将文件拖入窗口，支持多选");
-    frame.append(launch, caption, this.panel);
+    this.reopen = button("reopen", "重新打开关闭的标签", () => opts.run("reopen"));
+    this.reopen.className = "start-reopen";
+    const reopenKey = document.createElement("kbd");
+    this.shortcuts.set("reopen", reopenKey);
+    this.reopen.append(opts.icon("i-undo"), "重新打开", textNode("span", "", ""), reopenKey);
+    frame.append(launch, caption, this.reopen, this.panel);
     this.root.append(frame);
     this.panel.className = "start-files";
     const header = document.createElement("header");
@@ -344,7 +351,12 @@ export class StartPage {
   }
 
   private render(keep?: string): void {
-    const hasHistory = this.catalog.some(entry => entry.recent);
+    const closed = this.opts.lastClosed?.();
+    this.reopen.hidden = !closed;
+    this.reopen.querySelector("span")!.textContent = closed?.split(/[\\/]/).pop() ?? "";
+    this.reopen.title = closed ?? "";
+    this.reopen.setAttribute("aria-label", closed ? "重新打开 " + closed : "重新打开关闭的标签");
+    const hasHistory = !!closed || this.catalog.some(entry => entry.recent);
     this.heading.textContent = this.dialog ? "快速打开" : "最近文件";
     this.clearButton.hidden = !hasHistory;
     this.shown = fileChoices(this.dialog ? this.tabs : [], this.catalog, this.input.value);

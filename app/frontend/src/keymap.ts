@@ -15,6 +15,7 @@ export type ActionId =
   | "jump"
   | "palette"
   | "quick-open"
+  | "reopen"
   | "tab-next"
   | "tab-prev"
   | "tab-left"
@@ -42,6 +43,7 @@ export const ACTION_IDS: ActionId[] = [
   "jump",
   "palette",
   "quick-open",
+  "reopen",
   "tab-next",
   "tab-prev",
   "tab-left",
@@ -71,6 +73,7 @@ export const DEFAULT_BINDINGS: Partial<Record<ActionId, string>> = {
   jump: "Ctrl+G",
   palette: "Ctrl+Shift+P",
   "quick-open": "Ctrl+P",
+  reopen: "Ctrl+Shift+T",
   "tab-next": "Ctrl+Tab",
   "tab-prev": "Ctrl+Shift+Tab",
   "tab-left": "Ctrl+Shift+PageUp",

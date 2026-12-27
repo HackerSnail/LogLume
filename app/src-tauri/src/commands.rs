@@ -158,9 +158,13 @@ pub async fn doc_open(
     on_progress: Channel<IndexProgress>,
     open_docs: Option<Vec<u64>>,
     restoring: Option<bool>,
+    encoding: Option<String>,
 ) -> Result<DocInfo, IpcError> {
     tauri::async_runtime::spawn_blocking(move || {
-        open_document(&app, path, on_progress, open_docs.as_deref().unwrap_or_default(), restoring.unwrap_or(false))
+        open_document(
+            &app, path, on_progress, open_docs.as_deref().unwrap_or_default(),
+            restoring.unwrap_or(false), encoding.as_deref(),
+        )
     }).await.map_err(|e| IpcError::new("io", format!("打开文件失败：{e}")))?
 }
 
@@ -193,12 +197,26 @@ fn document_info(doc_id: u64, doc: &DocFile) -> DocInfo {
     }
 }
 
+/// Apply a remembered explicit codec before indexing. In particular, restoring
+/// a UTF-16 file must not start a byte-wise scan followed by a second pass.
+fn open_for_index(path: &Path, encoding: Option<&str>) -> Result<DocFile, IpcError> {
+    lumelog_core::doc::validate_open_path(path, SIZE_LIMIT).map_err(IpcError::from_open_reject)?;
+    let mut doc = DocFile::open_deferred(path, SIZE_LIMIT).map_err(IpcError::from_core)?;
+    if let Some(name) = encoding {
+        let label = EncodingLabel::from_label(name)
+            .ok_or_else(|| IpcError::new("encoding_unsupported", "无效编码"))?;
+        doc.set_encoding(label).map_err(IpcError::from_core)?;
+    }
+    Ok(doc)
+}
+
 fn open_document(
     app: &AppHandle,
     path: String,
     on_progress: Channel<IndexProgress>,
     open_docs: &[u64],
     restoring: bool,
+    encoding: Option<&str>,
 ) -> Result<DocInfo, IpcError> {
     let state = app.state::<AppDocs>();
     let p = Path::new(&path);
@@ -214,8 +232,7 @@ fn open_document(
     if let Some(info) = mounted_document(&state, p, open_docs) {
         return Ok(info);
     }
-    lumelog_core::doc::validate_open_path(p, SIZE_LIMIT).map_err(IpcError::from_open_reject)?;
-    let mut doc = DocFile::open_deferred(p, SIZE_LIMIT).map_err(IpcError::from_core)?;
+    let mut doc = open_for_index(p, encoding)?;
 
     let size = doc.size();
     let readonly = size > EDIT_THRESHOLD;
@@ -1547,6 +1564,24 @@ pub fn recovery_set_enabled(app: AppHandle, enabled: bool) -> Result<(), IpcErro
 #[cfg(test)]
 mod reload_tests {
     use super::*;
+
+    #[test]
+    fn remembered_encoding_is_used_before_the_first_index_step() {
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        // U+0A00 has an LF byte but is not a line break.
+        for unit in "一\u{0a00}二\r\n三".encode_utf16() {
+            file.write_all(&unit.to_le_bytes()).unwrap();
+        }
+        file.flush().unwrap();
+        let mut doc = open_for_index(file.path(), Some("UTF-16 LE")).unwrap();
+        assert_eq!(doc.encoding(), EncodingLabel::Utf16Le);
+        assert_eq!(doc.indexed_bytes(), 0);
+        while !doc.index_step(3).unwrap().done {}
+        assert_eq!(doc.line_count(), 2);
+        assert_eq!(doc.chunk_at(1, 1).unwrap().text, "三");
+        assert!(open_for_index(file.path(), Some("bogus")).is_err());
+        assert!(open_for_index(file.path(), None).is_ok());
+    }
 
     #[test]
     fn reload_after_external_rewrite() {

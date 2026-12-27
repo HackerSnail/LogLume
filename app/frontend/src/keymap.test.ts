@@ -69,6 +69,7 @@ describe("mergeBindings", () => {
     expect(merged.accelToAction["Ctrl+O"]).toBeUndefined();
     expect(merged.accelToAction["Ctrl+Shift+P"]).toBe("palette");
     expect(merged.accelToAction["Ctrl+P"]).toBe("quick-open");
+    expect(merged.accelToAction["Ctrl+Shift+T"]).toBe("reopen");
     expect(merged.accelToAction["Ctrl+Tab"]).toBe("tab-next");
     expect(merged.accelToAction["Ctrl+Shift+Tab"]).toBe("tab-prev");
     expect(merged.accelToAction["Ctrl+Shift+PageUp"]).toBe("tab-left");

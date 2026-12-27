@@ -16,9 +16,9 @@ describe("recent files and session restores", () => {
   it("only suppresses history on restore and keeps path operations distinct", async () => {
     ipc.invoke.mockResolvedValue(undefined);
     await docOpen("a", vi.fn(), [1]);
-    await docOpen("b", vi.fn(), [1], true);
+    await docOpen("b", vi.fn(), [1], true, "UTF-16 BE");
     expect(ipc.invoke.mock.calls[0][1]).toMatchObject({ path: "a", restoring: false });
-    expect(ipc.invoke.mock.calls[1][1]).toMatchObject({ path: "b", restoring: true });
+    expect(ipc.invoke.mock.calls[1][1]).toMatchObject({ path: "b", restoring: true, encoding: "UTF-16 BE" });
     await recentCatalog();
     await recentPin("a", true);
     await recentRemove("a");

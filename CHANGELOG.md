@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-27 — 重新打开误关的标签并恢复每份文件的阅读位置
+
+**Files:** `app/src-tauri/src/{commands,menu}.rs`、`app/frontend/src/{main,session,session.test,startpage,startpage.test,keymap,keymap.test,ipc,ipc-doc.test}.ts`、`app/frontend/src/startpage.css`、`README.md`、`docs/features.md`、`CHANGELOG.md`。
+**Why:** 旧会话只恢复路径和活动标签，停在第 99 行第 7 列重开后回到第一行。新增 `Ctrl+Shift+T`、标签栏右键与起始页入口，在原位置重开磁盘文件。最多记住本窗口 20 个已关闭文件，排除草稿和丢弃内容，移除历史同步移除记录。会话兼容旧数据，保存主光标或只读顶部源行、手动编码和语法，序列化时只取允许字段。恢复期间避免半途覆盖旧列表，手动编码在索引前应用，后台标签等索引和激活后还原。
+**验证:** Windows 独立 WebView2 复现并回归第 99 行第 7 列，另测第 150 行第 6 列与纯文本模式、GB18030、内容变短且含表情、明确丢弃改动不带回、关闭右侧后逐个重开还原 4 个标签顺序、缺失文件不挡下一项、清空历史同步起始页、300 万行只读日志重开和会话切换后首行仍为 2500001。`remembered_encoding_is_used_before_the_first_index_step`、`session.test.ts`、`startpage.test.ts`、`ipc-doc.test.ts`、快捷键和菜单契约等通过。`cargo test --locked --workspace` 606 通过、1 个手动基准忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings`、前端 `npm run build` 和 `npm test` 451 项通过。未测 macOS/Linux 及第三方语法插件的实际恢复。只保存位置，不恢复选区和撤销记录。
+
 ## 2026-12-27 — 大量标签的切换、排序、同名区分和批量关闭
 
 **Files:** `app/frontend/src/{tabs,tabs.test,tabdrag,contextmenu,contextmenu.test,keymap,keymap.test,main}.ts`、`app/frontend/src/styles.css`、`app/src-tauri/src/menu.rs`、`README.md`、`docs/features.md`、`CHANGELOG.md`。
