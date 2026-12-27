@@ -459,7 +459,8 @@ pub fn encode_all(label: EncodingLabel, text: &str) -> Encoded {
             replace_count: 0,
         },
         EncodingLabel::Utf8Bom => {
-            let mut bytes = vec![0xEF, 0xBB, 0xBF];
+            let mut bytes = Vec::with_capacity(text.len() + 3);
+            bytes.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
             bytes.extend_from_slice(text.as_bytes());
             Encoded {
                 bytes,
@@ -483,41 +484,40 @@ pub fn encode_all(label: EncodingLabel, text: &str) -> Encoded {
             }
         }
         other => {
-            let enc = other.encoding();
-            // Fast path: a single bulk encode. When every code point is
-            // representable (the overwhelmingly common case) the result is byte-
-            // identical to the per-code-point walk below but allocates once, not
-            // once per non-ASCII char — which matters because the target workload
-            // is multi-megabyte Chinese logs.
-            let (cow, _actual, had_errors) = enc.encode(text);
-            if !had_errors {
-                return Encoded {
-                    bytes: cow.into_owned(),
-                    replace_count: 0,
-                };
-            }
-            // Only when something is unrepresentable do we re-walk code point by
-            // code point. `encoding_rs`'s bulk lossy `encode` writes unmappable
-            // characters as an HTML decimal numeric reference (`&#128169;`) — 9
-            // bytes that silently rewrite the line, change its length and break
-            // round-tripping. Spec §4.4 instead asks for a single replacement
-            // marker; the codecs that actually hit this (GBK/BIG5/Shift-JIS/
-            // ISO-8859-1) have no U+FFFD code point, so the only marker that
-            // stays exactly one byte and re-decodes cleanly is `?`. (GB18030
-            // covers all Unicode and only reaches here for U+E5E5, which has no
-            // round-trip byte.)
-            let mut bytes = Vec::with_capacity(text.len());
-            let mut replace_count = 0usize;
-            let mut scratch = [0u8; 4];
-            for c in text.chars() {
-                let (out, _n, had_err) = enc.encode(c.encode_utf8(&mut scratch));
-                if had_err {
-                    replace_count += 1;
-                    bytes.push(b'?');
-                } else {
-                    bytes.extend_from_slice(&out);
+            // The replacement encoder emits HTML decimal references. Keep a
+            // single encoder running through each unmappable scalar instead:
+            // even one emoji in a large log must not force a per-character
+            // second pass over all preceding CJK text.
+            let mut encoder = other.encoding().new_encoder();
+            // Use a slice: the Vec encoder touches every spare page on each
+            // call, which becomes quadratic with many unrepresentable scalars.
+            let mut bytes = vec![0; text.len() + 8];
+            let mut written = 0;
+            let mut input = text;
+            let mut replace_count = 0;
+            loop {
+                let (status, read, count) =
+                    encoder.encode_from_utf8_without_replacement(input, &mut bytes[written..], true);
+                input = &input[read..];
+                written += count;
+                match status {
+                    encoding_rs::EncoderResult::InputEmpty => break,
+                    encoding_rs::EncoderResult::OutputFull => {
+                        // GB18030 may expand a three-byte scalar into four bytes.
+                        bytes.resize(bytes.len() + input.len().clamp(16, 64 * 1024), 0);
+                    }
+                    encoding_rs::EncoderResult::Unmappable(_) => {
+                        if written == bytes.len() {
+                            bytes.push(b'?');
+                        } else {
+                            bytes[written] = b'?';
+                        }
+                        written += 1;
+                        replace_count += 1;
+                    }
                 }
             }
+            bytes.truncate(written);
             Encoded { bytes, replace_count }
         }
     }
@@ -526,6 +526,51 @@ pub fn encode_all(label: EncodingLabel, text: &str) -> Encoded {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_encoder_preserves_every_segment_and_replaces_each_unmapped_scalar_once() {
+        let sample = "é🚘中¥💧?💧€가‾\u{e5e5}ｱ㐀П測試В菜😊\r\n&&#123;❌";
+        for label in [
+            EncodingLabel::Gbk,
+            EncodingLabel::Gb18030,
+            EncodingLabel::Big5,
+            EncodingLabel::ShiftJis,
+            EncodingLabel::Iso88591,
+            EncodingLabel::EucJp,
+            EncodingLabel::EucKr,
+            EncodingLabel::Koi8R,
+            EncodingLabel::Koi8U,
+        ] {
+            let mut expected = Vec::new();
+            let mut missing = 0;
+            for c in sample.chars() {
+                let mut scalar = [0; 4];
+                let (bytes, _, bad) = label.encoding().encode(c.encode_utf8(&mut scalar));
+                if bad {
+                    expected.push(b'?');
+                    missing += 1;
+                } else {
+                    expected.extend_from_slice(&bytes);
+                }
+            }
+            let actual = encode_all(label, &sample.repeat(75));
+            assert_eq!(actual.replace_count, missing * 75, "{label:?}");
+            assert_eq!(actual.bytes, expected.repeat(75), "{label:?}");
+            assert!(encode_all(label, "").bytes.is_empty());
+        }
+    }
+
+    #[test]
+    fn gb18030_expansion_handles_repeated_output_full_and_final_unmappable() {
+        let text = "\u{0081}".repeat(150_000);
+        let encoded = encode_all(EncodingLabel::Gb18030, &format!("{text}\u{e5e5}"));
+        assert_eq!(encoded.replace_count, 1);
+        assert_eq!(encoded.bytes.len(), 600_001);
+        assert_eq!(
+            decode_all(EncodingLabel::Gb18030, &encoded.bytes).text,
+            format!("{text}?")
+        );
+    }
 
     #[test]
     fn detect_bom_variants() {

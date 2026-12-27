@@ -10,6 +10,7 @@
 //! - some characters are unrepresentable in the target encoding
 //!   (`CoreError::Unmappable`).
 
+use std::borrow::Cow;
 use std::fs;
 use std::hash::{BuildHasher, Hash, Hasher, RandomState};
 use std::io::Write;
@@ -103,17 +104,32 @@ pub fn detect_eol(text: &str) -> EolStyle {
     }
 }
 
-/// Normalize every line ending to LF (CRLF and lone CR both become LF).
-fn normalize_lf(text: &str) -> String {
-    text.replace("\r\n", "\n").replace('\r', "\n")
-}
-
-/// Expand an LF-normalized text to the target style (`Mixed` → CRLF).
-fn apply_eol(lf_text: &str, eol: EolStyle) -> String {
-    match eol {
-        EolStyle::Lf => lf_text.to_string(),
-        EolStyle::Crlf | EolStyle::Mixed => lf_text.replace('\n', "\r\n"),
+/// Normalize CR, LF and CRLF in one buffer. The editor already supplies LF,
+/// so the common LF save borrows the original text and allocates nothing.
+fn apply_eol(text: &str, eol: EolStyle) -> Cow<'_, str> {
+    let crlf = eol != EolStyle::Lf;
+    let bytes = text.as_bytes();
+    if memchr::memchr(b'\r', bytes).is_none() {
+        if !crlf || memchr::memchr(b'\n', bytes).is_none() {
+            return Cow::Borrowed(text);
+        }
+        return Cow::Owned(text.replace('\n', "\r\n"));
     }
+    let mut result = String::with_capacity(text.len());
+    let mut start = 0;
+    for pos in memchr::memchr2_iter(b'\r', b'\n', bytes) {
+        if pos < start {
+            continue;
+        }
+        result.push_str(&text[start..pos]);
+        result.push_str(if crlf { "\r\n" } else { "\n" });
+        start = pos + 1;
+        if bytes[pos] == b'\r' && bytes.get(start) == Some(&b'\n') {
+            start += 1;
+        }
+    }
+    result.push_str(&text[start..]);
+    Cow::Owned(result)
 }
 
 /// Current on-disk `(size, mtime)` for `path`, or `None` if it is absent.
@@ -254,9 +270,9 @@ fn save_inner(
     // effect), so this does not weaken the "leave the disk untouched until
     // confirmed" guarantee. The plan pins one `overwrite_policy` knob, so the UI
     // folds both gates into a single informed confirmation instead of two.
-    let lf = normalize_lf(text);
-    let with_eol = apply_eol(&lf, opts.eol);
+    let with_eol = apply_eol(text, opts.eol);
     let enc = encode_all(opts.encoding, &with_eol);
+    drop(with_eol);
 
     let reason = if conflict {
         Some(CoreError::Conflict {
@@ -433,6 +449,28 @@ mod tests {
             encoding,
             eol,
             overwrite_policy: OverwritePolicy::SafetyConfirm,
+        }
+    }
+
+    #[test]
+    fn normalized_input_borrows_and_mixed_input_matches_canonical_eols() {
+        assert!(matches!(
+            apply_eol("温度\nabc\n", EolStyle::Lf),
+            Cow::Borrowed(_)
+        ));
+        assert!(matches!(
+            apply_eol("single line", EolStyle::Crlf),
+            Cow::Borrowed(_)
+        ));
+        for left in ["", "\r", "\n", "\r\n", "\n\r", "\r\r", "中\r\n尾"] {
+            for right in ["", "\r", "\n", "\r\n", "\r\r\n", "🚘\n\r"] {
+                let text = format!("{left}{right}");
+                let lf = text.replace("\r\n", "\n").replace('\r', "\n");
+                assert_eq!(apply_eol(&text, EolStyle::Lf), lf);
+                for eol in [EolStyle::Crlf, EolStyle::Mixed] {
+                    assert_eq!(apply_eol(&text, eol), lf.replace('\n', "\r\n"));
+                }
+            }
         }
     }
 
@@ -719,8 +757,7 @@ mod tests {
 
     #[test]
     fn save_mixed_and_lone_cr_normalizes_to_crlf() {
-        // Mixed is written as CRLF; a lone CR becomes an LF first (Review Focus 3
-        // + the `normalize_lf` second replace branch, which the other tests miss).
+        // Both a lone CR and a CRLF become exactly one CRLF in Mixed mode.
         let p = write_tmp(b"x\n");
         let mut doc = DocFile::open(&p, 1 << 20).unwrap();
         let meta = doc.disk_meta();

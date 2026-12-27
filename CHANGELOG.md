@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-27 — 大文本旧编码单遍转换和保存内存优化
+
+**Files:** `crates/lumelog-core/src/{encoding/mod,doc/save}.rs`、`crates/lumelog-core/benches/core_bench.rs`。
+**Why:** 一处不能表示的字符会触发整份日志逐字符重编码。改用同一个编码器和可复用输出切片，每处异常只写一个问号，并避免密集异常反复访问剩余内存页。LF 正文直接借用，混合行尾一次转换，编码后立即释放换行缓冲。基准覆盖普通、末尾单处和密集不可表示字符。
+**验证:** `cargo test --locked --workspace` 680 通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings` 和 `cargo bench --locked -p lumelog-core --bench core_bench -- --quick` 通过。九种旧编码逐字节对照、GB18030 多次扩容、孤立 CR 与 CRLF 组合均通过。Windows 同机独立发布版各 4 次，11,340,004 字节 GBK 输入末尾 1 处异常约 716–765 ms → 151–153 ms，4,250,000 字节含 50 万处约 151–176 ms → 19–20 ms。输出长度、校验值和计数一致。与全量测试并行的 Criterion 快测两项约 257 ms 和 36 ms，耗时受负载影响。未测试其他平台。
+
 ## 2026-12-27 — 保存确认只覆盖用户看到的磁盘版本
 
 **Files:** `crates/lumelog-core/src/{doc/save,doc/output,error}.rs`、`app/src-tauri/src/{commands,dto}.rs`、`app/frontend/src/{ipc,ipc.test,main}.ts`、`docs/features.md`。
