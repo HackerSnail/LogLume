@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-27 — 修复工具弹窗遮挡退出保存与外部冲突确认
+
+**Files:** `app/frontend/src/{save-dialog,save-dialog.test,drafts,main}.ts`、`styles.css`。
+**Why:** 已打开原生对话框时，旧 div 保存提示即使提升层级也不可点击，退出流程等待一个无法操作的按钮。两种确认改用原生对话框置于当前工具上方，共用 Tab 循环、取消、去重和焦点恢复。批量保存遇到冲突时完整显示目标路径及风险，默认焦点放在取消。
+**验证:** `npm --prefix app/frontend run build` 和 `npm --prefix app/frontend test` 564 项通过。独立 Windows WebView2 通过窗口关闭请求复现并验证鼠标命中和焦点由 false 变为 true。覆盖替换预览和书签列表、取消退出和另存为、冲突默认取消、重新加载磁盘并核对正文。`save-dialog.test.ts` 覆盖原生取消、重复请求、嵌套焦点恢复、路径按文本显示。未实测 macOS/Linux。
+
 ## 2026-12-27 — 可停止的替换对照预览、多选区和生成副本
 
 **Files:** `app/frontend/src/{replacetools,replace-job,replace-list,replace-view,replace.worker,text-job,main,keymap,virtualscroll,bookmark-list}.ts`、`replace-view.css`、`{replacetools,replace-view,text-job,keymap,virtualscroll}.test.ts`、`README.md`、`docs/features.md`。

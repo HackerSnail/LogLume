@@ -93,6 +93,7 @@ import { ParserPanel, RowStore } from "./parserpanel";
 import { PdfView, clampPage, stepZoom } from "./pdfview";
 import { Debouncer, formatSavedAt, humanSize, RecoveryQueue } from "./recovery";
 import { confirmUnsaved, documentTitle, draftKey, isDraft, nextDraftName } from "./drafts";
+import { confirmExternalConflict } from "./save-dialog";
 import { eventToAccel, DEFAULT_BINDINGS, mergeBindings, type ActionId } from "./keymap";
 import { openKeymapModal } from "./keymap-ui";
 import { openAiSettingsModal } from "./aisettings";
@@ -3872,49 +3873,6 @@ async function reloadDirtyFromDisk(docId: number, path: string): Promise<void> {
   await reloadDocFromDisk(docId, path, before);
 }
 
-/** Three-way save-conflict choice (spec §4.4; `ask` is only two buttons). */
-function confirmExternalConflict(detail: string): Promise<"reload" | "overwrite" | "cancel"> {
-  return new Promise((resolve) => {
-    const overlay = document.createElement("div");
-    overlay.className = "modal-3way";
-    overlay.setAttribute("role", "dialog");
-    overlay.setAttribute("aria-modal", "true");
-    const box = document.createElement("div");
-    box.className = "modal-3way-box";
-    const title = document.createElement("div");
-    title.className = "modal-3way-title";
-    title.textContent = "文件已被外部修改";
-    const msg = document.createElement("div");
-    msg.className = "modal-3way-msg";
-    // Keep the shell's informed detail (disk size + unmappable `?` count).
-    msg.textContent = `${detail}\n\n重新加载会丢弃你当前的修改；强制覆盖会写入你的版本。`;
-    msg.style.whiteSpace = "pre-wrap";
-    const row = document.createElement("div");
-    row.className = "modal-3way-actions";
-    const done = (choice: "reload" | "overwrite" | "cancel"): void => {
-      document.removeEventListener("keydown", onKey);
-      overlay.remove();
-      resolve(choice);
-    };
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === "Escape") done("cancel");
-    };
-    row.append(
-      mkBtn("重新加载", "丢弃我的修改，载入磁盘内容", () => done("reload")),
-      mkBtn("强制覆盖", "用我的修改覆盖磁盘", () => done("overwrite")),
-      mkBtn("取消", "返回编辑", () => done("cancel")),
-    );
-    overlay.addEventListener("click", (e) => {
-      if (e.target === overlay) done("cancel");
-    });
-    box.append(title, msg, row);
-    overlay.append(box);
-    document.body.append(overlay);
-    document.addEventListener("keydown", onKey);
-    (row.lastElementChild as HTMLButtonElement).focus();
-  });
-}
-
 /** Reload only the version that was clean, or the exact edit snapshot the
  * user explicitly agreed to discard. Check again after all text has arrived. */
 async function reloadDocFromDisk(docId: number, path: string, discard?: EditorSnapshot): Promise<void> {
@@ -4217,7 +4175,7 @@ async function saveDocument(docId: number, saveAs = false): Promise<boolean> {
       const code = err.payload.code;
       if (code === "conflict") {
         tabs.setExternalFlag(docId, true);
-        const choice = await confirmExternalConflict(err.zh);
+        const choice = await confirmExternalConflict(target, err.zh);
         if (choice === "reload") {
           await reloadDocFromDisk(docId, prevPath, snapshot);
           return false;

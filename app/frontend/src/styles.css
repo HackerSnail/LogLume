@@ -866,17 +866,27 @@ html[data-tauri-platform="mac"] .win-btns {
 .modal-3way {
   position: fixed;
   inset: 0;
-  z-index: var(--z-modal);
+  margin: 0;
+  border: 0;
+  padding: 0;
+  width: 100vw;
+  height: 100vh;
+  max-width: none;
+  max-height: none;
   display: flex;
   align-items: center;
   justify-content: center;
   background: var(--overlay);
 }
+.modal-3way::backdrop { background: transparent; }
+.modal-3way:not([open]) { display: none; }
 .modal-3way-box {
   display: flex;
   flex-direction: column;
   gap: 12px;
   width: min(420px, 86vw);
+  max-height: 92vh;
+  overflow: auto;
   padding: 16px 18px;
   background: var(--bg);
   color: var(--fg);
@@ -891,16 +901,22 @@ html[data-tauri-platform="mac"] .win-btns {
 }
 .modal-3way-msg {
   margin: 0;
-  color: var(--muted);
+  color: color-mix(in srgb, var(--fg) 45%, var(--muted));
   font-size: 13px;
   line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
-.unsaved-prompt {
-  z-index: calc(var(--z-modal) + 8);
-}
-.unsaved-prompt .modal-3way-box {
-  max-height: 92vh;
+#save-decision-path {
+  background: var(--bg-panel);
+  border-radius: var(--r-sm);
+  padding: 7px 9px;
+  font: 12px/1.5 var(--font-mono);
+  overflow-wrap: anywhere;
+  max-height: 22vh;
+  min-height: 32px;
   overflow: auto;
+  user-select: text;
 }
 #unsaved-files {
   list-style: none;
