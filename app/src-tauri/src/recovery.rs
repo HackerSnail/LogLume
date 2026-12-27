@@ -152,16 +152,9 @@ pub fn read_recovery_enabled(text: &str) -> bool {
         .unwrap_or(true)
 }
 
-/// Rewrite a `config.toml` body with `recovery_enabled = enabled`, preserving
-/// other keys. Unparseable input is replaced by a minimal one-key file.
-pub fn set_recovery_enabled(text: &str, enabled: bool) -> String {
-    let mut table: toml::Table = toml::from_str(text).unwrap_or_default();
-    table.insert(
-        "recovery_enabled".to_string(),
-        toml::Value::Boolean(enabled),
-    );
-    toml::to_string_pretty(&table)
-        .unwrap_or_else(|_| format!("recovery_enabled = {enabled}\n"))
+/// Update the recovery switch without discarding other settings.
+pub fn set_recovery_enabled(text: &str, enabled: bool) -> Result<String, crate::dto::IpcError> {
+    crate::config::edit(text, |root| crate::config::set(root, "recovery_enabled", enabled))
 }
 
 #[cfg(test)]
@@ -275,18 +268,17 @@ mod tests {
 
     #[test]
     fn cfg_set_preserves_other_keys() {
-        let out = set_recovery_enabled("theme = \"dark\"\n", false);
+        let out = set_recovery_enabled("theme = \"dark\"\n", false).unwrap();
         assert!(out.contains("theme = \"dark\""), "{out}");
         assert!(!read_recovery_enabled(&out));
-        let back = set_recovery_enabled(&out, true);
+        let back = set_recovery_enabled(&out, true).unwrap();
         assert!(read_recovery_enabled(&back));
         assert!(back.contains("theme = \"dark\""));
     }
 
     #[test]
-    fn cfg_set_on_bad_text_rewrites() {
-        let out = set_recovery_enabled("bad [ toml", false);
-        assert!(!read_recovery_enabled(&out));
+    fn cfg_set_refuses_bad_text() {
+        assert!(set_recovery_enabled("bad [ toml", false).is_err());
     }
 
     #[test]

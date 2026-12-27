@@ -737,49 +737,29 @@ pub fn watch_status(app: AppHandle) -> Result<WatchStatus, IpcError> {
 
 // ---- keymap overrides (spec §8/§10, M3 C) -----------------------------------
 
-/// Read `config.toml`: a missing file is empty, but a real I/O error surfaces
-/// so callers never overwrite a config they could not read.
-pub(crate) fn read_config_text(app: &AppHandle) -> Result<String, IpcError> {
-    let path = config_path(app)?;
-    match std::fs::read_to_string(&path) {
-        Ok(text) => Ok(text),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
-        Err(e) => Err(IpcError::new("io", format!("read config: {e}"))),
-    }
-}
-
-pub(crate) fn write_config_text(app: &AppHandle, text: &str) -> Result<(), IpcError> {
-    let path = config_path(app)?;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| IpcError::new("io", format!("create config dir: {e}")))?;
-    }
-    std::fs::write(&path, text).map_err(|e| IpcError::new("io", format!("write config: {e}")))
-}
-
 /// Current `[keymap]` overrides (absent keys mean defaults).
 #[tauri::command]
 pub fn keymap_get(app: AppHandle) -> Result<std::collections::BTreeMap<String, String>, IpcError> {
-    Ok(crate::keymap::read_keymap(&read_config_text(&app)?))
+    Ok(crate::keymap::read_keymap(&crate::config::load(&app)?))
 }
 
 /// Set (`Some(accel)`, `""` = unbound) or clear (`None` = default) one binding.
 #[tauri::command]
-pub fn keymap_set(
+pub async fn keymap_set(
     app: AppHandle,
     action: String,
     accel: Option<String>,
 ) -> Result<(), IpcError> {
-    let text = read_config_text(&app)?;
-    let next = crate::keymap::set_binding(&text, &action, accel.as_deref());
-    write_config_text(&app, &next)
+    crate::config::update(app, move |text| {
+        Ok((crate::keymap::set_binding(text, &action, accel.as_deref())?, ()))
+    })
+    .await
 }
 
 /// Drop the whole `[keymap]` table (all actions back to defaults).
 #[tauri::command]
-pub fn keymap_reset(app: AppHandle) -> Result<(), IpcError> {
-    let text = read_config_text(&app)?;
-    write_config_text(&app, &crate::keymap::reset_keymap(&text))
+pub async fn keymap_reset(app: AppHandle) -> Result<(), IpcError> {
+    crate::config::update(app, |text| Ok((crate::keymap::reset_keymap(text)?, ()))).await
 }
 
 /// Read + lenient-parse a DBC file. Lenient so a single bad construct does not
@@ -1416,7 +1396,7 @@ pub(crate) fn config_path(app: &AppHandle) -> Result<std::path::PathBuf, IpcErro
 
 /// Current `recovery_enabled` (missing/unreadable config -> true).
 fn recovery_enabled_now(app: &AppHandle) -> bool {
-    let text = read_config_text(app).unwrap_or_default();
+    let text = crate::config::load(app).unwrap_or_default();
     crate::recovery::read_recovery_enabled(&text)
 }
 
@@ -1490,10 +1470,11 @@ pub fn recovery_enabled(app: AppHandle) -> Result<bool, IpcError> {
 
 /// Write `recovery_enabled` into `config.toml`, preserving other keys.
 #[tauri::command]
-pub fn recovery_set_enabled(app: AppHandle, enabled: bool) -> Result<(), IpcError> {
-    let text = read_config_text(&app)?;
-    let next = crate::recovery::set_recovery_enabled(&text, enabled);
-    write_config_text(&app, &next)
+pub async fn recovery_set_enabled(app: AppHandle, enabled: bool) -> Result<(), IpcError> {
+    crate::config::update(app, move |text| {
+        Ok((crate::recovery::set_recovery_enabled(text, enabled)?, ()))
+    })
+    .await
 }
 
 #[cfg(test)]

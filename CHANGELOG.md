@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-27 — 共享设置防覆盖、保留手工配置和错误行提示
+
+**Files:** `app/src-tauri/src/config.rs`、`config/tests.rs`、`commands.rs`、`keymap.rs`、`recovery.rs`、`ai.rs`、`ai/endpoint/tests.rs`、`lib.rs`、`app/src-tauri/Cargo.toml`、`Cargo.lock`、`app/frontend/src/ipc{,.test}.ts`、`docs/features.md`。
+**Why:** 快捷键、崩溃恢复和 AI 设置曾独立读改并截断同一文件，旧测试还会将损坏的 TOML 重建为单个设置。现在后台串行重读并用已锁定的 toml_edit 局部修改，同目录暂存、全量复核原文和目标版本后发布。保留其他分区、未知键、注释、BOM 和常用换行，遇到格式异常仅提示位置与修复路径。已打开的配置及硬链接、只读文件和符号链接均拒绝替换。接口手改后失配的旧 Key 须明确清除或填新值。
+**验证:** `cargo test --locked --workspace` 662 通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings`、`npm --prefix app/frontend run build`、`npm --prefix app/frontend test` 503 项通过。含同时间同大小中段改写、删除和新建空文件、并发、错误脱敏、行尾注释与内联表。独立 Windows WebView2 同发 12 个绑定及恢复、未启用的 AI 设置，全部落盘，打开中阻止重置，坏配置提示第 2 行且字节未变。未访问外部 AI，未在 Unix 运行或模拟断电。
+
 ## 2026-12-27 — AI 设置隔离接口凭据与历史、发送前核对目标
 
 **Files:** `app/src-tauri/src/{ai,ai/endpoint,ai/endpoint/tests}.rs`、`app/frontend/src/{aiendpoint,aiendpoint.test,aisettings,aisettings.test,aipanel,aipanel.test,ipc}.ts`、`README.md`、`docs/features.md`、`CHANGELOG.md`。

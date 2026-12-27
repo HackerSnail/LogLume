@@ -8,7 +8,7 @@ fn bound_key_cannot_follow_a_new_host_port_scheme_or_tenant() {
         api_key: "sample-only".into(),
         ..Default::default()
     };
-    let text = write_ai_config("", &c);
+    let text = write_ai_config("", &c, false).unwrap();
     assert!(text.contains("key_base_url"));
     let alias = "https://ONE.example:443/team/v1/chat/completions";
     assert_eq!(key_for(&c, alias, None).unwrap(), "sample-only");
@@ -27,7 +27,11 @@ fn bound_key_cannot_follow_a_new_host_port_scheme_or_tenant() {
             &format!("base_url = \"{next}\""),
             1,
         );
-        assert_eq!(read_ai_config(&edited).api_key, "");
+        let hidden = read_ai_config(&edited);
+        assert_eq!(hidden.api_key, "");
+        assert!(write_ai_config(&edited, &hidden, false).is_err());
+        let cleared = write_ai_config(&edited, &hidden, true).unwrap();
+        assert!(!cleared.contains("api_key") && !cleared.contains("key_base_url"));
     }
 }
 

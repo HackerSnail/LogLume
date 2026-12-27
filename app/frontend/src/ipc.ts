@@ -200,6 +200,7 @@ export type IpcErrorCode =
   | "unknown_doc"
   | "unknown_request"
   | "invalid_argument"
+  | "invalid_config"
   | "indexing"
   | "dbc_syntax"
   | "bad_regex"
@@ -252,6 +253,7 @@ const IPC_ERROR_ZH: Record<IpcErrorCode, string> = {
   unknown_doc: "文档已关闭或不存在",
   unknown_request: "该搜索请求已结束或不存在",
   invalid_argument: "参数无效",
+  invalid_config: "配置文件格式错误，设置未保存%s",
   indexing: "文档索引尚未完成，请稍后重试",
   dbc_syntax: "DBC 解析出错%s",
   bad_regex: "解析正则无效（需含命名组 id/data）%s",
@@ -321,8 +323,9 @@ export class IpcError extends Error {
     this.payload = payload;
     // Surface actionable messages from file dialogs and export guards. Keep
     // the localized fallback for raw OS errors and all structured codes.
-    const specific = (payload.code === "invalid_argument" || payload.code === "io") &&
-      /^[\u4e00-\u9fff]/.test(payload.message);
+    const specific = (payload.code === "invalid_argument" || payload.code === "io" ||
+      payload.code === "invalid_config" || (payload.code === "conflict" && !payload.detail)) &&
+      /^(?:[\u4e00-\u9fff]|config\.toml )/.test(payload.message);
     this.zh = specific ? payload.message : ipcErrorZh(payload.code, payload.detail);
   }
 }

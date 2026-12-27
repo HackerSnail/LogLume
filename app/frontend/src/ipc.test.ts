@@ -103,6 +103,15 @@ describe("ipc error → Chinese text (spec §9)", () => {
     const message = "导出文件不能是源文件，请选择其他路径";
     expect(new IpcError({ code: "invalid_argument", message }).zh).toBe(message);
     expect(new IpcError({ code: "io", message: "open failed" }).zh).toBe("读写文件时发生错误");
+  });
+
+  it("keeps safe config repair hints without hiding document conflict details", () => {
+    const message = "config.toml 第 3 行附近格式错误，未写入";
+    expect(new IpcError({ code: "invalid_config", message }).zh).toBe(message);
+    const opened = "config.toml 已在标签中打开，请先关闭该文件再保存设置";
+    expect(new IpcError({ code: "conflict", message: opened }).zh).toBe(opened);
+    const detail = "磁盘现为 2048 字节";
+    expect(new IpcError({ code: "conflict", message: "文件已变动", detail }).zh).toContain(detail);
     expect(ipcErrorZh("indexing")).toContain("索引");
   });
 

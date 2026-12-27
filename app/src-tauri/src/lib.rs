@@ -6,6 +6,7 @@
 mod ai;
 mod can_export;
 mod commands;
+mod config;
 mod dto;
 mod export_file;
 mod fif;

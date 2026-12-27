@@ -105,31 +105,31 @@ pub fn read_ai_config(text: &str) -> AiConfig {
     cfg
 }
 
-/// Rewrite `config.toml` with the given `[ai]` table, preserving every other
-/// section (same approach as `keymap.rs`). An empty key drops the field instead
-/// of writing `api_key = ""`.
-pub fn write_ai_config(text: &str, cfg: &AiConfig) -> String {
-    let mut root: toml::Table = toml::from_str(text).unwrap_or_default();
-    let mut table = toml::Table::new();
-    table.insert("enabled".to_string(), toml::Value::Boolean(cfg.enabled));
-    table.insert(
-        "base_url".to_string(),
-        toml::Value::String(cfg.base_url.clone()),
-    );
-    table.insert("model".to_string(), toml::Value::String(cfg.model.clone()));
-    if !cfg.api_key.is_empty() {
-        table.insert(
-            "api_key".to_string(),
-            toml::Value::String(cfg.api_key.clone()),
-        );
-        table.insert("key_base_url".to_string(), toml::Value::String(cfg.base_url.clone()));
-    }
-    table.insert(
-        "temperature".to_string(),
-        toml::Value::Float(cfg.temperature),
-    );
-    root.insert("ai".to_string(), toml::Value::Table(table));
-    toml::to_string_pretty(&root).unwrap_or_else(|_| text.to_string())
+/// Update only the fields owned by this version of the settings dialog.
+pub fn write_ai_config(text: &str, cfg: &AiConfig, clear_key: bool) -> Result<String, IpcError> {
+    use crate::config::{edit, remove, section, set};
+    edit(text, |root| {
+        let table = section(root, "ai")?;
+        set(table, "enabled", cfg.enabled)?;
+        set(table, "base_url", &cfg.base_url)?;
+        set(table, "model", &cfg.model)?;
+        if cfg.api_key.is_empty() {
+            // A manually changed route can leave an unusable key on disk.
+            // Never erase or reactivate that key on an unrelated edit.
+            if !clear_key && table.get("api_key").is_some_and(|v| v.as_str() != Some("")) {
+                return Err(IpcError::new(
+                    "invalid_argument",
+                    "文件中的 Key 与接口不匹配，请填写新 Key 或勾选清除旧 Key",
+                ));
+            }
+            remove(table, "api_key")?;
+            remove(table, "key_base_url")?;
+        } else {
+            set(table, "api_key", &cfg.api_key)?;
+            set(table, "key_base_url", &cfg.base_url)?;
+        }
+        set(table, "temperature", cfg.temperature)
+    })
 }
 
 /// Validate a prospective config. Enabling requires an endpoint + model, and a
@@ -183,7 +183,7 @@ pub fn validate_config(cfg: &AiConfig) -> Result<(), IpcError> {
 }
 
 pub(crate) fn load_config(app: &AppHandle) -> Result<AiConfig, IpcError> {
-    Ok(read_ai_config(&crate::commands::read_config_text(app)?))
+    Ok(read_ai_config(&crate::config::load(app)?))
 }
 
 // ---- block 2: OpenAI-compatible streaming ------------------------------------
@@ -739,7 +739,7 @@ pub fn ai_config_get(app: AppHandle) -> Result<AiConfigView, IpcError> {
 /// Save AI settings. `None` keeps the key on an unchanged route, `Some("")` clears
 /// it, `Some(value)` replaces it. The whole table is validated before writing.
 #[tauri::command]
-pub fn ai_config_set(
+pub async fn ai_config_set(
     app: AppHandle,
     enabled: bool,
     base_url: String,
@@ -747,19 +747,21 @@ pub fn ai_config_set(
     api_key: Option<String>,
     temperature: Option<f64>,
 ) -> Result<AiConfigView, IpcError> {
-    let text = crate::commands::read_config_text(&app)?;
-    let current = read_ai_config(&text);
-    let base_url = base_url.trim().to_string();
-    let next = AiConfig {
-        enabled,
-        api_key: endpoint::key_for(&current, &base_url, api_key)?,
-        base_url,
-        model: model.trim().to_string(),
-        temperature: temperature.unwrap_or(current.temperature),
-    };
-    validate_config(&next)?;
-    crate::commands::write_config_text(&app, &write_ai_config(&text, &next))?;
-    Ok(AiConfigView::from_config(&next))
+    crate::config::update(app, move |text| {
+        let current = read_ai_config(text);
+        let clear_key = api_key.is_some();
+        let base_url = base_url.trim().to_string();
+        let next = AiConfig {
+            enabled,
+            api_key: endpoint::key_for(&current, &base_url, api_key)?,
+            base_url,
+            model: model.trim().to_string(),
+            temperature: temperature.unwrap_or(current.temperature),
+        };
+        validate_config(&next)?;
+        Ok((write_ai_config(text, &next, clear_key)?, AiConfigView::from_config(&next)))
+    })
+    .await
 }
 
 #[cfg(test)]
@@ -809,7 +811,7 @@ temperature = 0.7
             api_key: "sk-test".into(),
             temperature: 0.4,
         };
-        let out = write_ai_config(src, &cfg);
+        let out = write_ai_config(src, &cfg, false).unwrap();
         assert_eq!(read_ai_config(&out), cfg);
         let root: toml::Table = toml::from_str(&out).unwrap();
         assert_eq!(
@@ -826,7 +828,7 @@ temperature = 0.7
             model: "qwen".into(),
             ..Default::default()
         };
-        let out = write_ai_config("", &cfg);
+        let out = write_ai_config("", &cfg, false).unwrap();
         assert!(!out.contains("api_key"), "empty key must not be stored: {out}");
         assert_eq!(read_ai_config(&out).api_key, "");
     }
