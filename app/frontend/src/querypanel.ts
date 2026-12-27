@@ -33,6 +33,8 @@ interface QueryHost {
   copy(text: string): Promise<void>;
   toast(message: string): void;
   confirm(question: string): Promise<boolean>;
+  summarize?(id: number): void;
+  changed?(id: number): void;
 }
 
 export interface QueryResult {
@@ -91,6 +93,8 @@ export class QueryWorkspace {
   }
 
   result(id: number): QueryResult | undefined { return this.tabs.get(id)?.result; }
+
+  collapse(id: number): void { this.tabs.get(id)?.collapse(); }
 
   cycle(id: number, direction: number): boolean {
     const panel = this.tabs.get(id);
@@ -175,6 +179,7 @@ class QueryPanel {
         <button data-action="clear" title="移除结果并保留条件">清除结果</button>
         <button data-action="copy" title="复制所有结果，包含上下文">复制结果</button>
         <button data-action="extract" title="将结果提取到新文档">提取</button>
+        <button data-action="issues" title="在本机汇总直接命中的行，不含前后文">错误汇总</button>
         <button data-action="export">导出…</button>
       </div>
       <div class="q-notice" role="status" hidden></div>
@@ -194,6 +199,7 @@ class QueryPanel {
       stop: () => this.stop(),
       copy: () => void this.extract(false),
       extract: () => void this.extract(true),
+      issues: () => this.host.summarize?.(this.id),
       "save-preset": () => this.promptName(),
       "delete-preset": () => void this.deletePreset(),
       dismiss: () => { this.get(".q-preset-store").hidden = true; },
@@ -255,7 +261,7 @@ class QueryPanel {
     input.select();
   }
 
-  private collapse(): void {
+  collapse(): void {
     this.expanded = false;
     this.get(".q-preset-store").hidden = true;
     this.render();
@@ -456,6 +462,8 @@ class QueryPanel {
     this.button("export").textContent = changed ? "按新条件导出…" : "导出…";
     this.button("clear").hidden = !result;
     this.button("clear").disabled = busy;
+    this.button("issues").hidden = !this.host.summarize || !result?.stats.kept || !this.expanded;
+    this.button("issues").disabled = busy || changed;
     for (const key of ["prev", "next", "copy", "extract"]) {
       this.button(key).hidden = !result?.stats.kept || (!this.expanded && (key === "copy" || key === "extract"));
       this.button(key).disabled = busy || (changed && (key === "copy" || key === "extract"));
@@ -513,6 +521,7 @@ class QueryPanel {
   private clear(): void {
     if (this.result) {
       this.result = undefined;
+      this.host.changed?.(this.id);
       this.renderView(false);
     }
     this.tell("");
@@ -636,6 +645,7 @@ class QueryPanel {
         if (!unchanged()) { this.invalidate(false); return; }
         hits.check(stats);
         this.result = { hits, spec, stats, cursor: 0 };
+        this.host.changed?.(this.id);
         this.tell("");
         this.renderView(true);
       }

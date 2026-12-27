@@ -3,7 +3,7 @@
 //! use an independent sequential cursor over the captured disk version.
 
 use crate::dto::IpcError;
-use lumelog_core::doc::{DocFile, ReadSnapshot, RecordReader, MAX_TEXT_BYTES};
+use lumelog_core::doc::{DecodedLine, DocFile, ReadSnapshot, RecordReader, MAX_TEXT_BYTES};
 use lumelog_core::encoding::EncodingLabel;
 use lumelog_core::error::CoreError;
 use serde::Deserialize;
@@ -41,6 +41,7 @@ fn read_error(e: CoreError) -> IpcError {
 pub struct DocLines {
     doc: Arc<Mutex<DocFile>>,
     path: PathBuf,
+    bytes: u64,
     revision: u64,
     encoding: EncodingLabel,
     reader: Reader,
@@ -61,6 +62,10 @@ impl DocLines {
             return Err(changed());
         }
         let limit = MAX_TEXT_BYTES as usize;
+        let bytes = input
+            .as_ref()
+            .and_then(|i| i.text.as_ref())
+            .map_or_else(|| d.size(), |s| s.len() as u64);
         let reader = if let Some(text) = input.and_then(|i| i.text) {
             let size = text.len() as u64;
             Reader::Editor(
@@ -80,6 +85,7 @@ impl DocLines {
         Ok(Self {
             doc: doc.clone(),
             path: d.path().to_owned(),
+            bytes,
             encoding: d.encoding(),
             revision: d.revision(),
             reader,
@@ -90,6 +96,10 @@ impl DocLines {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    pub fn bytes(&self) -> u64 {
+        self.bytes
     }
 
     pub fn cancelled(&self) -> bool {
@@ -113,6 +123,21 @@ impl DocLines {
         }
         Ok(())
     }
+
+    /// Borrow the decoder buffer for consumers that do not retain every line.
+    /// Call finish after the scan, including an intentional early stop.
+    pub fn next_record(&mut self) -> Result<Option<DecodedLine<'_>>, IpcError> {
+        let running = || {
+            self.cancel
+                .as_ref()
+                .is_none_or(|flag| !flag.load(Ordering::Relaxed))
+        };
+        match &mut self.reader {
+            Reader::Disk(reader, _) => reader.next_line_while(running),
+            Reader::Editor(reader) => reader.next_line_while(running),
+        }
+        .map_err(read_error)
+    }
 }
 
 impl Iterator for DocLines {
@@ -122,19 +147,10 @@ impl Iterator for DocLines {
         if self.error.is_some() {
             return None;
         }
-        let running = || {
-            self.cancel
-                .as_ref()
-                .is_none_or(|flag| !flag.load(Ordering::Relaxed))
-        };
-        let next = match &mut self.reader {
-            Reader::Disk(reader, _) => reader.next_line_while(running),
-            Reader::Editor(reader) => reader.next_line_while(running),
-        };
-        match next {
+        match self.next_record() {
             Ok(line) => line.map(|l| (l.number, l.body().to_owned())),
             Err(e) => {
-                self.error = Some(read_error(e));
+                self.error = Some(e);
                 None
             }
         }

@@ -1,0 +1,124 @@
+.center:has(> #issue-dock:not([hidden])) > #tabs { flex-basis: 0; min-height: 68px; }
+#issue-dock[hidden], .issues [hidden] { display: none; }
+#issue-dock {
+  container: issues / inline-size;
+  flex: 0 1 49%;
+  height: 49%;
+  min-height: 0;
+  min-width: 0;
+  background: var(--bg-panel);
+  border-top: 1px solid var(--border);
+}
+#issue-dock.is-large { height: 82%; flex-basis: 82%; }
+@media (max-height: 600px) {
+  #issue-dock:not(.is-large) { height: 66%; flex-basis: 66%; }
+}
+.workspace:has(#issue-dock.is-large:not([hidden])) > :is(.sidebar, .pane-resizer, .inspector) { display: none; }
+.issues {
+  --issue-subtle: color-mix(in srgb, var(--fg) 72%, var(--bg-panel));
+  --issue-red: color-mix(in srgb, var(--danger) 72%, var(--fg));
+  --issue-amber: color-mix(in srgb, var(--warn) 74%, var(--fg));
+  font: 12px/1.4 var(--font-ui);
+  font-variant-numeric: tabular-nums;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-width: 0;
+  color: var(--fg);
+}
+.issues button, .issues select, .issues input {
+  white-space: nowrap;
+  padding-inline: 6px;
+  font: inherit;
+  min-width: 0;
+}
+.issues button:focus-visible, .issues-list:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+.issues-tools {
+  flex: 0 1 auto;
+  min-height: 38px;
+  max-height: 46%;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.issues-bar, .issues-levels, .issues-filter, .issues-actions, .issues-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+}
+.issues-bar, .issues-filter, .issues-actions { padding: 5px 9px; }
+.issues-bar strong { font-size: 13px; margin-right: 3px; }
+.issues [data-act="expand"] { margin-left: auto; }
+.issues [data-act="close"] { font-size: 17px; line-height: 1; width: 25px; padding: 0; }
+.issues [data-act="run"] { background: var(--accent); color: var(--bg); font-weight: 600; border-color: transparent; padding-inline: 10px; }
+.issues [data-act="run"]:hover { background: color-mix(in srgb, var(--accent) 87%, var(--fg)); }
+.issues [data-act="stop"], .issues-status.is-error { color: var(--issue-red); }
+.issues-filter { padding-top: 1px; }
+.issues-filter input[type="search"] {
+  flex: 1 1 110px;
+  background: var(--bg);
+  color: var(--fg);
+  height: 26px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+.issues-levels { gap: 2px; }
+.issues-levels button { border-color: transparent; background: transparent; }
+.issues-levels button:hover { background: var(--hover); }
+.issues-levels button[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); }
+.issues [data-filter="fatal"] b, .issues [data-level="fatal"] b { color: var(--issue-red); }
+.issues [data-filter="error"] b, .issues [data-level="error"] b { color: var(--issue-red); }
+.issues [data-filter="warn"] b, .issues [data-level="warn"] b { color: var(--issue-amber); }
+.issues progress { width: 100%; height: 4px; accent-color: var(--accent); flex: none; }
+.issues-status, .issues-summary, .issues-actions { overflow: auto; scrollbar-width: thin; flex: none; }
+.issues-status, .issues-summary {
+  max-height: 3.6em;
+  padding: 3px 10px;
+  color: var(--issue-subtle);
+  overflow-wrap: anywhere;
+}
+.issues-summary { padding-top: 0; }
+.issues-summary .is-changed { color: var(--issue-amber); }
+.issues-summary [data-act="limit"] { background: var(--highlight-yellow); border-color: transparent; height: 21px; }
+.issues-empty, .issues-list { flex: 1 1 0; min-height: 0; background: var(--bg); overflow: auto; border-top: 1px solid var(--border); }
+.issues-empty { display: grid; place-items: center; color: var(--issue-subtle); text-align: center; padding: 6px; }
+.issues-list { user-select: none; overscroll-behavior: contain; }
+.issues-list [data-row] {
+  box-sizing: border-box;
+  height: var(--issue-row);
+  display: grid;
+  grid-template-columns: 42px var(--issue-count) minmax(0, 1fr);
+  grid-template-rows: 1fr 1fr;
+  align-items: center;
+  gap: 0 9px;
+  padding: 4px 11px 3px 8px;
+  border-bottom: 1px solid var(--border);
+  border-left: 3px solid transparent;
+  cursor: pointer;
+}
+.issues-list [data-row]:hover { background: var(--hover); }
+.issues-list [aria-selected="true"] { background: var(--accent-soft); border-left-color: var(--accent); }
+.issues-list [data-row] > * { overflow: hidden; white-space: pre; text-overflow: ellipsis; }
+.issues-list b, .issues-list strong { grid-row: span 2; }
+.issues-list b { text-align: center; padding: 2px 0; border-radius: 4px; }
+.issues-list [data-level="fatal"] b { background: color-mix(in srgb, var(--danger) 14%, transparent); }
+.issues-list strong { text-align: right; }
+.issues-list code { font: 13px/1.4 var(--font-mono); tab-size: 4; }
+.issues-list small { color: var(--issue-subtle); font-size: 11px; }
+.issues-actions { border-top: 1px solid var(--border); max-height: 28%; }
+.issues-actions select { flex: 0 1 178px; max-width: 100%; }
+.issues [data-act="copy"] { margin-left: auto; }
+@container issues (max-width: 570px) {
+  .issues-bar, .issues-actions, .issues-filter { gap: 3px; padding-inline: 5px; }
+  .issues-list [data-row] { gap: 0 5px; grid-template-columns: 36px var(--issue-count) minmax(0, 1fr); padding-inline: 3px; }
+  .issues-actions select { flex: 1 1 100px; }
+  .issues button { padding-inline: 4px; }
+  .issues-levels { width: 100%; }
+  .issues-levels button { flex: 1 1 auto; }
+  .issues-filter input[type="search"] { flex-basis: 80px; }
+}
+@container issues (max-width: 465px) {
+  .issues-bar strong { display: none; }
+  .issues-bar select { flex: 1 1 80px; padding-inline: 3px; }
+  .issues-bar [data-key="group"] { flex-basis: 96px; }
+}

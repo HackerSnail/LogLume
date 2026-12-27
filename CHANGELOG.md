@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-27 — 桌面离线错误汇总、查询联动、定位示例与筛选导出
+
+**Files:** `app/src-tauri/src/{lib,menu,input,query,issues,issues/tests}.rs`、`app/frontend/src/{main,ipc,querypanel,issuemodel,issuemodel.test,issuelist,issueview,issueview.test}.ts`、`app/frontend/src/issueview.css`、`README.md`、`docs/features.md`、`CHANGELOG.md`。
+**Why:** 直接在编辑器和索引中的日志里找高频故障，支持从行查询切入并排除前后文。后台借用解码缓冲逐行扫描，按批验证分组结果。各标签独立停止、保留、筛选、排序、跳首末及中间示例，未分组行仍计数且可定位。查询或内容变化清除相关结果，复制 TSV、提取草稿、CSV 导出按界面顺序，保护表格公式前缀和已打开源文件。
+**验证:** `issues::tests`、`issuemodel.test.ts`、`issueview.test.ts` 覆盖未索引 UTF-16、查询范围、分批中断、停止、目标保护、失效和虚拟列表等。`cargo test --locked --workspace` 648 通过、1 个手动基准忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings`、前端 `npm run build` 和 `npm test` 486 项通过。独立 Windows WebView2 实测未存草稿、切标签和表格、查询仅统计命中、三主题、640×400 布局。自建 300 万行调试版折叠约 11.8 秒，计数与 CLI 一致，停止重扫保留旧结果。20420 行不同候选显示 20000 组、420 行未分组，跳到第 20001 行，导出 20001 行（含表头），筛出 10 组可完整复制。未在 macOS/Linux 实机验证。关键词为初筛，单条 200 MiB、分组键 16 MiB、超 16 KiB 的记录仅计数。
+
 ## 2026-12-27 — 离线日志错误与告警分组、命令行 JSONL 和 CSV 报告
 
 **Files:** `crates/lumelog-core/src/{lib,issues,issues/classify,issues/tests,csv/write,bin/lumelog,bin/lumelog/filter,bin/lumelog/issues}.rs`、`crates/lumelog-core/tests/cli_issues.rs`、`README.md`、`docs/features.md`、`CHANGELOG.md`。

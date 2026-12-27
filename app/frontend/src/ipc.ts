@@ -973,6 +973,49 @@ export function filterCancel(requestId: number): Promise<void> {
   return call<void>("filter_cancel", { requestId });
 }
 
+export type IssueLevel = "warn" | "error" | "fatal";
+export type IssueGrouping = "exact" | "message" | "fold";
+
+export interface IssueGroup {
+  level: IssueLevel;
+  count: number;
+  first: number;
+  last: number;
+  firstTime: string;
+  lastTime: string;
+  examples: number[];
+  sample: string;
+  clipped: boolean;
+  column: number;
+  length: number;
+}
+
+export interface IssueSummary {
+  batches: number;
+  groups: number;
+  cancelled: boolean;
+  scanned: number;
+  considered: number;
+  warnings: number;
+  errors: number;
+  fatal: number;
+  invalidLines: number;
+  ungrouped: number;
+  firstUngrouped: number | null;
+}
+
+export function issueRun(
+  query: QueryRequest, grouping: IssueGrouping,
+  batch: (part: { sequence: number; groups: IssueGroup[] }) => void,
+  progress: (state: QueryProgress) => void, signal: AbortSignal,
+): Promise<IssueSummary> {
+  return orderedBatches("issue_run", { query, grouping }, batch, progress, signal);
+}
+
+export function issueExport(docId: number, revision: number, groups: IssueGroup[], targetPath: string): Promise<void> {
+  return call<void>("issue_export", { docId, revision, groups, targetPath });
+}
+
 /** Read a sparse page, rejecting missing or reordered content. */
 export async function docLinesAt(
   docId: number, indices: number[],

@@ -73,6 +73,8 @@ Windows 需要 10 及以上，这是 Tauri v2 与 WebView2 运行时的最低要
 
 复制和提取会带上上下文，最多 16 MiB 和 10 万个分散区间。更大范围可直接按当前条件导出。磁盘查询保留原始编码和换行。新建文档、未保存的改动和含单独回车的编辑器文本按当前内容查询，导出为 UTF-8。文字高亮最多 5 万处，仍可遍历和导出全部命中。
 
+**离线错误汇总**可从「工控工具」或命令面板打开，按中英文关键词识别告警、错误和致命候选。默认忽略行首时间，也可按整行或合并变动字段分组。行查询完成后点「错误汇总」，只统计直接命中的行，不计前后文。点击分组或按 `Enter` 定位首次，`Shift+Enter` 定位末次，也可选择中间示例。按级别、示例文字或首末时间筛选后，可复制为 TSV、提取到新文档或按显示顺序导出 CSV。计数包括超限未分组的候选，导出只包含列表中的组。结果用于初筛，请回看原文确认。
+
 **查看分隔符表格**可从「工控工具」打开，或在命令面板中搜索「分隔符表格」。程序会读取当前文档，包括尚未保存的编辑。可指定分隔符、表头和要跳过的说明行。点击列头依次切换升序、降序和文件原序，按住 `Alt` 点击可按文本排序，拖动列边缘可调整宽度。筛选中留空列号会搜索所有列，多个条件需要同时满足。
 
 方向键移动，`Shift` 扩选，点击原行号选整行，`Ctrl+A` 选中全部结果，`Ctrl+C` 复制单元格原值或选区 TSV。双击或按 `Enter` 定位到原文。斜纹表示该行缺少这一列。长单元格仅预览开头，提取仍读取完整值。在「提取 / 导出」选择全部结果或选区，填入 `3,1,5-8` 等列号即可重排列，再复制、新建文档或导出 UTF-8 CSV / TSV。复制和新建文档限 16 MiB。清空表格可释放索引。
@@ -271,6 +273,8 @@ Directory searches read files on disk and preserve unsaved edits in open tabs. T
 **To investigate a fault**, open the line query panel with `Ctrl+Shift+F`. Pick a preset or combine include and exclude conditions. Press `Enter` to run and `F3` / `Shift+F3` to visit direct hits. Combine line and time limits, including clock ranges across midnight. Overlapping context is merged and still respects exclusions and bounds. Read-only files can show just the selected rows. Editable files keep the original text visible. Each tab has its own query. Named presets are saved locally.
 
 Copy or extract up to 16 MiB in 100,000 separate ranges, including context. Use export for larger results. Queries on disk preserve the original bytes and line endings. Drafts, modified buffers and editor text normalized from lone carriage returns use the current text and export UTF-8. Text highlights stop at 50,000 spans. Navigation and export still cover every match.
+
+**Summarize warnings and errors locally** via Industrial Tools or the command palette (「离线错误汇总」). After a line query, choose 「错误汇总」 to scan direct matches only, excluding surrounding context. Group by exact text, ignore the leading timestamp (default), or fold changing fields. Filter by severity, example text or first/last timestamp. Press `Enter` or `Shift+Enter` to jump to the first or last occurrence. Copy the filtered list as TSV, extract a draft or export a CSV in display order. Totals include candidates over the grouping limits. Only displayed groups are exported. Keyword matches can miss issues or flag benign messages.
 
 **Inspect delimited data** from Industrial Tools or the command palette (「分隔符表格」). The table includes unsaved edits. Set the delimiter, header and number of introductory lines to skip. Click a column header to cycle through ascending, descending and source order. Hold `Alt` for text order or drag a column edge to resize it. Filters combine with AND. Leave the column number empty to search across cells.
 

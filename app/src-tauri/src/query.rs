@@ -5,6 +5,7 @@ use crate::dto::{
     ExportProgress, ExportStatsJson, FilterCondition, FilterStats, IpcError, LineHit, TimeSpecJson,
 };
 use crate::export_file::{reject_open_target, ExportFile};
+use crate::input::LineInput;
 use crate::state::AppDocs;
 use lumelog_core::doc::ReadSnapshot;
 use lumelog_core::error::CoreError;
@@ -21,7 +22,7 @@ const BATCH_SIZE: usize = 4096;
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Request {
-    doc_id: u64,
+    pub(crate) doc_id: u64,
     revision: u64,
     encoding: String,
     /// Only supplied for drafts and modified buffers. No temporary input file.
@@ -32,7 +33,7 @@ pub struct Request {
     match_any: bool,
     time: Option<TimeSpecJson>,
     line_from: Option<u64>,
-    line_to: Option<u64>,
+    pub(crate) line_to: Option<u64>,
     before: usize,
     after: usize,
 }
@@ -113,7 +114,15 @@ fn worker_error(e: impl std::fmt::Display) -> IpcError {
 }
 
 impl Request {
-    fn prepare(&mut self, docs: &AppDocs, allow_all: bool) -> Result<Job, IpcError> {
+    pub(crate) fn take_input(&mut self) -> LineInput {
+        LineInput {
+            revision: self.revision,
+            encoding: self.encoding.clone(),
+            text: self.text.take(),
+        }
+    }
+
+    pub(crate) fn matcher(&self, allow_all: bool) -> Result<LineFilter, IpcError> {
         if self.before.max(self.after) > MAX_CONTEXT {
             return Err(invalid(format!("前后文各最多 {MAX_CONTEXT} 行")));
         }
@@ -142,6 +151,11 @@ impl Request {
         if !allow_all && !matcher.has_conditions() {
             return Err(invalid("请输入查询条件或限定时间、行号范围"));
         }
+        Ok(matcher)
+    }
+
+    fn prepare(&mut self, docs: &AppDocs, allow_all: bool) -> Result<Job, IpcError> {
+        let matcher = self.matcher(allow_all)?;
         let doc = docs.get(self.doc_id).ok_or_else(changed)?;
         let doc = doc.lock().map_err(|_| changed())?;
         if doc.revision() != self.revision {

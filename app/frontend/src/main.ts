@@ -298,6 +298,7 @@ const tabs = new TabStrip(tabsEl, {
     for (const [owner, bar] of logFindBars) bar.activate(owner === id);
     resumeSourceLine(id);
     if (parserOwner !== null && id !== parserOwner) clearParser("文档已切换，请重新解析");
+    issues?.activate(id);
     tables?.activate(id);
     saveSession();
     if (id >= 0 && blfView) {
@@ -501,7 +502,10 @@ function layout(): void {
   const tableDock = document.createElement("div");
   tableDock.id = "table-dock";
   tableDock.hidden = true;
-  center.append(tabsEl, panel, buildCanDock(), buildMf4Dock(), buildParserDock(), buildViewerDock(), tableDock);
+  const issueDock = document.createElement("div");
+  issueDock.id = "issue-dock";
+  issueDock.hidden = true;
+  center.append(tabsEl, panel, buildCanDock(), buildMf4Dock(), buildParserDock(), buildViewerDock(), tableDock, issueDock);
 
   sidebarHandleEl = document.createElement("div");
   sidebarHandleEl.className = "pane-resizer";
@@ -622,6 +626,7 @@ function industrialRows(): MenuRow[] {
     { label: "打开 MF4 测量文件…", run: () => void openMf4File() },
     "sep",
     { label: "分隔符表格…", hint: "CSV / TSV", run: () => void openTable() },
+    { label: "离线错误汇总…", hint: "告警 / 错误", run: () => void openIssues() },
     {
       label: parserDockVisible ? "隐藏解析面板" : "插件解析为表格…",
       run: () => toggleParserDock(),
@@ -1657,6 +1662,7 @@ async function openMf4File(): Promise<void> {
     opened = null; // the session now belongs to mf4SessionId/closeMf4
     mf4Path = picked;
     tables?.hide();
+    issues?.hide();
     if (canDockVisible) toggleCanDock();
     if (parserDockVisible) toggleParserDock();
     if (viewerDockVisible) toggleViewerDock();
@@ -1797,6 +1803,7 @@ function closeMf4(): void {
 }
 
 let tables: import("./tableview").TableWorkspace | undefined;
+let issues: import("./issueview").IssueWorkspace | undefined;
 const pendingSourceLines = new Map<number, { line: number; point?: RecordPoint; restore?: boolean; current?: () => boolean }>();
 
 function invalidateDocumentTools(id: number, afterEdit = false): void {
@@ -1806,6 +1813,7 @@ function invalidateDocumentTools(id: number, afterEdit = false): void {
   logFindBars.get(id)?.invalidate();
   queries?.invalidate(id, afterEdit);
   tables?.invalidate(id);
+  issues?.invalidate(id);
   if (parserOwner === id) clearParser("文档已变化，请重新解析");
 }
 
@@ -1851,7 +1859,51 @@ function locateRecord(id: number, line: number, point?: RecordPoint, current?: (
         }
       }).catch(reportError);
     }
-  } else editors.get(id)?.revealLine(line);
+  } else {
+    const editor = editors.get(id);
+    if (!editor) return;
+    if (!point || line > editor.view.state.doc.lines) return editor.revealLine(line);
+    const row = editor.view.state.doc.line(line);
+    const anchor = Math.min(row.to, row.from + point.column - 1);
+    editor.view.dispatch({ selection: { anchor, head: Math.min(row.to, anchor + point.length) }, scrollIntoView: true });
+    editor.focus();
+  }
+}
+
+function showAnalysisDock(): void {
+  if (mf4SessionId !== null) closeMf4();
+  if (canDockVisible) toggleCanDock();
+  if (parserDockVisible) toggleParserDock();
+  if (viewerDockVisible) toggleViewerDock();
+}
+
+async function openIssues(matches?: number): Promise<void> {
+  try {
+    if (!tabs.active() && matches === undefined) {
+      const path = await open({ multiple: false, filters: [
+        { name: "日志和文本", extensions: ["log", "txt", "jsonl", "csv", "asc"] },
+        { name: "所有文件", extensions: ["*"] },
+      ] });
+      if (typeof path !== "string" || !await openPath(path)) return;
+    }
+    const id = matches ?? tabs.active()?.info.docId;
+    if (id === undefined) return;
+    const { IssueWorkspace } = await import("./issueview");
+    if (tabs.active()?.info.docId !== id || !docStates.has(id)) return;
+    issues ??= new IssueWorkspace({
+      panel: document.getElementById("issue-dock")!,
+      doc: key => {
+        const state = docStates.get(key);
+        return state ? { ...state, editor: editors.get(key) } : null;
+      },
+      query: key => queries?.result(key)?.spec,
+      show: showAnalysisDock, reveal: locateRecord, create: newDraft,
+      copy: text => navigator.clipboard.writeText(text), toast: toastMsg,
+    });
+    tables?.hide();
+    queries?.collapse(id);
+    issues.open(id, matches !== undefined);
+  } catch (err) { reportError(err); }
 }
 
 async function openTable(): Promise<void> {
@@ -1873,14 +1925,10 @@ async function openTable(): Promise<void> {
         const state = docStates.get(key);
         return state ? { ...state, editor: editors.get(key) } : null;
       },
-      show: () => {
-        if (mf4SessionId !== null) closeMf4();
-        if (canDockVisible) toggleCanDock();
-        if (parserDockVisible) toggleParserDock();
-        if (viewerDockVisible) toggleViewerDock();
-      },
+      show: showAnalysisDock,
       reveal: locateRecord, create: newDraft, copy: text => navigator.clipboard.writeText(text), toast: toastMsg,
     });
+    issues?.hide();
     tables.open(id);
   } catch (err) { reportError(err); }
 }
@@ -1933,6 +1981,7 @@ function toggleParserDock(): void {
   if (parserDockEl) parserDockEl.style.display = parserDockVisible ? "" : "none";
   if (parserDockVisible) {
     tables?.hide();
+    issues?.hide();
     if (mf4SessionId !== null) closeMf4();
     if (canDockVisible) toggleCanDock();
     if (viewerDockVisible) toggleViewerDock();
@@ -2238,6 +2287,7 @@ function toggleViewerDock(): void {
   if (viewerDockEl) viewerDockEl.style.display = viewerDockVisible ? "" : "none";
   if (viewerDockVisible) {
     tables?.hide();
+    issues?.hide();
     // One bottom dock at a time.
     if (mf4SessionId !== null) closeMf4();
     if (canDockVisible) toggleCanDock();
@@ -2479,6 +2529,7 @@ function toggleCanDock(): void {
   }
   if (canDockVisible) {
     tables?.hide();
+    issues?.hide();
     if (mf4SessionId !== null) closeMf4(); // one bottom dock at a time
     if (parserDockVisible) toggleParserDock();
     if (viewerDockVisible) toggleViewerDock();
@@ -4628,6 +4679,7 @@ function removeDocument(docId: number): void {
   canFilters.delete(docId); // a closed doc drops its table; the panel is rebuilt on demand
   queries?.drop(docId);
   tables?.drop(docId);
+  issues?.drop(docId);
   pendingSourceLines.delete(docId);
   refreshPanels(); // after the maps drop, so a closed doc leaves the sidebar
   void docClose(docId).catch(() => {}); // release the shell-side doc (I5)
@@ -4844,6 +4896,8 @@ function openQueryPanel(initial?: string): void {
       copy: (text) => navigator.clipboard.writeText(text),
       toast: toastMsg,
       confirm: (question) => ask(question, { title: "行查询", kind: "warning" }),
+      summarize: id => void openIssues(id),
+      changed: id => issues?.queryChanged(id),
     });
     queries.open(id, initial);
   }).catch(reportError);
@@ -5440,6 +5494,7 @@ function buildCommands(): Command[] {
       title: "分隔符表格（CSV/TSV）…",
       run: () => void openTable(),
     },
+    { id: "issue-summary", title: "离线错误汇总（告警 / 错误 / 致命）…", run: () => void openIssues() },
     { id: "keymap", title: "快捷键设置…", run: () => openKeymapSettings() },
     { id: "ai-panel", title: "AI 助手（打开 / 聚焦）", run: () => showAiPanel() },
     { id: "ai-explain", title: "AI：解释选中日志行", run: () => void runAiScenario("explain") },
@@ -5911,6 +5966,9 @@ function runMenuAction(raw: string): void {
       break;
     case "table-panel":
       void openTable();
+      break;
+    case "issue-panel":
+      void openIssues();
       break;
     case "parser-panel":
       toggleParserDock();

@@ -11,6 +11,7 @@ mod export_file;
 mod fif;
 mod gitinfo;
 mod input;
+mod issues;
 mod keymap;
 mod launch;
 mod logfind;
@@ -144,6 +145,8 @@ pub fn run() {
             commands::can_cancel,
             commands::can_decode_snippet,
             query::filter_run,
+            issues::issue_run,
+            issues::issue_export,
             commands::filter_cancel,
             commands::doc_lines_at,
             selection::doc_line_page,
