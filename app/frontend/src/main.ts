@@ -306,6 +306,7 @@ const tabs = new TabStrip(tabsEl, {
     else syncStatus(id);
     refreshPanels();
   },
+  onOrderChange: () => { refreshSidebar(); saveSession(); updateStartPage(); },
   onClose: (id) => void handleClose(id),
   onNew: () => void newDraft(),
   onDirtyChanged: (id, dirty) => {
@@ -840,6 +841,13 @@ function refreshSidebar(): void {
     const label = document.createElement("span");
     label.className = "side-name";
     label.textContent = basenameOf(info.path);
+    const context = tabs.context(info.docId);
+    if (context) {
+      const dir = document.createElement("span");
+      dir.className = "side-dir";
+      dir.textContent = context;
+      label.append(dir);
+    }
     row.append(label);
     row.addEventListener("click", () => tabs.activate(info.docId));
     list.append(row);
@@ -1267,14 +1275,17 @@ function openMf4ContextMenu(e: MouseEvent): void {
   showContextMenu(e.clientX, e.clientY, rows);
 }
 
-function openTabContextMenu(e: MouseEvent): void {
-  const target = e.target as HTMLElement;
-  const tabEl = target.closest(".tab") as HTMLElement | null;
-  const docId = Number(tabEl?.dataset.docId);
-  if (!Number.isFinite(docId)) return;
+function openTabContextMenu(e: MouseEvent, side = false): void {
+  const target = (e.target as Element).closest<HTMLElement>(side ? ".side-item" : ".tab");
+  const docId = Number(target?.dataset.docId);
   const path = docPathOf(docId);
-  const many = tabs.list().length > 1;
-  const rows: CtxRow[] = [
+  const order = tabs.list().map(t => t.docId);
+  const index = order.indexOf(docId);
+  if (index < 0) return;
+  const right = order.slice(index + 1);
+  const rows: CtxRow[] = [];
+  if (side) rows.push({ label: "切换到该文档", icon: "i-doc", run: () => tabs.activate(docId) }, "sep");
+  rows.push(
     { label: "保存", disabled: !editors.has(docId), run: () => void saveDocument(docId) },
     { label: "另存为…", disabled: !editors.has(docId), run: () => void saveDocument(docId, true) },
     { label: "从磁盘重新加载", disabled: !path, run: () => {
@@ -1283,70 +1294,23 @@ function openTabContextMenu(e: MouseEvent): void {
     } },
     "sep",
     { label: "关闭", icon: "i-close", run: () => tabs.requestClose(docId) },
-    { label: "关闭其他", disabled: !many, run: () => closeOtherDocs(docId) },
+    { label: "关闭右侧", disabled: !right.length, run: () => void requestCloseDocuments(right) },
+    { label: "关闭其他", disabled: order.length < 2, run: () => closeOtherDocs(docId) },
     { label: "关闭全部", run: closeAllDocs },
+    { label: "移动标签", disabled: order.length < 2, items: [
+      { label: "移到最左侧", disabled: index === 0, run: () => tabs.moveTo(docId, 0) },
+      { label: "向左移动", disabled: index === 0, run: () => tabs.moveTo(docId, index - 1) },
+      { label: "向右移动", disabled: !right.length, run: () => tabs.moveTo(docId, index + 1) },
+      { label: "移到最右侧", disabled: !right.length, run: () => tabs.moveTo(docId, order.length - 1) },
+    ] },
     "sep",
     pinFileRow(path),
-    {
-      label: "复制路径",
-      icon: "i-copy",
-      disabled: !path,
-      run: () => path && copyText(path, "已复制路径"),
-    },
-    {
-      label: "复制文件名",
-      disabled: !path,
-      run: () => path && copyText(basenameOf(path), "已复制文件名"),
-    },
-    {
-      label: "在文件管理器中显示",
-      icon: "i-external",
-      disabled: !path,
-      run: () => revealDocPath(path),
-    },
+    { label: "复制路径", icon: "i-copy", disabled: !path, run: () => path && copyText(path, "已复制路径") },
+    { label: "复制文件名", disabled: !path, run: () => path && copyText(basenameOf(path), "已复制文件名") },
+    { label: "在文件管理器中显示", icon: "i-external", disabled: !path, run: () => revealDocPath(path) },
     "sep",
-    { label: "全部命令…", hint: "Ctrl+Shift+P", run: () => openPalette() },
-  ];
-  showContextMenu(e.clientX, e.clientY, rows);
-}
-
-function openSideItemContextMenu(e: MouseEvent): void {
-  const target = e.target as HTMLElement;
-  const item = target.closest(".side-item") as HTMLElement | null;
-  const docId = Number(item?.dataset.docId);
-  if (!Number.isFinite(docId)) return;
-  const path = docPathOf(docId);
-  const many = tabs.list().length > 1;
-  const rows: CtxRow[] = [
-    { label: "切换到该文档", icon: "i-doc", run: () => tabs.activate(docId) },
-    "sep",
-    { label: "保存", disabled: !editors.has(docId), run: () => void saveDocument(docId) },
-    { label: "另存为…", disabled: !editors.has(docId), run: () => void saveDocument(docId, true) },
-    { label: "从磁盘重新加载", disabled: !path, run: () => {
-      tabs.activate(docId);
-      reloadActive();
-    } },
-    "sep",
-    { label: "关闭", icon: "i-close", run: () => tabs.requestClose(docId) },
-    { label: "关闭其他", disabled: !many, run: () => closeOtherDocs(docId) },
-    { label: "关闭全部", run: closeAllDocs },
-    "sep",
-    pinFileRow(path),
-    {
-      label: "复制路径",
-      icon: "i-copy",
-      disabled: !path,
-      run: () => path && copyText(path, "已复制路径"),
-    },
-    {
-      label: "在文件管理器中显示",
-      icon: "i-external",
-      disabled: !path,
-      run: () => revealDocPath(path),
-    },
-    "sep",
-    { label: "全部命令…", hint: "Ctrl+Shift+P", run: () => openPalette() },
-  ];
+    { label: "全部命令…", hint: keymapState.bindings.palette, run: () => openPalette() },
+  );
   showContextMenu(e.clientX, e.clientY, rows);
 }
 
@@ -1400,7 +1364,7 @@ function installContextMenus(): void {
     }
     if (target.closest(".side-item")) {
       e.preventDefault();
-      openSideItemContextMenu(e);
+      openTabContextMenu(e, true);
       return;
     }
     if (target.closest("input, textarea, [contenteditable='true']")) {
@@ -4964,6 +4928,10 @@ const ACTION_DEFS: ActionDef[] = [
   { id: "new", title: "新建文档", run: () => void newDraft() },
   { id: "open", title: "打开文件…", run: () => void openFile() },
   { id: "quick-open", title: "快速打开文档和最近文件…", run: () => void quickOpen() },
+  { id: "tab-next", title: "下一个标签", run: () => tabs.cycle(1) },
+  { id: "tab-prev", title: "上一个标签", run: () => tabs.cycle(-1) },
+  { id: "tab-left", title: "向左移动标签", run: () => tabs.shiftActive(-1) },
+  { id: "tab-right", title: "向右移动标签", run: () => tabs.shiftActive(1) },
   { id: "save", title: "保存", run: () => void saveActive(false) },
   { id: "save-as", title: "另存为…", run: () => void saveActive(true) },
   { id: "save-all", title: "全部保存", run: () => void saveAll() },
@@ -5570,6 +5538,10 @@ function registerShortcuts(): void {
     if (action === "jump") openJumpPrompt();
     else if (action === "query") openQueryPanel();
     else if (action === "quick-open") void quickOpen();
+    else if (action?.startsWith("tab-")) {
+      if (document.querySelector(".palette-overlay")) return;
+      ACTION_DEFS.find(def => def.id === action)?.run();
+    }
     else if (action === "fif") openFindInFiles();
     else if (action === "fif-next" || action === "fif-prev") stepDirectoryResult(action === "fif-next" ? 1 : -1);
     else if (action || e.key !== "F3" || e.altKey || e.metaKey || e.ctrlKey ||

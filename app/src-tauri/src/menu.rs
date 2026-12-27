@@ -146,6 +146,11 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         .minimize_with_text("最小化")
         .maximize_with_text("缩放")
         .separator()
+        .item(&mi(app, "menu:tab-next", "下一个标签", None)?)
+        .item(&mi(app, "menu:tab-prev", "上一个标签", None)?)
+        .item(&mi(app, "menu:tab-left", "向左移动标签", None)?)
+        .item(&mi(app, "menu:tab-right", "向右移动标签", None)?)
+        .separator()
         .bring_all_to_front_with_text("前置全部窗口")
         .build()?;
 

@@ -131,3 +131,93 @@ describe("TabStrip external flag (real DOM)", () => {
     expect(ext.classList.contains("warn")).toBe(true);
   });
 });
+
+describe("working with many tabs", () => {
+  function setup() {
+    const host = document.createElement("div");
+    const changes: number[][] = [];
+    const closed: number[] = [];
+    const strip = new TabStrip(host, {
+      onOrderChange: () => { changes.push(strip.list().map(i => i.docId)); },
+      onClose: id => { closed.push(id); },
+    });
+    const paths = ["C:\\甲\\logs\\trace.log", "D:\\乙\\logs\\trace.log", "C:\\2.txt", "C:\\3.txt"];
+    paths.forEach((path, i) => strip.add({ docId: i + 1, path }, stubView(i + 1)));
+    const elem = (id: number) => host.querySelector<HTMLElement>('.tab[data-doc-id="' + id + '"]')!;
+    const order = () => Array.from(host.querySelectorAll<HTMLElement>(".tab"), node => Number(node.dataset.docId));
+    return { host, changes, closed, strip, elem, order };
+  }
+
+  it("prefers the next neighbor, falls back to the previous and wraps both ways", () => {
+    const { strip } = setup();
+    strip.activate(2);
+    strip.remove(2);
+    expect(strip.active()?.info.docId).toBe(3);
+    strip.cycle(1);
+    expect(strip.active()?.info.docId).toBe(4);
+    strip.cycle(1);
+    expect(strip.active()?.info.docId).toBe(1);
+    strip.cycle(-1);
+    expect(strip.active()?.info.docId).toBe(4);
+    strip.remove(4);
+    expect(strip.active()?.info.docId).toBe(3);
+    strip.remove(1);
+    strip.remove(3);
+    strip.cycle(1);
+    expect(strip.active()).toBeNull();
+  });
+
+  it("moves the same view, keeps dirty flags and fires once per actual change", () => {
+    const { strip, elem, order, changes } = setup();
+    const view = strip.get(1);
+    const one = elem(1);
+    strip.setExternalFlag(1, true);
+    strip.moveTo(1, 2);
+    expect(order()).toEqual([2, 3, 1, 4]);
+    expect(strip.list().map(i => i.docId)).toEqual(order());
+    expect(strip.active()?.info.docId).toBe(4);
+    expect(strip.get(1)).toBe(view);
+    expect(elem(1)).toBe(one);
+    expect(elem(1).querySelector(".ext-dot.warn")).toBeTruthy();
+    strip.moveTo(1, 20);
+    strip.moveTo(1, 3);
+    strip.moveTo(99, -1);
+    strip.moveTo(1, NaN);
+    strip.moveTo(4, -1);
+    expect(changes).toEqual([[2, 3, 1, 4], [2, 3, 4, 1], [4, 2, 3, 1]]);
+    expect(strip.active()?.info.docId).toBe(4);
+  });
+
+  it("shows only as many parent directories as disambiguation needs and hides draft IDs", () => {
+    const { strip, elem } = setup();
+    expect(strip.context(1)).toBe("甲/logs");
+    expect(strip.context(2)).toBe("乙/logs");
+    expect(elem(1).querySelector(".tab-dir")?.textContent).toBe("甲/logs");
+    expect(strip.context(3)).toBe("");
+    strip.rename(2, "D:/foo/archive/trace.log");
+    expect(strip.context(1)).toBe("logs");
+    expect(strip.context(2)).toBe("archive");
+    strip.rename(2, "untitled://secret/trace.log");
+    expect(strip.context(2)).toBe("未保存");
+    expect(elem(2).outerHTML).not.toContain("secret");
+    strip.remove(2);
+    expect(strip.context(1)).toBe("");
+    expect(elem(1).querySelector(".tab-dir")?.textContent).toBe("");
+  });
+
+  it("supports keyboard-only tab navigation and dispatches Delete through the close guard", () => {
+    const { host, strip, elem, closed } = setup();
+    expect(host.querySelector("[role=tablist]")).toBeTruthy();
+    expect(elem(4).getAttribute("aria-selected")).toBe("true");
+    const key = (id: number, key: string) =>
+      elem(id).dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    key(4, "ArrowRight");
+    expect(strip.active()?.info.docId).toBe(1);
+    expect(elem(1).tabIndex).toBe(0);
+    expect(elem(4).tabIndex).toBe(-1);
+    key(1, "End");
+    key(4, "Delete");
+    expect(closed).toEqual([4]);
+    expect(strip.get(4)).toBeDefined();
+  });
+});

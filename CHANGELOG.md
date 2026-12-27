@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-27 — 大量标签的切换、排序、同名区分和批量关闭
+
+**Files:** `app/frontend/src/{tabs,tabs.test,tabdrag,contextmenu,contextmenu.test,keymap,keymap.test,main}.ts`、`app/frontend/src/styles.css`、`app/src-tauri/src/menu.rs`、`README.md`、`docs/features.md`、`CHANGELOG.md`。
+**Why:** 复现两份同名日志看不出所属项目、关闭第 2 张跳第 4 张、Ctrl+Tab 与拖动无效。标签栏和侧栏显示区分同名文件所需的上级目录，关闭优先选右邻。新增双向循环、左右移动的可配置快捷键，支持鼠标滚轮、指针拖动、边缘自动滚动、Esc 取消。只移动标签元素，保留文档和撤销栈。右键菜单支持关闭右侧、移动到两端，复用未保存确认。修复子菜单键盘导航无法进入子项及小窗口菜单项被挤扁。
+**验证:** `tabs.test.ts` 4 项、`contextmenu.test.ts` 2 项新增用例均先失败后通过。独立 Windows WebView2 中实测同名文件、正反切换、移动、鼠标与中键关闭、保存或取消关闭右侧、拖动取消、拖动后撤销、侧栏与会话顺序。20 个文件从首项拖到末尾，自动横向滚动 2438 像素，重新加载会话顺序一致。键盘逐级进出子菜单、执行后回到编辑器、640×400 最末菜单项可见通过。前端 `npm run build`、`npm test` 447 项、`cargo test --locked --workspace` 605 通过（1 个手动基准忽略）、`cargo clippy --locked --workspace --all-targets -- -D warnings` 通过。未测 macOS 原生菜单、Linux 和触屏设备。
+
 ## 2026-12-27 — 起始页、快速打开、固定常用文件与窄窗口布局
 
 **Files:** `app/src-tauri/src/{recent,commands,lib,menu}.rs`、`app/frontend/src/{startpage,startpage.test,main,session,keymap,keymap.test,ipc,ipc-doc.test}.ts`、`app/frontend/src/{startpage,styles}.css`、`README.md`、`docs/features.md`、`CHANGELOG.md`。

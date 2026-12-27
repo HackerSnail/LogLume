@@ -55,6 +55,9 @@ function svgIcon(id: string): SVGSVGElement {
 
 let panels: HTMLElement[] = [];
 let cleanup: (() => void) | null = null;
+const branches = new WeakMap<HTMLButtonElement, { open: () => void; close: () => void }>();
+const parents = new WeakMap<HTMLElement, HTMLButtonElement>();
+const enabledItem = ".ctx-menu-item:not(:disabled)";
 
 export function closeContextMenu(): void {
   cleanup?.();
@@ -70,6 +73,7 @@ export function isContextMenuOpen(): boolean {
 function itemNodes(row: CtxMenuItem): HTMLButtonElement {
   const b = document.createElement("button");
   b.type = "button";
+  b.setAttribute("role", "menuitem");
   b.className = "ctx-menu-item" + (row.danger ? " danger" : "");
   b.tabIndex = -1;
   if (row.disabled) b.disabled = true;
@@ -125,6 +129,9 @@ function subMenuNode(row: CtxSubMenu): HTMLButtonElement {
   const b = document.createElement("button");
   b.type = "button";
   b.className = "ctx-menu-item ctx-menu-parent";
+  b.setAttribute("role", "menuitem");
+  b.setAttribute("aria-haspopup", "menu");
+  b.setAttribute("aria-expanded", "false");
   b.tabIndex = -1;
   if (row.disabled) b.disabled = true;
 
@@ -156,6 +163,8 @@ function subMenuNode(row: CtxSubMenu): HTMLButtonElement {
     if (openSub) return;
     const sub = buildMenu(row.items, false);
     openSub = sub;
+    parents.set(sub, b);
+    b.setAttribute("aria-expanded", "true");
     placeSub(b, sub, b);
     sub.addEventListener("mouseenter", () => window.clearTimeout(closeTimer));
     sub.addEventListener("mouseleave", () => {
@@ -167,10 +176,21 @@ function subMenuNode(row: CtxSubMenu): HTMLButtonElement {
     if (!openSub) return;
     const el = openSub;
     openSub = null;
+    b.setAttribute("aria-expanded", "false");
+    for (const child of el.querySelectorAll<HTMLButtonElement>(".ctx-menu-parent")) {
+      branches.get(child)?.close();
+    }
     panels = panels.filter((p) => p !== el);
     el.remove();
   };
 
+  branches.set(b, {
+    open: () => {
+      open();
+      openSub?.querySelector<HTMLButtonElement>(enabledItem)?.focus();
+    },
+    close,
+  });
   b.addEventListener("mouseenter", open);
   b.addEventListener("mouseleave", () => {
     closeTimer = window.setTimeout(close, 160);
@@ -210,6 +230,7 @@ export function showContextMenu(
   label?: string,
 ): void {
   closeContextMenu();
+  const origin = document.activeElement;
   const menu = buildMenu(rows, true);
   if (label) menu.setAttribute("aria-label", label);
   document.body.append(menu);
@@ -237,34 +258,36 @@ export function showContextMenu(
   };
   const onResize = (): void => closeContextMenu();
   const onKey = (e: KeyboardEvent): void => {
-    const items = Array.from(
-      menu.querySelectorAll<HTMLButtonElement>(".ctx-menu-item:not(:disabled)"),
-    );
-    if (e.key === "Escape") {
+    if (e.isComposing || e.keyCode === 229) return;
+    const focused = document.activeElement;
+    const item = focused instanceof HTMLButtonElement && inside(focused) ? focused : null;
+    const current = item?.closest<HTMLElement>(".ctx-menu") ?? menu;
+    const parent = parents.get(current);
+    const branch = item && branches.get(item);
+    if (e.key === "Escape" || (e.key === "ArrowLeft" && parent)) {
       e.preventDefault();
       e.stopPropagation();
-      closeContextMenu();
-      return;
-    }
-    if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Home" || e.key === "End") {
-      if (items.length === 0) return;
-      e.preventDefault();
-      const at = items.indexOf(document.activeElement as HTMLButtonElement);
-      let next: number;
-      if (e.key === "Home") next = 0;
-      else if (e.key === "End") next = items.length - 1;
-      else if (e.key === "ArrowDown") next = at < 0 ? 0 : (at + 1) % items.length;
-      else next = at <= 0 ? items.length - 1 : at - 1;
-      items[next]?.focus();
-      return;
-    }
-    if (e.key === "Enter" || e.key === " ") {
-      const focused = document.activeElement as HTMLButtonElement | null;
-      if (focused && menu.contains(focused) && !focused.disabled) {
-        e.preventDefault();
-        focused.click();
+      if (!parent) closeContextMenu();
+      else {
+        branches.get(parent)?.close();
+        parent.focus();
       }
-    }
+    } else if (["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) {
+      const items = Array.from(current.querySelectorAll<HTMLButtonElement>(enabledItem));
+      if (!items.length) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const at = item ? items.indexOf(item) : -1;
+      const next = e.key === "Home" ? 0 : e.key === "End" ? items.length - 1
+        : e.key === "ArrowDown" ? (at + 1) % items.length : at <= 0 ? items.length - 1 : at - 1;
+      branch?.close();
+      items[next].focus();
+    } else if ((e.key === "Enter" || e.key === " " || (e.key === "ArrowRight" && branch)) && item) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (branch) branch.open();
+      else item.click();
+    } else if (e.key === "Tab") closeContextMenu();
   };
 
   document.addEventListener("mousedown", onDown, true);
@@ -272,6 +295,9 @@ export function showContextMenu(
   window.addEventListener("resize", onResize);
   window.addEventListener("keydown", onKey, true);
   cleanup = () => {
+    if (inside(document.activeElement) && origin instanceof HTMLElement && origin.isConnected) {
+      origin.focus({ preventScroll: true });
+    }
     document.removeEventListener("mousedown", onDown, true);
     window.removeEventListener("wheel", onWheel, true);
     window.removeEventListener("resize", onResize);

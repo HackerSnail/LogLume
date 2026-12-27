@@ -153,6 +153,8 @@ macOS 上 `Ctrl` 对应 `⌘`（`app/frontend/src/keymap.ts` 里 Ctrl 同时匹�
 | `Ctrl+N` | 新建未命名文档，也可点标签栏的 `+` 或双击空白处 |
 | `Ctrl+O` | 打开一个或多个文件，重复打开会回到已有标签 |
 | `Ctrl+P` | 快速打开，在已打开的标签、固定项和最近文件中按名称或路径查找 |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | 按标签顺序循环切换 |
+| `Ctrl+Shift+PageUp` / `Ctrl+Shift+PageDown` | 向左或向右移动当前标签，也可以拖动排序 |
 | `Ctrl+S` | 保存，未命名文档首次保存时选择路径 |
 | `Ctrl+Alt+S` | 按标签顺序保存全部修改，遇到取消或错误时停止 |
 | `Ctrl+W` | 关闭当前标签，有修改时可选择保存、不保存或取消 |
@@ -333,6 +335,8 @@ On macOS `Ctrl` means `⌘` (`app/frontend/src/keymap.ts` matches Ctrl to Cmd). 
 | `Ctrl+N` | Create an untitled document |
 | `Ctrl+O` | Open one or more files. Opening a file again focuses its tab. |
 | `Ctrl+P` | Find open tabs, pinned paths and recent files by name or folder. |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | Cycle through tabs in either direction. |
+| `Ctrl+Shift+PageUp` / `Ctrl+Shift+PageDown` | Move the active tab left or right. You can also drag a tab. |
 | `Ctrl+S` | Save |
 | `Ctrl+Alt+S` | Save all changes in tab order, stopping on cancellation or error |
 | `Ctrl+W` | Close the active document, prompting for unsaved changes |

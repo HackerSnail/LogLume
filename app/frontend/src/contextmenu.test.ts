@@ -58,3 +58,52 @@ describe("context menu", () => {
     expect(sub!.textContent).toContain("排序");
   });
 });
+
+describe("context menu keyboard submenus", () => {
+  const key = (key: string) => window.dispatchEvent(new KeyboardEvent("keydown", { key, cancelable: true }));
+  const focus = () => document.activeElement?.textContent;
+  function fixture() {
+    const origin = document.createElement("input");
+    document.body.append(origin);
+    origin.focus();
+    const run = vi.fn();
+    showContextMenu(20, 20, [
+      { label: "移动标签", items: [
+        { label: "最左", disabled: true, run },
+        { label: "向右", run },
+        { label: "最右", run },
+      ] },
+      { label: "关闭", run },
+    ]);
+    return { run, origin };
+  }
+
+  it("uses arrow keys and Enter, skips disabled children and restores focus", () => {
+    const { run, origin } = fixture();
+    key("ArrowDown");
+    key("ArrowRight");
+    expect(focus()).toBe("向右");
+    key("ArrowUp");
+    expect(focus()).toBe("最右");
+    key("Enter");
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(document.querySelector(".ctx-menu")).toBeNull();
+    expect(document.activeElement).toBe(origin);
+  });
+
+  it("closes one level at a time and supports opening again", () => {
+    const { origin, run } = fixture();
+    key("Home");
+    key("Enter");
+    expect(focus()).toBe("向右");
+    key("ArrowLeft");
+    expect(focus()).toContain("移动标签");
+    expect(document.querySelector(".ctx-menu-sub")).toBeNull();
+    key("ArrowRight");
+    key("Escape");
+    expect(focus()).toContain("移动标签");
+    key("Escape");
+    expect(document.activeElement).toBe(origin);
+    expect(run).not.toHaveBeenCalled();
+  });
+});
