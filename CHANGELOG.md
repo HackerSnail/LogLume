@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-27 — 插件结果按显示顺序分批导出 CSV、TSV 和 JSONL
+
+**Files:** `app/src-tauri/src/{parser_export,parser_export/tests,lib}.rs`、`crates/lumelog-core/src/csv/write.rs`、`app/frontend/src/{parser-export,parser-export.test,parser-tools,main}.ts`、`README.md`、`docs/features.md`。
+**Why:** 复制和提取限 16 MiB，大表格需要直接写文件。前端只发已勾选行或当前筛选结果，单批至多 2048 行，逐批核对行数和起点。后端复用 CSV 转义及临时文件保护，检查文档版本、配置、已打开文件及别名，失败或停止丢弃临时文件。CSV 和 TSV 含原始行号和表头，对公式形字符串加单引号。JSONL 保留原始字段，拒绝会覆盖数据的重复列键。
+**验证:** `cargo test --locked --workspace` 686 通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings` 和 `npm --prefix app/frontend run build` 通过。修正缺少异步返回的测试替身后，`npm --prefix app/frontend test` 589 通过。独立 Windows WebView2 的排序勾选结果用 Python csv/json 读回三种格式。10 万行倒序 JSONL 共 21,877,785 字节，约 3.14 秒，逐行核对行号及计数器。另测 2048 行后中止无临时文件、外部修改保留和源文件拒绝覆盖。未实测 macOS/Linux 或真实 Wasm 插件。
+
 ## 2026-12-27 — 插件结果按列筛选、精确排序、跨页勾选和提取
 
 **Files:** `app/frontend/src/{parserpanel,parser-results,parser-job,parser.worker,parser-tools,keymap,main}.ts`、`parser-tools.css`、`{parser-results,parser-tools}.test.ts`、`app/frontend/package{,-lock}.json`、`README.md`、`docs/features.md`。

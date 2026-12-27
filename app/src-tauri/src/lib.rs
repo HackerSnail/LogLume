@@ -20,6 +20,7 @@ mod logfind;
 mod menu;
 mod mf4;
 pub mod ocr;
+mod parser_export;
 mod plugins;
 mod query;
 mod recent;
@@ -77,6 +78,7 @@ pub fn run() {
         .manage(state::AppDocs::default())
         .manage(logfind::Sessions::default())
         .manage(table::Sessions::default())
+        .manage(parser_export::Session::default())
         .manage(mf4::Mf4Sessions::default())
         .manage(watch::AppWatch::default())
         .manage(std::sync::Arc::new(std::sync::Mutex::new(
@@ -123,6 +125,10 @@ pub fn run() {
             plugins::parser_plugins_list,
             commands::parser_run,
             commands::parser_cancel,
+            parser_export::parser_export_begin,
+            parser_export::parser_export_rows,
+            parser_export::parser_export_finish,
+            parser_export::parser_export_abort,
             commands::viewer_open,
             commands::viewer_rows,
             commands::viewer_close,

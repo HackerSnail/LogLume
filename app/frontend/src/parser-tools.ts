@@ -1,9 +1,11 @@
-import type { ParserColumn, ParserRow } from "./ipc";
+import { IpcError, type ParserColumn, type ParserRow } from "./ipc";
+import { exportParser, type ParserFormat, type ParserSource } from "./parser-export";
 import { indexParserRows } from "./parser-job";
 import { type Condition, type ParserQuery, type ParserResult, type ParserSort, parserTsv } from "./parser-results";
 import "./parser-tools.css";
 
 export interface ParserActions {
+  source?(): ParserSource | undefined;
   copy(text: string): Promise<void>;
   draft(text: string): Promise<boolean>;
   toast(text: string): void;
@@ -45,6 +47,8 @@ export class ParserTools {
   private stop = pressable("cancel", "停止", "停止操作，保留此前的结果", () => this.cancel());
   private copy = pressable("copy", "复制", "复制勾选行，未勾选时复制当前结果（带表头 TSV）", () => void this.output("copy"));
   private draft = pressable("draft", "提取", "按当前顺序新建 TSV 文档（带表头）", () => void this.output("draft"));
+  private format = document.createElement("select");
+  private export = pressable("export", "导出…", "按表格顺序导出勾选行，未勾选时导出当前结果", () => void this.output("file"));
   private rows: readonly ParserRow[] = [];
   private columns: readonly ParserColumn[] = [];
   private query: ParserQuery = { filter: null, sort: null };
@@ -72,6 +76,12 @@ export class ParserTools {
     this.sensitive.setAttribute("aria-label", "区分大小写");
     this.controls.append(this.field, this.condition, this.value, this.sensitive,
       this.apply, this.reset, this.stop, this.copy, this.draft);
+    if (actions.source) {
+      this.format.setAttribute("aria-label", "导出格式");
+      this.format.title = "CSV、TSV 对公式形文本加单引号，JSONL 保留原始字符串";
+      for (const f of ["csv", "tsv", "jsonl"]) this.format.add(new Option(f.toUpperCase(), f));
+      this.controls.append(this.format, this.export);
+    }
     this.controls.addEventListener("keydown", e => {
       if (e.isComposing || e.keyCode === 229) return;
       if (e.key === "Enter" && e.target === this.value && !this.apply.disabled) void this.filter();
@@ -127,6 +137,7 @@ export class ParserTools {
       ? "已应用筛选。修改条件后按 Enter 或点击筛选更新"
       : "按当前条件筛选全部解析结果（Enter）";
     this.copy.disabled = this.draft.disabled = this.locked || !this.count;
+    this.export.disabled = this.format.disabled = this.copy.disabled;
     this.apply.classList.toggle("is-active", !!this.query.filter);
     const state = this.message || (empty ? "" : [
       this.order ? `显示 ${this.count} / ${this.rows.length} 行` : `${this.count} 行`,
@@ -274,16 +285,29 @@ export class ParserTools {
     e.stopPropagation();
   }
 
-  private async output(kind: "copy" | "draft"): Promise<void> {
+  private async output(kind: "copy" | "draft" | "file"): Promise<void> {
     if (this.locked || !this.count) return;
     const result: ParserResult = { rows: this.rows, columns: this.columns,
       marked: this.marked, markedCount: this.markedCount, order: this.order };
     const count = this.markedCount || this.count;
     const job = this.operation = new AbortController();
-    this.message = `正在提取 ${count} 行…`;
+    this.message = kind === "file" ? "选择导出位置…" : `正在提取 ${count} 行…`;
     this.update();
     this.grid.repaint();
     try {
+      if (kind === "file") {
+        const source = this.actions.source?.();
+        if (!source) throw new Error("解析来源已变化，请重新解析");
+        const format = this.format.value as ParserFormat;
+        const saved = await exportParser(result, source, format, job.signal, (n, committing) => {
+          if (this.operation !== job) return;
+          this.message = committing ? "正在提交导出文件…" : `已写入 ${n} / ${count} 行`;
+          this.tally.textContent = this.message;
+          this.stop.hidden = committing;
+        });
+        if (saved !== null) this.actions.toast(`已导出 ${saved} 行 ${format.toUpperCase()}`);
+        return;
+      }
       const text = await parserTsv(result, job.signal);
       if (this.operation !== job) return;
       if (kind === "copy") {
@@ -291,7 +315,7 @@ export class ParserTools {
         this.actions.toast(`已复制 ${count} 行及表头`);
       } else await this.actions.draft(text);
     } catch (err) {
-      if (!job.signal.aborted) this.actions.toast(err instanceof Error ? err.message : String(err));
+      if (!job.signal.aborted) this.actions.toast(err instanceof IpcError ? err.zh : err instanceof Error ? err.message : String(err));
     } finally {
       if (this.operation === job) this.cancel();
     }

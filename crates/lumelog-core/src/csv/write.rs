@@ -45,7 +45,9 @@ fn field(out: &mut impl Write, text: &str, delim: char, force: bool) -> io::Resu
 }
 
 impl Output {
-    pub(crate) fn record(
+    /// Write one escaped record to an existing stream, with optional source
+    /// line number. A missing number labels the header when line_numbers is set.
+    pub fn record(
         &self,
         out: &mut impl Write,
         cells: &[String],

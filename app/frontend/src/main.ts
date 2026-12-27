@@ -1868,6 +1868,11 @@ function ensureParserPanel(): void {
     },
     onError: e => toastMsg(e),
     actions: {
+      source: () => {
+        if (parserOwner === null) return;
+        const ds = docStates.get(parserOwner);
+        if (ds) return { docId: parserOwner, revision: ds.revision, name: basenameOf(ds.path) };
+      },
       copy: text => navigator.clipboard.writeText(text),
       draft: text => newDraft(text, "解析结果.tsv"),
       toast: toastMsg,

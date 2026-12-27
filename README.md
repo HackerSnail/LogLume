@@ -37,7 +37,7 @@ VS Code 功能全，但启动和内存开销大，打开 GB 级日志容易把�
 * **查看与提取日志行**。点击长行标记、双击行号或选中后按 `Enter` 分页查看，`Ctrl+F` 在本页查找。勾选「整行」后按 `Enter` 可跨页查找，`Shift+Enter` 反向跳转。`Ctrl+G` 在查看器里定位到指定列。`Shift+单击` 扩选，`Ctrl+A` 全选当前视图，`Ctrl+C` 复制，`Ctrl+Shift+C` 附原行号。右键可提取到新文档或按原编码导出完整记录。筛选后只取可见行。
 * **工控编码**：UTF-8 / UTF-16、GBK / GB18030 / Big5 / Shift-JIS、EUC-JP / KR、KOI8-R / U 自动识别与切换，编码和行尾在保存、导出时保持一致。设备与 ECU 导出的老编码日志不用先转码。
 * **直接分析编辑器内容**。将报文粘贴到新文档即可解析和导出。逐行脚本、解析插件和 CAN 文本源会读取启动时的草稿或未保存内容。只读日志还在建索引时，也可以扫描全文。
-* **插件结果表格**。在工控工具里打开“插件解析为表格”，按列、数值、空值或正则筛选。点表头排序，Shift 点表头按文本排。勾选后可复制为 TSV 或提取到新文档，点击数据行返回源日志。
+* **插件结果表格**。在工控工具里打开“插件解析为表格”，按列、数值、空值或正则筛选。点表头排序，Shift 点表头按文本排。勾选后可复制、提取到新文档或按当前顺序分批导出 CSV、TSV、JSONL，点击数据行返回源日志。
 * **脚本管理器**。命令面板选“脚本…”，直接编辑或从去空行、筛告警、连续去重、加行号、提取 JSONL 等模板开始。`Ctrl+S` 保存，`Ctrl+Shift+S` 另存为 UTF-8 副本，`Ctrl+Enter` 运行并导出。遇到同名或磁盘版本变化会保留原文件。
   先按 `Ctrl+Shift+Enter` 试跑文件开头或选中行，原文与输出并排显示。点行号回到原文，或把预览结果复制、提取到新文档。
 * **CAN 与测量数据**：DBC 导入与信号解码，candump / ASC / 正则 / CAN FD / BLF 报文源，MF4（MDF4）测量数据的表格与波形视图，报文过滤及 CSV / JSONL 导出。
@@ -247,7 +247,7 @@ The full feature list is in [docs/features.md](docs/features.md), design notes i
 * **Inspect and extract records.** Click the long-line badge, double-click a line number or press `Enter` to page through a record. `Ctrl+F` searches the current page. Check 「整行」 and press `Enter` to search across all pages. Use `Shift+Enter` for the previous match and `Ctrl+G` for a specific column. Shift-click extends the selection and `Ctrl+A` selects the current view. Copy with `Ctrl+C` or include source line numbers with `Ctrl+Shift+C`. Right-click to create a draft or stream complete records in the original encoding. Hidden rows stay excluded.
 * **Industrial encodings**: auto-detect and switch between UTF-8 / UTF-16, GBK / GB18030 / Big5 / Shift-JIS, EUC-JP / KR and KOI8-R / U. Encoding and line endings survive save and export, so logs from devices and ECUs need no pre-conversion.
 * **Analyze the current buffer.** Paste frames into a new document to decode or export them. CAN text sources, line scripts and parser plugins use your unsaved text at launch. They can also read a whole log while the display index is still being built.
-* **Work with plugin results.** Filter parsed rows by field, numeric value, missing data or regex. Click a heading to sort or Shift-click for text order. Copy checked rows as TSV, extract them to a draft, or click a row to revisit the source log.
+* **Work with plugin results.** Filter parsed rows by field, numeric value, missing data or regex. Click a heading to sort or Shift-click for text order. Copy checked rows as TSV, extract them to a draft, or stream them to CSV, TSV or JSONL in the displayed order. Click a row to revisit the source log.
 * **Script manager.** Open “脚本…” in the command palette to edit a scratch script, filter the library or start from a template for warnings, whitespace, consecutive duplicates, source numbers or JSONL messages. Use `Ctrl+S` to save, `Ctrl+Shift+S` to create a UTF-8 copy and `Ctrl+Enter` to run and export. Name collisions and external edits are checked before replacing a script.
   Press `Ctrl+Shift+Enter` to compare a sample from the start or the selected lines against the script output. Follow a source line or copy the preview into a new draft.
 * **CAN and measurement data**: DBC import and signal decoding; candump / ASC / regex / CAN FD / BLF message sources; MF4 (MDF4) tables and waveform views; message filtering and CSV / JSONL export.
