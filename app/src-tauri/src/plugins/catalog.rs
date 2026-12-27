@@ -111,7 +111,8 @@ impl ParserEntry {
         on_console: &mut dyn FnMut(crate::script::ScriptConsole),
         cancel: Arc<dyn Fn() -> bool + Send + Sync>,
     ) -> ParserStats {
-        let mut sink = ParserBatches::new(self.info.columns.len(), on_batch);
+        let mut send = |_: &[ParserColumnJson], rows| on_batch(rows);
+        let mut sink = ParserBatches::new(self.info.columns.len(), &mut send);
         let mut stats = if lines.cancelled() {
             ParserStats::default()
         } else {

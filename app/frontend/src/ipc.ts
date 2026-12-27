@@ -771,10 +771,10 @@ export function dbcImport(path: string): Promise<DbcInfo> {
 /** Two separate Tauri channels can deliver the completion tally before
  * the last large batch. Publish a success only after every row arrived. */
 function batchChannels<T, S extends { cancelled: boolean; error: string | null }>(
-  sink: { onBatch: (batch: T[]) => void; onDone: (stats: S) => void },
+  sink: { onBatch: (batch: T[]) => void; onDone: (stats: S) => void; onColumns?: (columns: ParserColumn[]) => void },
   count: (s: S) => number,
 ) {
-  const batchCh = new Channel<T[]>();
+  const batchCh = new Channel<T[] | { columns: ParserColumn[]; rows: T[] }>();
   const doneCh = new Channel<S>();
   let total: S | undefined;
   let received = 0;
@@ -794,8 +794,10 @@ function batchChannels<T, S extends { cancelled: boolean; error: string | null }
     clearTimeout(timer);
     timer = setTimeout(incomplete, 10_000);
   };
-  batchCh.onmessage = batch => {
+  batchCh.onmessage = frame => {
     if (ended) return;
+    if (!Array.isArray(frame)) sink.onColumns?.(frame.columns);
+    const batch = Array.isArray(frame) ? frame : frame.rows;
     received += batch.length;
     sink.onBatch(batch);
     if (total) check(total);
@@ -1400,7 +1402,28 @@ export interface ParserRow {
   cells: string[];
 }
 
+export interface FieldOptions {
+  builtin: "auto" | "jsonl" | "logfmt" | "text";
+  keys: string[];
+  prior?: string[];
+  from: number;
+  to: number | null;
+  contains: string;
+  errorsOnly: boolean;
+}
+
+export interface FieldReport {
+  keys: string[];
+  moreKeys: boolean;
+  malformed: number;
+  firstError: number | null;
+  firstReason: string | null;
+  nextLine: number | null;
+  from: number;
+}
+
 export interface ParserStats {
+  fields?: FieldReport;
   truncatedCells: number;
   rows: number;
   lines: number;
@@ -1421,7 +1444,8 @@ export function parserPluginsList(): Promise<ParserPluginsReply> {
 export function parserRun(args: {
   docId: number;
   input: LineInput;
-  plugin: ParserPluginInfo;
+  plugin: ParserPluginInfo | FieldOptions;
+  onColumns?: (columns: ParserColumn[]) => void;
   onBatch: (rows: ParserRow[]) => void;
   onConsole: (m: { level: string; text: string }) => void;
   onDone: (s: ParserStats) => void;

@@ -2008,8 +2008,8 @@ pub fn parser_run(
     app: AppHandle,
     doc_id: u64,
     input: Option<LineInput>,
-    plugin: crate::plugins::ParserEntry,
-    on_batch: Channel<Vec<crate::plugins::ParserRowJson>>,
+    plugin: crate::plugins::builtin::Request,
+    on_batch: Channel<crate::plugins::builtin::Frame>,
     on_console: Channel<crate::script::ScriptConsole>,
     on_done: Channel<crate::plugins::ParserStats>,
 ) -> Result<u64, IpcError> {

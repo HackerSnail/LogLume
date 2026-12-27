@@ -86,3 +86,68 @@
   #parser-dock :is(.can-dockbar, .parser-controls) :is(input, select, button) { padding-inline: 4px; }
   #parser-dock .parser-console { max-height: 44px; }
 }
+
+#parser-dock .can-dockbar .has-filter { color: var(--accent); border-color: var(--accent); }
+#parser-dock .can-hrow button { overflow: hidden; text-overflow: ellipsis; }
+.field-options {
+  width: min(540px, 92vw);
+  box-sizing: border-box;
+  padding: 18px 20px;
+  color: var(--fg);
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 14px 52px #0003;
+  max-height: 90vh;
+  font: var(--fs-13)/1.5 var(--font-ui);
+}
+.field-options::backdrop { background: #0004; }
+.field-options h2 { margin: 0; font: 600 16px/1.5 var(--font-ui); }
+.field-options form { display: grid; gap: 12px; }
+.field-options :where(label, .field-picker > div) { display: grid; min-width: 0; gap: 4px; grid-template-rows: auto 1fr; }
+.field-options .field-range { display: grid; grid-template-columns: 1fr 1fr 2fr; gap: 8px; }
+.field-options .field-errors { display: flex; align-items: center; gap: 6px; }
+.field-options :is(input:not([type=checkbox]), textarea, button) {
+  font: inherit;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  border-radius: 4px;
+  color: var(--fg);
+  padding: 4px 7px;
+  min-width: 0;
+}
+.field-options .field-picker:not([hidden]) { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.field-options textarea { resize: none; font-family: var(--font-mono); }
+.field-options .field-names {
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+  height: clamp(90px, 27vh, 230px);
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--muted);
+}
+.field-options .field-names button {
+  flex: none;
+  text-align: left;
+  border: 0;
+  background: transparent;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.field-options .field-names button:hover { background: var(--hover); }
+.field-options .field-names [aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); }
+.field-options .field-names [aria-pressed="true"]::before { content: "✓ "; }
+.field-options small { color: var(--muted); font-size: var(--fs-12); }
+.field-options output { color: var(--danger, #cc4545); }
+.field-options output:empty { display: none; }
+.field-options footer { display: flex; gap: 8px; }
+.field-options footer button:first-child { margin-right: auto; }
+.field-options button.primary { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+.field-options button:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+@media (max-width: 480px) {
+  .field-options .field-range { grid-template-columns: 1fr 1fr; }
+  .field-options .field-range label:last-child { grid-column: 1 / -1; }
+}

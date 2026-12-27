@@ -317,6 +317,23 @@ describe("streamed local analysis", () => {
     for (const [, args] of ipc.invoke.mock.calls) expect(args).toMatchObject({ input, docId: 2 });
   });
 
+  it("delivers a sparse field schema before its batch and waits for remaining rows", async () => {
+    ipc.invoke.mockResolvedValue(7);
+    const log: string[] = [];
+    const plugin = { builtin: "auto" as const, from: 2, to: null, keys: [], contains: "", errorsOnly: false };
+    await parserRun({ docId: 2, input, plugin, onConsole: vi.fn(),
+      onColumns: cols => log.push(cols.map(c => c.key).join(",")), onBatch: r => log.push(r[0].cells.join(",")),
+      onDone: () => log.push("done") });
+    const args = ipc.invoke.mock.calls[0][1];
+    const columns = [{ key: "id", label: "ID" }];
+    args.onBatch.onmessage({ columns, rows: [{ line: 2, cells: ["1"] }] });
+    args.onDone.onmessage({ rows: 2 });
+    const late = { columns: [...columns, { key: "x", label: "X" }], rows: [{ line: 3, cells: ["2","ok"] }] };
+    args.onBatch.onmessage(late);
+    args.onBatch.onmessage(late);
+    expect(log).toEqual(["id","1","id,x","2,ok","done"]);
+  });
+
   it("waits for the last batch, suppresses duplicate completion and ignores late frames", async () => {
     vi.useFakeTimers();
     ipc.invoke.mockResolvedValue(0);

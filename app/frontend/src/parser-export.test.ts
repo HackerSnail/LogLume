@@ -26,6 +26,16 @@ describe("streaming parser export", () => {
     expect([...exportBatches(many)].map(r => r.length)).toEqual([128,128,45]);
   });
 
+  it("pads sparse rows with columns discovered later without modifying the grid", () => {
+    const sparse = data(2);
+    sparse.columns = [...sparse.columns, { key: "late", label: "末尾字段" }];
+    sparse.rows[1].cells.push("val");
+    expect([...exportBatches(sparse)][0]).toEqual([
+      { line: 3, cells: ["0", ""] }, { line: 4, cells: ["1", "val"] },
+    ]);
+    expect(sparse.rows[0].cells).toEqual(["0"]);
+  });
+
   it("checks delivery before requesting publication in display order", async () => {
     const controller = new AbortController();
     const rows = data(4500);

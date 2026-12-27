@@ -89,6 +89,7 @@ import {
   ocrImage,
 } from "./ipc";
 import { ParserPanel, RowStore } from "./parserpanel";
+import { CSV_PARSER, ParserFields, parserChoices } from "./parser-fields";
 import { PdfView, clampPage, stepZoom } from "./pdfview";
 import { Debouncer, formatSavedAt, humanSize, RecoveryQueue } from "./recovery";
 import { confirmUnsaved, documentTitle, draftKey, isDraft, nextDraftName } from "./drafts";
@@ -620,7 +621,7 @@ function industrialRows(): MenuRow[] {
     { label: "分隔符表格…", hint: "CSV / TSV", run: () => void openTable() },
     { label: "离线错误汇总…", hint: "告警 / 错误", run: () => void openIssues() },
     {
-      label: parserDockVisible ? "隐藏解析面板" : "插件解析为表格…",
+      label: parserDockVisible ? "隐藏解析面板" : "日志和插件解析为表格…", hint: "JSONL / 键值对",
       run: () => toggleParserDock(),
     },
     { label: "重载解析插件", run: () => void loadParserPlugins(true) },
@@ -1810,8 +1811,8 @@ let parserJob: ParserJob | undefined;
 let parserToken = 0;
 let loadingParsers: ReturnType<typeof parserPluginsList> | undefined;
 let parserReloadBtn: HTMLButtonElement | undefined;
-// ':' is outside the plugin id alphabet, including legitimate "builtin-csv".
-const CSV_PARSER = "builtin:csv";
+let parserFields: ParserFields | undefined;
+let parserInteracted = false;
 
 function buildParserDock(): HTMLElement {
   if (parserDockEl) return parserDockEl;
@@ -1824,10 +1825,11 @@ function buildParserDock(): HTMLElement {
   parserSel = document.createElement("select");
   parserSel.className = "can-src";
   parserSel.addEventListener("change", () => {
-    parserToken++;
+    parserInteracted = true;
     applyParserColumns();
   });
-  parserRunBtn = mkBtn("解析", "用选中的解析插件解析当前文档", () => void onParserRunClick());
+  parserFields = new ParserFields(() => void onParserRunClick());
+  parserRunBtn = mkBtn("解析", "用选中的格式解析当前文档", () => void onParserRunClick());
   parserReloadBtn = mkBtn("重载插件", "重新扫描 plugins 目录", () => void loadParserPlugins(true));
   const clearBtn = mkBtn("清空", "清空解析结果", () => clearParser("已清空"));
   const expand = mkBtn("放大", "放大或还原解析面板", () => {
@@ -1836,8 +1838,8 @@ function buildParserDock(): HTMLElement {
   const close = mkBtn("×", "关闭解析面板", toggleParserDock);
   close.setAttribute("aria-label", "关闭解析面板");
   close.className = "parser-close";
-  parserSel.setAttribute("aria-label", "解析插件");
-  bar.append(document.createTextNode("插件 "), parserSel, parserRunBtn, parserReloadBtn, clearBtn, expand, close);
+  parserSel.setAttribute("aria-label", "解析格式或插件");
+  bar.append(parserSel, parserRunBtn, ...parserFields.controls, parserReloadBtn, clearBtn, expand, close);
   const consoleBox = document.createElement("div");
   consoleBox.className = "parser-console";
   consoleBox.style.display = "none";
@@ -1885,8 +1887,6 @@ function ensureParserPanel(): void {
 }
 
 function setParserLoading(busy: boolean): void {
-  if (parserSel) parserSel.disabled = busy;
-  if (parserRunBtn) parserRunBtn.disabled = busy;
   if (parserReloadBtn) {
     parserReloadBtn.disabled = busy;
     parserReloadBtn.textContent = busy ? "加载中…" : "重载插件";
@@ -1899,20 +1899,25 @@ async function loadParserPlugins(report: boolean): Promise<void> {
   if (!sel) return;
   const current = sel.value;
   stopParserRun();
+  parserInteracted = false;
+  const ext = () => extOf(tabs.active()?.info.path ?? "");
+  if (!report || !sel.options.length) {
+    parserChoices(sel, parserList, ext());
+    applyParserColumns();
+  }
   setParserLoading(true);
   try {
     // Closing and reopening the dock can race an expensive sandbox listing.
     loadingParsers ??= parserPluginsList().finally(() => { loadingParsers = undefined; });
     const reply = await loadingParsers;
     if (token !== parserToken) return;
+    const selected = sel.value;
+    // Keep the displayed schema bound to its original plugin version if the
+    // user has already selected or started a parser while the list was loading.
+    if (parserInteracted && !selected.startsWith("builtin:")) return;
     parserList = reply.parsers;
-    sel.replaceChildren(new Option("内置：分隔符表格（CSV/TSV）", CSV_PARSER));
-    for (const p of parserList) sel.add(new Option(`${p.name}（${p.columns.length} 列）`, p.id));
-    const ext = extOf(tabs.active()?.info.path ?? "");
-    const match = parserList.find(p => p.extensions.some(e => e.toLowerCase() === ext));
-    const keep = report && (current === CSV_PARSER || parserList.some(p => p.id === current));
-    sel.value = keep ? current : match?.id ?? (["csv", "tsv"].includes(ext) ? CSV_PARSER : parserList[0]?.id ?? CSV_PARSER);
-    applyParserColumns();
+    parserChoices(sel, parserList, ext(), parserInteracted ? selected : report ? current : undefined);
+    if (!parserInteracted) applyParserColumns();
     for (const text of reply.errors) appendParserConsole({ level: "warn", text });
   } catch (err) {
     if (token === parserToken) reportError(err);
@@ -1921,8 +1926,12 @@ async function loadParserPlugins(report: boolean): Promise<void> {
   }
 }
 
-function clearParser(statusText: string): void {
+function clearParser(statusText: string, keepOptions = false): void {
   stopParserRun();
+  if (!keepOptions) {
+    parserFields?.select(parserSel?.value ?? "");
+    parserPanel?.setColumns(parserList.find(p => p.id === parserSel?.value)?.columns ?? []);
+  }
   parserOwner = null;
   parserStore?.clear();
   parserPanel?.resetRows();
@@ -1935,7 +1944,8 @@ function clearParser(statusText: string): void {
 
 function applyParserColumns(): void {
   const plugin = parserList.find(p => p.id === parserSel?.value);
-  clearParser(plugin ? `已选插件：${plugin.name}，点「解析」开始` : "点击解析打开分隔符表格");
+  const help = parserFields?.select(parserSel?.value ?? "");
+  clearParser(plugin ? `已选插件：${plugin.name}，点「解析」开始` : help ?? "点击解析打开分隔符表格", true);
   parserStore = new RowStore();
   parserPanel?.attachStore(parserStore);
   parserPanel?.setColumns(plugin?.columns ?? []);
@@ -1948,10 +1958,12 @@ async function onParserRunClick(): Promise<void> {
   if (pluginId === CSV_PARSER) { await openTable(); return; }
   const a = tabs.active();
   if (!a) { toastMsg("请先打开一个文档"); return; }
-  const plugin = parserList.find(p => p.id === pluginId);
+  const plugin = parserFields?.request ?? parserList.find(p => p.id === pluginId);
   if (!plugin) { toastMsg("没有可用的解析插件"); return; }
-  parserToken++;
-  clearParser("解析中…");
+  parserInteracted = true;
+  clearParser("解析中…", true);
+  if ("builtin" in plugin) parserPanel?.setColumns([]);
+  let columnCount = 0;
   const job: ParserJob = { stopped: false };
   parserJob = job;
   parserOwner = a.info.docId;
@@ -1959,6 +1971,11 @@ async function onParserRunClick(): Promise<void> {
   try {
     const request = await parserRun({
       docId: parserOwner, plugin,
+      onColumns: columns => {
+        if (parserJob !== job || columns.length === columnCount) return;
+        columnCount = columns.length;
+        parserPanel?.setColumns(columns);
+      },
       input: lineInput(docStates.get(parserOwner), editors.get(parserOwner)),
       onBatch: rows => {
         if (parserJob !== job) return;
@@ -1977,8 +1994,10 @@ async function onParserRunClick(): Promise<void> {
         }
         const note = s.truncatedCells ? ` · ${s.truncatedCells} 个单元格已截短至 4096 字符` : "";
         if (note && !s.error) appendParserConsole({ level: "warn", text: note.slice(3) + "，复制和导出也使用截短后的值" });
+        const detail = s.error || s.cancelled ? undefined :
+          parserFields?.complete(s, text => appendParserConsole({ level: "warn", text }));
         parserPanel?.setStatus(s.error ? `解析失败：${s.error}` : s.cancelled ? "已取消" :
-          `已解析 ${s.rows} 行 · 跳过 ${s.skipped} 行 · 共扫描 ${s.lines} 行${note}`);
+          (detail ?? `已解析 ${s.rows} 行 · 跳过 ${s.skipped} 行 · 共扫描 ${s.lines} 行`) + note);
       },
     });
     // Completion, stop and clearing may all beat the reply carrying the id.
@@ -2007,6 +2026,7 @@ function stopParserRun(): void {
 
 function setParserBusy(busy: boolean): void {
   parserPanel?.setRunning(busy);
+  parserFields?.setBusy(busy);
   if (parserRunBtn) parserRunBtn.textContent = busy ? "停止" : "解析";
 }
 
@@ -4939,7 +4959,7 @@ const ACTION_DEFS: ActionDef[] = [
   { id: "sidebar", title: "显示 / 隐藏侧栏", run: () => toggleSidebar() },
   { id: "inspector", title: "显示 / 隐藏文档信息栏", run: () => toggleInspector() },
   { id: "can-panel", title: "报文面板：显示 / 隐藏", run: () => toggleCanDock() },
-  { id: "parser-panel", title: "插件解析为表格：显示 / 隐藏", run: () => toggleParserDock() },
+  { id: "parser-panel", title: "日志和插件解析为表格：JSONL / 键值对 / 时间与级别", run: () => toggleParserDock() },
   { id: "can-import", title: "导入 DBC…", run: () => void importDbc() },
   { id: "can-parse", title: "解析当前文档为报文", run: () => void parseActive() },
   { id: "can-snippet", title: "识别选中为报文", run: () => void decodeSelection() },

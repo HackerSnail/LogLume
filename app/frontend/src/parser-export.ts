@@ -17,7 +17,10 @@ export function* exportBatches(result: ParserResult): Generator<ParserRow[]> {
       rows = [];
       size = 0;
     }
-    rows.push(row);
+    // New fields can first appear after earlier batches have arrived.
+    // Fill only those missing trailing cells, without mutating the grid.
+    const missing = result.columns.length - row.cells.length;
+    rows.push(missing > 0 ? { line: row.line, cells: [...row.cells, ...Array<string>(missing).fill("")] } : row);
     for (const cell of row.cells) size += cell.length;
   }
   if (rows.length) yield rows;

@@ -82,7 +82,9 @@ impl Export {
         }
         let mut names = HashSet::new();
         for col in &request.columns {
-            if col.key.is_empty() || col.key.len() > 32 || col.label.chars().count() > 64 {
+            if !lumelog_core::fields::valid_key(&col.key)
+                || !lumelog_core::fields::valid_key(&col.label)
+            {
                 return Err(invalid("列名无效，请重载插件"));
             }
             if request.format == Format::Jsonl && !names.insert(&col.key) {

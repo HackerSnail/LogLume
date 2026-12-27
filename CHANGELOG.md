@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-27 — 桌面内置日志转表格、选列与坏行核对
+
+**Files:** `app/src-tauri/src/{commands,menu,parser_export,plugins,plugins/catalog,plugins/builtin,plugins/builtin/tests}.rs`、`app/frontend/src/{main,ipc,ipc-doc.test,parser-fields,parser-fields.test,parser-export,parser-export.test}.ts`、`parser-tools.css`、`README.md`、`docs/features.md`。
+**Why:** 无需安装插件即可自动识别或指定 JSON Lines、logfmt 键值对和时间级别日志。按原文和行范围提取，显示首个异常和坏行清单，可回原文。新字段按首次出现顺序增加，早期记录导出补齐空列。选列支持查找和排序。每批 20 万行或 64 MiB 单元格文本，按首条未显示记录继续，保留列顺序。保留匹配扩展名的自定义插件优先级，内置格式在后台加载插件期间也能使用。
+**验证:** `cargo test --locked --workspace` 704 通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings`、`npm --prefix app/frontend run build` 通过，`npm --prefix app/frontend test` 594 通过。Windows 隔离 WebView2 验证 24 位编号、坏行返回、选列排序及 TSV、草稿回跳和编辑失效、440×590 窄窗、原插件三种导出。百万行混合日志前两批原行号连续，第二批保持列次序，实际挂载 27 行。停止保留已到结果，原始行范围 999997–1000000 取到末行新字段。未测试其他系统原生菜单。
+
 ## 2026-12-27 — 结构化日志解析与命令行字段提取
 
 **Files:** `crates/lumelog-core/{Cargo.toml,src/lib.rs,src/fields.rs,src/fields/{json,tests}.rs,src/csv.rs,src/csv/write.rs,src/bin/lumelog.rs,src/bin/lumelog/{fields,filter}.rs,tests/cli_fields.rs}`、`Cargo.lock`、`app/src-tauri/src/parser_export.rs`、`README.md`、`docs/features.md`。

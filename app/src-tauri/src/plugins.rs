@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use rquickjs::FromJs;
 
+pub mod builtin;
 mod catalog;
 pub use catalog::ParserEntry;
 pub(crate) use catalog::{list_parser_plugins, validate_parser_info};
@@ -293,6 +294,8 @@ pub struct ParserStats {
     pub lines: u64,
     pub skipped: u64,
     pub truncated_cells: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fields: Option<builtin::Report>,
     pub cancelled: bool,
     pub error: Option<String>,
 }
@@ -301,14 +304,15 @@ pub struct ParserStats {
 /// finish() output. Bound text per batch for wide tables with long fields.
 pub(crate) struct ParserBatches<'a> {
     columns: usize,
+    schema: Vec<ParserColumnJson>,
     rows: Vec<ParserRowJson>,
     bytes: usize,
-    send: &'a mut dyn FnMut(Vec<ParserRowJson>),
+    send: &'a mut dyn FnMut(&[ParserColumnJson], Vec<ParserRowJson>),
 }
 
 impl<'a> ParserBatches<'a> {
-    fn new(columns: usize, send: &'a mut dyn FnMut(Vec<ParserRowJson>)) -> Self {
-        Self { columns, rows: vec![], bytes: 0, send }
+    fn new(columns: usize, send: &'a mut dyn FnMut(&[ParserColumnJson], Vec<ParserRowJson>)) -> Self {
+        Self { columns, schema: vec![], rows: vec![], bytes: 0, send }
     }
 
     pub(crate) fn push(&mut self, mut row: ParserRowJson, stats: &mut ParserStats) -> Result<(), String> {
@@ -323,6 +327,7 @@ impl<'a> ParserBatches<'a> {
             if s.len() > MAX_CELL_CHARS {
                 if let Some((end, _)) = s.char_indices().nth(MAX_CELL_CHARS) {
                     s.truncate(end);
+                    s.shrink_to_fit();
                     stats.truncated_cells += 1;
                 }
             }
@@ -342,7 +347,7 @@ impl<'a> ParserBatches<'a> {
 
     fn flush(&mut self) {
         if !self.rows.is_empty() {
-            (self.send)(std::mem::take(&mut self.rows));
+            (self.send)(&self.schema, std::mem::take(&mut self.rows));
             self.bytes = 0;
         }
     }
@@ -918,7 +923,7 @@ mod tests {
         let mut lines = crate::input::DocLines::capture(open_doc(&dir.join("in.log")), None, None).unwrap();
         let stats = run_parser_plugin(
             &mut lines, "while(true) {}", &entry.info,
-            &mut ParserBatches::new(3, &mut |_| panic!("row after cancel")),
+            &mut ParserBatches::new(3, &mut |_, _| panic!("row after cancel")),
             &mut |_| {}, Arc::new(|| true),
         );
         lines.finish().unwrap();

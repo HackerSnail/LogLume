@@ -136,7 +136,7 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         .separator()
         .item(&mi(app, "menu:table-panel", "分隔符表格…", None)?)
         .item(&mi(app, "menu:issue-panel", "离线错误汇总…", None)?)
-        .item(&mi(app, "menu:parser-panel", "插件解析面板", None)?)
+        .item(&mi(app, "menu:parser-panel", "日志和插件解析为表格…", None)?)
         .item(&mi(app, "menu:script", "脚本管理器…", None)?)
         .build()?;
 
