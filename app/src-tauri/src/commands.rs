@@ -157,9 +157,10 @@ pub async fn doc_open(
     path: String,
     on_progress: Channel<IndexProgress>,
     open_docs: Option<Vec<u64>>,
+    restoring: Option<bool>,
 ) -> Result<DocInfo, IpcError> {
     tauri::async_runtime::spawn_blocking(move || {
-        open_document(&app, path, on_progress, open_docs.as_deref().unwrap_or_default())
+        open_document(&app, path, on_progress, open_docs.as_deref().unwrap_or_default(), restoring.unwrap_or(false))
     }).await.map_err(|e| IpcError::new("io", format!("打开文件失败：{e}")))?
 }
 
@@ -197,9 +198,19 @@ fn open_document(
     path: String,
     on_progress: Channel<IndexProgress>,
     open_docs: &[u64],
+    restoring: bool,
 ) -> Result<DocInfo, IpcError> {
     let state = app.state::<AppDocs>();
     let p = Path::new(&path);
+    // Restoring a saved workspace is not an explicit open. In particular,
+    // it must not repopulate history after the user cleared it.
+    let record_open = || {
+        if !restoring {
+            if let Ok(store) = crate::recent::recent_path(app) {
+                let _ = crate::recent::record_recent(&store, &path);
+            }
+        }
+    };
     if let Some(info) = mounted_document(&state, p, open_docs) {
         return Ok(info);
     }
@@ -215,9 +226,7 @@ fn open_document(
         info.doc_id = doc_id;
         // Watch the document's directory so external modifications reach the UI.
         app.state::<AppWatch>().watch_path(Path::new(&path));
-        if let Ok(store) = crate::recent::recent_path(app) {
-            let _ = crate::recent::record_recent(&store, &path);
-        }
+        record_open();
         // Background indexing: lock the doc per chunk so GUI `doc_chunk`
         // requests interleave. A weak reference lets a closed document stop
         // consuming disk bandwidth on the next iteration.
@@ -273,9 +282,7 @@ fn open_document(
     let doc_id = state.insert(doc);
     info.doc_id = doc_id;
     app.state::<AppWatch>().watch_path(Path::new(&path));
-    if let Ok(store) = crate::recent::recent_path(app) {
-        let _ = crate::recent::record_recent(&store, &path);
-    }
+    record_open();
     let _ = on_progress.send(IndexProgress {
         doc_id,
         indexed_bytes: size,

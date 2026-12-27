@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { docLinesAt, fifRun, type FifRequest, filterRun, exportLines, type QueryRequest, type QueryBatch, docSelectionExport, docSelectionText, docLinePage, loadAllText, loadWindow, ocrImage, type ChunkPayload, type OcrProgress } from "./ipc";
+import { docOpen, recentCatalog, recentPin, recentRemove, recentClear, docLinesAt, fifRun, type FifRequest, filterRun, exportLines, type QueryRequest, type QueryBatch, docSelectionExport, docSelectionText, docLinePage, loadAllText, loadWindow, ocrImage, type ChunkPayload, type OcrProgress } from "./ipc";
 
 const ipc = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({
@@ -10,6 +10,24 @@ vi.mock("@tauri-apps/api/core", () => ({
 afterEach(() => {
   ipc.invoke.mockReset();
   vi.useRealTimers();
+});
+
+describe("recent files and session restores", () => {
+  it("only suppresses history on restore and keeps path operations distinct", async () => {
+    ipc.invoke.mockResolvedValue(undefined);
+    await docOpen("a", vi.fn(), [1]);
+    await docOpen("b", vi.fn(), [1], true);
+    expect(ipc.invoke.mock.calls[0][1]).toMatchObject({ path: "a", restoring: false });
+    expect(ipc.invoke.mock.calls[1][1]).toMatchObject({ path: "b", restoring: true });
+    await recentCatalog();
+    await recentPin("a", true);
+    await recentRemove("a");
+    await recentClear();
+    expect(ipc.invoke.mock.calls.slice(2)).toEqual([
+      ["recent_catalog", {}], ["recent_pin", { path: "a", pinned: true }],
+      ["recent_remove", { path: "a" }], ["recent_clear", {}],
+    ]);
+  });
 });
 
 describe("OCR job cancellation", () => {

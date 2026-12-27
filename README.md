@@ -53,6 +53,8 @@ VS Code 功能全，但启动和内存开销大，打开 GB 级日志容易把�
 
 Windows 需要 10 及以上，这是 Tauri v2 与 WebView2 运行时的最低要求。Linux 需要装好 WebKit2GTK 等 Tauri v2 平台前置依赖；macOS 需要 Xcode Command Line Tools。
 
+没有打开的文档时，可以从起始页新建、打开或拖入文件，直接使用目录查找、表格和图片转文字。按 `Ctrl+P` 快速打开，输入文件名或目录片段，多个关键词用空格分隔。方向键选择，Enter 打开，Esc 依次清除筛选和关闭。右键或按 Shift+F10 复制路径、在文件夹中显示或移除记录。最多保留 20 条最近记录，另可固定 20 个路径。清空记录会保留固定项，文件本身不受影响。
+
 打开后用 `Ctrl+O` 选日志文件，`Ctrl+Shift+F` 做行过滤与高亮，`Ctrl+G` 跳到指定行，`Ctrl+Shift+P` 搜命令。导入 DBC 后在报文面板看信号解码结果，MF4 文件有独立的表格与波形视图。
 
 只读日志可用 `Ctrl+G` 输入 `2:85196813`，直接定位第 2 行第 85,196,813 列。列号从 1 开始，按 UTF-16 单元计。超过 4,096 列的目标会打开完整行查看器，目录查找也能直接跳到对应页。整行查找区分大小写，按字面匹配，跨页结果只计一次并高亮起始页内的部分。查找词最多 8,192 个 UTF-8 字节，支持最多 131,072 个有命中的页。
@@ -150,6 +152,7 @@ macOS 上 `Ctrl` 对应 `⌘`（`app/frontend/src/keymap.ts` 里 Ctrl 同时匹�
 | --- | --- |
 | `Ctrl+N` | 新建未命名文档，也可点标签栏的 `+` 或双击空白处 |
 | `Ctrl+O` | 打开一个或多个文件，重复打开会回到已有标签 |
+| `Ctrl+P` | 快速打开，在已打开的标签、固定项和最近文件中按名称或路径查找 |
 | `Ctrl+S` | 保存，未命名文档首次保存时选择路径 |
 | `Ctrl+Alt+S` | 按标签顺序保存全部修改，遇到取消或错误时停止 |
 | `Ctrl+W` | 关闭当前标签，有修改时可选择保存、不保存或取消 |
@@ -235,6 +238,8 @@ The full feature list is in [docs/features.md](docs/features.md), design notes i
 | Linux | `.deb` / `.AppImage` | `sudo apt install ./xxx.deb`; make the AppImage executable and run it |
 
 Windows 10 or later is required by Tauri v2 and the WebView2 runtime. Linux needs WebKit2GTK and the other Tauri v2 prerequisites; macOS needs the Xcode Command Line Tools.
+
+With no document open, use the start page to open a file, start a draft, search a folder, inspect a table or transcribe an image. Press `Ctrl+P` to find open tabs, pinned files and recent paths. Separate terms with spaces and use the arrow keys and Enter to open a result. Right-click or press Shift+F10 to copy the path, reveal the file or remove a history entry. Clearing the 20-entry history keeps your pins (up to 20) and never deletes a file.
 
 Open a log with `Ctrl+O`, filter and highlight lines with `Ctrl+Shift+F`, jump to a line with `Ctrl+G`, and search commands with `Ctrl+Shift+P`. Import a DBC file to see decoded signals in the message panel; MF4 files get their own table and waveform views.
 
@@ -327,6 +332,7 @@ On macOS `Ctrl` means `⌘` (`app/frontend/src/keymap.ts` matches Ctrl to Cmd). 
 | --- | --- |
 | `Ctrl+N` | Create an untitled document |
 | `Ctrl+O` | Open one or more files. Opening a file again focuses its tab. |
+| `Ctrl+P` | Find open tabs, pinned paths and recent files by name or folder. |
 | `Ctrl+S` | Save |
 | `Ctrl+Alt+S` | Save all changes in tab order, stopping on cancellation or error |
 | `Ctrl+W` | Close the active document, prompting for unsaved changes |

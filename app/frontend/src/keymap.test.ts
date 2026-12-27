@@ -68,6 +68,7 @@ describe("mergeBindings", () => {
     expect(merged.bindings.open).toBeUndefined();
     expect(merged.accelToAction["Ctrl+O"]).toBeUndefined();
     expect(merged.accelToAction["Ctrl+Shift+P"]).toBe("palette");
+    expect(merged.accelToAction["Ctrl+P"]).toBe("quick-open");
     expect(merged.accelToAction["Ctrl+Shift+H"]).toBe("fif");
     expect(merged.accelToAction.F4).toBe("fif-next");
     expect(merged.accelToAction["Shift+F4"]).toBe("fif-prev");

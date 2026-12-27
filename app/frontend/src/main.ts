@@ -79,8 +79,11 @@ import {
   viewerExportCsv,
   type ParserPluginInfo,
   type ViewerInfo,
-  recentList,
+  recentCatalog,
+  recentPin,
+  recentRemove,
   recentClear,
+  type RecentEntry,
   viewerPdfBytes,
   launchArgs,
   revealInFolder,
@@ -151,7 +154,7 @@ import {
 } from "./formatters";
 import { replacePreview, type Mode } from "./replacetools";
 import { macroForAccel, parseMacroBindings, serializeMacroBindings, type MacroBindings } from "./macrokeys";
-import { normalizeSession, parseSession, serializeSession } from "./session";
+import { historyKey, normalizeSession, parseSession, serializeSession } from "./session";
 import {
   addTag,
   parseTagStore,
@@ -279,6 +282,10 @@ let inspectorBodyEl: HTMLElement | null = null;
 let inspectorHandleEl: HTMLElement | null = null;
 let sidebarCollapsed = false;
 let inspectorCollapsed = false;
+// Narrow windows can temporarily show either rail. Changing window size
+// must never overwrite the user's persisted full-width layout.
+const compactWindow = window.matchMedia("(max-width: 879px)");
+let compactPane: "sidebar" | "inspector" | null = null;
 
 const tabs = new TabStrip(tabsEl, {
   onActivate: (id) => {
@@ -529,10 +536,11 @@ function layout(): void {
 
   sidebarCollapsed = loadFlag("lumelog.ui.sidebar", false);
   inspectorCollapsed = loadFlag("lumelog.ui.inspector", false);
-  aside.classList.toggle("collapsed", sidebarCollapsed);
-  insp.classList.toggle("collapsed", inspectorCollapsed);
-  sidebarHandleEl.style.display = sidebarCollapsed ? "none" : "";
-  inspectorHandleEl.style.display = inspectorCollapsed ? "none" : "";
+  compactWindow.addEventListener("change", () => {
+    compactPane = null;
+    updatePaneVisibility();
+  });
+  updatePaneVisibility();
 
   root.append(bar, workspace, statusEl, toast, dropOverlay());
   refreshPanels();
@@ -765,18 +773,36 @@ function isMacTauri(): boolean {
   return inTauri && /Mac/.test(navigator.userAgent);
 }
 
+function inspectorVisible(): boolean {
+  return compactWindow.matches ? compactPane === "inspector" : !inspectorCollapsed;
+}
+
+function updatePaneVisibility(): void {
+  const small = compactWindow.matches;
+  const left = small ? compactPane === "sidebar" : !sidebarCollapsed;
+  const right = inspectorVisible();
+  sidebarEl?.classList.toggle("collapsed", !left);
+  inspectorEl?.classList.toggle("collapsed", !right);
+  if (sidebarHandleEl) sidebarHandleEl.style.display = left && !small ? "" : "none";
+  if (inspectorHandleEl) inspectorHandleEl.style.display = right && !small ? "" : "none";
+}
+
 function toggleSidebar(): void {
-  sidebarCollapsed = !sidebarCollapsed;
-  sidebarEl?.classList.toggle("collapsed", sidebarCollapsed);
-  if (sidebarHandleEl) sidebarHandleEl.style.display = sidebarCollapsed ? "none" : "";
-  storeFlag("lumelog.ui.sidebar", sidebarCollapsed);
+  if (compactWindow.matches) compactPane = compactPane === "sidebar" ? null : "sidebar";
+  else {
+    sidebarCollapsed = !sidebarCollapsed;
+    storeFlag("lumelog.ui.sidebar", sidebarCollapsed);
+  }
+  updatePaneVisibility();
 }
 
 function toggleInspector(): void {
-  inspectorCollapsed = !inspectorCollapsed;
-  inspectorEl?.classList.toggle("collapsed", inspectorCollapsed);
-  if (inspectorHandleEl) inspectorHandleEl.style.display = inspectorCollapsed ? "none" : "";
-  storeFlag("lumelog.ui.inspector", inspectorCollapsed);
+  if (compactWindow.matches) compactPane = compactPane === "inspector" ? null : "inspector";
+  else {
+    inspectorCollapsed = !inspectorCollapsed;
+    storeFlag("lumelog.ui.inspector", inspectorCollapsed);
+  }
+  updatePaneVisibility();
 }
 
 function basenameOf(path: string): string {
@@ -1260,6 +1286,7 @@ function openTabContextMenu(e: MouseEvent): void {
     { label: "关闭其他", disabled: !many, run: () => closeOtherDocs(docId) },
     { label: "关闭全部", run: closeAllDocs },
     "sep",
+    pinFileRow(path),
     {
       label: "复制路径",
       icon: "i-copy",
@@ -1304,6 +1331,7 @@ function openSideItemContextMenu(e: MouseEvent): void {
     { label: "关闭其他", disabled: !many, run: () => closeOtherDocs(docId) },
     { label: "关闭全部", run: closeAllDocs },
     "sep",
+    pinFileRow(path),
     {
       label: "复制路径",
       icon: "i-copy",
@@ -1502,6 +1530,7 @@ function buildTagBlock(path: string): HTMLElement {
 }
 
 function refreshPanels(): void {
+  updateStartPage();
   refreshSidebar();
   updateInspector(tabs.active()?.info.docId ?? null);
   aiPanel?.setDocKind(isLogDocument(tabs.active()?.info.path ?? null));
@@ -2899,7 +2928,7 @@ async function openPaths(paths: string[]): Promise<void> {
   if (paths.length > 1 && failed) toastMsg(`已处理 ${paths.length} 个文件，${failed} 个无法打开`);
 }
 
-async function openPath(path: string, opts?: { quiet?: boolean }): Promise<boolean> {
+async function openPath(path: string, opts?: { quiet?: boolean; restoring?: boolean }): Promise<boolean> {
   while (busy) await new Promise<void>((resolve) => idleWaiters.add(resolve));
   const existing = tabs.list().find((t) => t.path === path);
   if (existing) {
@@ -2916,7 +2945,7 @@ async function openPath(path: string, opts?: { quiet?: boolean }): Promise<boole
     const info = await docOpen(path, (progress) => {
       if (mounted) onIndexProgress(progress);
       else early = progress;
-    }, tabs.list().map(({ docId }) => docId));
+    }, tabs.list().map(({ docId }) => docId), opts?.restoring);
     if (tabs.get(info.docId)) {
       tabs.activate(info.docId);
       return true;
@@ -2928,7 +2957,7 @@ async function openPath(path: string, opts?: { quiet?: boolean }): Promise<boole
     mounted = true;
     if (early) onIndexProgress(early);
     void refreshWatchStatus(); // a new directory may have failed to watch
-    void refreshRecent(); // the shell recorded the open; palette list follows
+    if (!opts?.restoring) void refreshRecent();
     saveSession();
     return true;
   } catch (err) {
@@ -3459,7 +3488,7 @@ async function restoreSession(): Promise<void> {
   let missing = 0;
   let activeDocId: number | null = null;
   for (const p of session.paths) {
-    if (await openPath(p, { quiet: true })) {
+    if (await openPath(p, { quiet: true, restoring: true })) {
       opened++;
       const entry = tabs.list().find((t) => t.path === p);
       if (p === session.active && entry) activeDocId = entry.docId;
@@ -3538,7 +3567,10 @@ async function initSyntaxPlugins(): Promise<void> {
 
 // ---- recent files + drag-drop open (M1 deferred debt) ------------------------
 
-let recentPaths: string[] = [];
+let recentEntries: RecentEntry[] = [];
+let recentSeq = 0;
+let sessionRestored = false;
+let startPage: import("./startpage").StartPage | undefined;
 
 function dropOverlay(): HTMLElement {
   const overlay = document.createElement("div");
@@ -3548,31 +3580,109 @@ function dropOverlay(): HTMLElement {
   return overlay;
 }
 
-/** Load the recent list once at startup; `refreshRecent` re-reads after opens. */
-async function initRecent(): Promise<void> {
+function updateStartPage(): void {
+  if (startPage) startPage.update(recentEntries, tabs.list());
+  else if (sessionRestored && !tabs.active()) void getStartPage().catch(reportError);
+}
+
+async function getStartPage(): Promise<import("./startpage").StartPage> {
+  const { StartPage } = await import("./startpage");
+  if (!startPage) {
+    startPage = new StartPage({
+      icon,
+      shortcut: id => keymapState.bindings[id as ActionId] ?? "",
+      run: id => {
+        if (id === "csv-view") void openTable();
+        else ACTION_DEFS.find(action => action.id === id)?.run();
+      },
+      open: async item => {
+        if (item.docId !== undefined && tabs.get(item.docId)) {
+          tabs.activate(item.docId);
+          return true;
+        }
+        return !isDraft(item.path) && await openPath(item.path);
+      },
+      change: changeRecent,
+      clear: clearHistory,
+      refocus: () => tabs.active()?.view.focus(),
+    });
+    startPage.update(recentEntries, tabs.list());
+    tabsEl.append(startPage.root);
+  }
+  return startPage;
+}
+
+async function quickOpen(): Promise<void> {
+  closeAppMenu();
+  document.getElementById("palette")?.remove();
   try {
-    recentPaths = await recentList();
-  } catch {
-    recentPaths = []; // advisory state — never block startup
+    const page = await getStartPage();
+    if (document.querySelector("dialog[open]")) return;
+    page.update(recentEntries, tabs.list());
+    page.quickOpen();
+  } catch (e) { reportError(e); }
+}
+
+/** Discard startup / previous open responses that raced a later change. */
+async function refreshRecent(strict = false): Promise<void> {
+  const seq = ++recentSeq;
+  try {
+    const entries = await recentCatalog();
+    if (seq !== recentSeq) return;
+    recentEntries = entries;
+    updateStartPage();
+  } catch (e) {
+    if (strict && seq === recentSeq) throw e;
   }
 }
 
-async function refreshRecent(): Promise<void> {
-  try {
-    recentPaths = await recentList();
-  } catch {
-    /* keep the previous list */
+async function changeRecent(action: import("./startpage").PathAction, path: string): Promise<string> {
+  switch (action) {
+    case "copy":
+      await navigator.clipboard.writeText(path);
+      return "已复制路径";
+    case "reveal":
+      await revealInFolder(path);
+      return "";
+    case "remove":
+      await recentRemove(path);
+      await refreshRecent(true);
+      return recentEntries.some(i => historyKey(i.path) === historyKey(path) && i.pinned)
+        ? "已移除最近记录，保留固定项" : "已移除最近记录，源文件保持原样";
+    default:
+      await recentPin(path, action === "pin");
+      await refreshRecent(true);
+      return action === "pin" ? "已固定到快速打开" : "已取消固定";
   }
+}
+
+function pinFileRow(path: string | null): CtxRow {
+  const pinned = recentEntries.some(item => path && historyKey(item.path) === historyKey(path) && item.pinned);
+  return {
+    label: pinned ? "取消固定" : "固定到快速打开",
+    icon: "i-bookmark",
+    disabled: !path,
+    run: () => {
+      if (path) void changeRecent(pinned ? "unpin" : "pin", path).then(toastMsg, reportError);
+    },
+  };
+}
+
+async function clearHistory(): Promise<string> {
+  if (!recentEntries.some(entry => entry.recent)) return "没有需要清除的记录";
+  if (!await ask("清空全部最近文件记录？固定项和磁盘中的文件会保留。", {
+    title: "清空最近文件记录", kind: "warning",
+  })) return "";
+  await recentClear();
+  await refreshRecent(true);
+  return "已清空最近文件记录，保留固定项";
 }
 
 async function clearRecentList(): Promise<void> {
   try {
-    await recentClear();
-    recentPaths = [];
-    toastMsg("已清除最近文件记录");
-  } catch (err) {
-    reportError(err);
-  }
+    const message = await clearHistory();
+    if (message) toastMsg(message);
+  } catch (e) { reportError(e); }
 }
 
 /** Full-window hint while files are dragged over the webview. The overlay
@@ -4853,6 +4963,7 @@ type ActionDef = { id: ActionId; title: string; run: () => void };
 const ACTION_DEFS: ActionDef[] = [
   { id: "new", title: "新建文档", run: () => void newDraft() },
   { id: "open", title: "打开文件…", run: () => void openFile() },
+  { id: "quick-open", title: "快速打开文档和最近文件…", run: () => void quickOpen() },
   { id: "save", title: "保存", run: () => void saveActive(false) },
   { id: "save-as", title: "另存为…", run: () => void saveActive(true) },
   { id: "save-all", title: "全部保存", run: () => void saveAll() },
@@ -4899,6 +5010,7 @@ async function initKeymap(): Promise<void> {
 /** Recompute the dispatch tables from the current overrides (default defaults). */
 function applyKeymapState(): void {
   keymapState = mergeBindings(keymapOverrides);
+  startPage?.updateShortcuts();
   const notes: string[] = [];
   const c = keymapState.conflicts[0];
   if (c) {
@@ -4974,12 +5086,7 @@ function openKeymapSettings(): void {
 /** Open the inspector and expand its AI section (shared by button/palette/scenes). */
 function showAiPanel(): void {
   if (!aiPanel) return;
-  if (inspectorCollapsed) {
-    inspectorCollapsed = false;
-    inspectorEl?.classList.remove("collapsed");
-    if (inspectorHandleEl) inspectorHandleEl.style.display = "";
-    storeFlag("lumelog.ui.inspector", false);
-  }
+  if (!inspectorVisible()) toggleInspector();
   if (!aiPanel.isExpanded) aiPanel.setExpanded(true);
   aiBtn?.classList.add("active");
   aiBtn?.setAttribute("aria-expanded", "true");
@@ -4988,7 +5095,7 @@ function showAiPanel(): void {
 /** Appbar toggle: collapsed → open + focus; open → collapse the AI section. */
 function toggleAiPanel(): void {
   if (!aiPanel) return;
-  if (inspectorCollapsed || !aiPanel.isExpanded) {
+  if (!inspectorVisible() || !aiPanel.isExpanded) {
     showAiPanel();
     aiPanel.focusInput();
     return;
@@ -5092,11 +5199,11 @@ function buildCommands(): Command[] {
   }));
   // Recent files at the top: filename as the searchable title, full path as
   // the hint. Ids use a `recent-` prefix — outside the keymap action space.
-  const recents: Command[] = recentPaths
+  const recents: Command[] = recentEntries
     .slice(0, 10)
-    .map((p, i) => ({
+    .map(({ path: p, pinned }, i) => ({
       id: `recent-${i}`,
-      title: `最近：${basenameOf(p)}`,
+      title: `${pinned ? "固定" : "最近"}：${basenameOf(p)}`,
       hint: p,
       run: () => void openPath(p),
     }));
@@ -5462,6 +5569,7 @@ function registerShortcuts(): void {
     const action = accel ? keymapState.accelToAction[accel] : undefined;
     if (action === "jump") openJumpPrompt();
     else if (action === "query") openQueryPanel();
+    else if (action === "quick-open") void quickOpen();
     else if (action === "fif") openFindInFiles();
     else if (action === "fif-next" || action === "fif-prev") stepDirectoryResult(action === "fif-next" ? 1 : -1);
     else if (action || e.key !== "F3" || e.altKey || e.metaKey || e.ctrlKey ||
@@ -5506,8 +5614,11 @@ void initWatch();
 void initSyntaxPlugins();
 void initKeymap();
 void initAiConfig();
-void initRecent();
-void recoveryReady.then(restoreSession).finally(openLaunchArgs);
+void refreshRecent();
+void recoveryReady.then(restoreSession).finally(openLaunchArgs).catch(reportError).finally(() => {
+  sessionRestored = true;
+  updateStartPage();
+});
 initDragDrop();
 
 // Plan 43: a second instance hands its file args to this one.

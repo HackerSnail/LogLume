@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-27 — 起始页、快速打开、固定常用文件与窄窗口布局
+
+**Files:** `app/src-tauri/src/{recent,commands,lib,menu}.rs`、`app/frontend/src/{startpage,startpage.test,main,session,keymap,keymap.test,ipc,ipc-doc.test}.ts`、`app/frontend/src/{startpage,styles}.css`、`README.md`、`docs/features.md`、`CHANGELOG.md`。
+**Why:** 关闭最后一个标签后中心空白，命令面板只列 10 条路径。新增起始页的常用操作和 `Ctrl+P` 快速打开，支持已打开文档、草稿、固定项和历史的路径多词筛选、键盘导航、复制路径、显示文件和移除记录。标签、侧栏可固定文件。保留 `recent.json` 的 20 条路径数组，另存最多 20 项 `pinned.json`，互斥更新并同目录暂存替换。读取新列表不探测目标路径，失效项可重试或移除。清空历史先确认并保留固定项，恢复会话不回填历史。小于 880 像素时可临时展开一个侧栏，不更改大窗口偏好。
+**验证:** 独立 Windows WebView2 测试目录复现空工作区、640×400 中间只剩 60 像素。调整后最小窗口中间可用 640 像素，测试展开侧栏和放大恢复、三种主题无横向溢出。同名日志按目录定位、打开顺序、未保存草稿焦点与内容、失效路径提示及移除、复制路径、取消和确认清空、恢复两份文件不写回历史、重启保留固定项、标签与侧栏操作通过。文件选择、清空确认和剪贴板使用替身。`recent::tests` 8 项含并发记录、损坏数据和源文件保护。`startpage.test.ts`、`ipc-doc.test.ts`、`keymap.test.ts`、`menu-contract.test.ts` 等通过。`cargo test --locked --workspace` 605 通过、1 个手动基准忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings`、前端 `npm run build` 和 `npm test`（441 项）通过。未实测 macOS/Linux、断开的网络盘和原生输入法。
+
 ## 2026-12-27 — 只读日志定位到列，完整行浏览器支持跨页查找和跳转
 
 **Files:** `crates/lumelog-core/src/doc/{mod,selection,selection/locate}.rs`、`app/src-tauri/src/{selection,lib}.rs`、`app/frontend/src/{recordindex,recordindex.test,recordview,recordview.test,ipc,listview,listview-dom.test,main,jump,jump.test}.ts`、`app/frontend/src/{recordview,styles}.css`、`README.md`、`docs/features.md`、`CHANGELOG.md`。

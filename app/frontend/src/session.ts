@@ -3,6 +3,11 @@
 
 import { isDraft } from "./drafts";
 
+/** Windows also accepts a forward slash from command line arguments. */
+export function historyKey(path: string): string {
+  return /^[a-z]:[\\/]|^\\\\/i.test(path) ? path.replaceAll("/", "\\") : path;
+}
+
 export const SESSION_DOCS_MAX = 50;
 
 export interface SavedSession {

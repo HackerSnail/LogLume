@@ -14,6 +14,7 @@ export type ActionId =
   | "fif-prev"
   | "jump"
   | "palette"
+  | "quick-open"
   | "close"
   | "sidebar"
   | "inspector"
@@ -36,6 +37,7 @@ export const ACTION_IDS: ActionId[] = [
   "fif-prev",
   "jump",
   "palette",
+  "quick-open",
   "close",
   "sidebar",
   "inspector",
@@ -60,6 +62,7 @@ export const DEFAULT_BINDINGS: Partial<Record<ActionId, string>> = {
   "fif-prev": "Shift+F4",
   jump: "Ctrl+G",
   palette: "Ctrl+Shift+P",
+  "quick-open": "Ctrl+P",
 };
 
 const NAMED_KEYS = [

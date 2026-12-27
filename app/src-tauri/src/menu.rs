@@ -52,6 +52,7 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let file = SubmenuBuilder::new(app, "文件")
         .item(&mi(app, "menu:new", "新建文档", Some("CmdOrCtrl+N"))?)
         .item(&mi(app, "menu:open", "打开文件…", Some("CmdOrCtrl+O"))?)
+        .item(&mi(app, "menu:quick-open", "快速打开…", Some("CmdOrCtrl+P"))?)
         .item(&mi(app, "menu:open-mf4", "打开 MF4 测量数据…", None)?)
         .item(&mi(app, "menu:open-blf", "打开 BLF 报文记录…", None)?)
         .item(&mi(app, "menu:viewer", "打开文档查看器…", None)?)

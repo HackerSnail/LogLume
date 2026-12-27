@@ -500,10 +500,11 @@ export function docOpen(
   path: string,
   onProgress: (p: IndexProgress) => void,
   openDocs: number[] = [],
+  restoring = false,
 ): Promise<DocInfo> {
   const ch = new Channel<IndexProgress>();
   ch.onmessage = onProgress;
-  return call<DocInfo>("doc_open", { path, onProgress: ch, openDocs });
+  return call<DocInfo>("doc_open", { path, onProgress: ch, openDocs, restoring });
 }
 
 export function docChunk(
@@ -1343,6 +1344,26 @@ export async function viewerPdfBytes(id: number): Promise<ArrayBuffer> {
 }
 
 // ---- Recent files (M1 deferred debt) -----------------------------------------
+
+/** Pinned entries lead the catalog. A pin can also belong to recent history.
+ * No network volumes are touched until the user tries to open an entry. */
+export interface RecentEntry {
+  path: string;
+  pinned: boolean;
+  recent: boolean;
+}
+
+export function recentCatalog(): Promise<RecentEntry[]> {
+  return call<RecentEntry[]>("recent_catalog", {});
+}
+
+export function recentPin(path: string, pinned: boolean): Promise<void> {
+  return call<void>("recent_pin", { path, pinned });
+}
+
+export function recentRemove(path: string): Promise<void> {
+  return call<void>("recent_remove", { path });
+}
 
 /** Most-recent-first paths that still exist on disk (cap 20, backend). */
 export function recentList(): Promise<string[]> {

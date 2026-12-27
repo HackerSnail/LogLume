@@ -647,7 +647,7 @@ html[data-tauri-platform="mac"] .win-btns {
   flex-direction: row;
 }
 .center {
-  flex: 1 1 auto;
+  flex: 1 0 min(420px, 100%);
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -655,8 +655,8 @@ html[data-tauri-platform="mac"] .win-btns {
 
 .sidebar,
 .inspector {
-  flex: 0 0 auto;
-  min-width: 0;
+  flex: 0 1 auto;
+  min-width: 160px;
   display: flex;
   flex-direction: column;
   /* NoteLume renders both rails on --bg-secondary with no side borders and a
@@ -670,6 +670,11 @@ html[data-tauri-platform="mac"] .win-btns {
 }
 .inspector {
   width: var(--w-inspector);
+  min-width: 200px;
+}
+@media (max-width: 879px) {
+  .center { flex-basis: 55%; }
+  .sidebar, .inspector { min-width: 0; max-width: 45%; }
 }
 .sidebar.collapsed,
 .inspector.collapsed {
