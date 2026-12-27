@@ -13,6 +13,10 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use rquickjs::FromJs;
 
+mod catalog;
+pub use catalog::ParserEntry;
+pub(crate) use catalog::{list_parser_plugins, validate_parser_info};
+
 use crate::dto::IpcError;
 
 /// Upper bounds — a manifest is a config file, not a data set.
@@ -229,7 +233,7 @@ pub fn syntax_plugins_list(app: tauri::AppHandle) -> Result<SyntaxPluginsReply, 
 // ---- parser plugins (increment 2: QuickJS `parseLine`) ----------------------
 
 /// One table column a parser plugin emits.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ParserColumnJson {
     pub key: String,
@@ -237,7 +241,7 @@ pub struct ParserColumnJson {
 }
 
 /// Metadata read by executing the plugin once in the sandbox.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ParserPluginInfo {
     pub id: String,
@@ -249,280 +253,23 @@ pub struct ParserPluginInfo {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ParserPluginsReply {
-    pub parsers: Vec<ParserPluginInfo>,
+    pub parsers: Vec<ParserEntry>,
     pub errors: Vec<String>,
 }
 
-fn js_string<'js>(
-    ctx: &rquickjs::Ctx<'js>,
-    obj: &rquickjs::Object<'js>,
-    field: &str,
-) -> Result<String, String> {
-    let v: rquickjs::Value = obj
-        .get(field)
-        .map_err(|e| format!("plugin.{field}: {e}"))?;
-    if !v.is_string() {
-        return Err(format!("plugin.{field} 必须是字符串"));
-    }
-    let s = rquickjs::String::from_js(ctx, v).map_err(|e| format!("plugin.{field}: {e}"))?;
-    s.to_string().map_err(|e| format!("plugin.{field}: {e}"))
-}
-
-/// Execute `*.js` once and read the `plugin` metadata object. No `parseLine`
-/// call happens here — this only validates shape so the panel can offer the
-/// plugin without running row logic.
-pub(crate) fn load_parser_metadata(path: &Path) -> Result<ParserPluginInfo, String> {
-    let meta = std::fs::metadata(path).map_err(|e| format!("读取失败: {e}"))?;
-    if meta.len() > MAX_PLUGIN_JS_BYTES {
-        return Err(format!("文件过大（超过 {MAX_PLUGIN_JS_BYTES} 字节）"));
-    }
-    let code = std::fs::read_to_string(path).map_err(|e| format!("读取失败: {e}"))?;
-
-    let rt = rquickjs::Runtime::new().map_err(|e| format!("创建 JS 运行时失败：{e}"))?;
-    rt.set_memory_limit(crate::script::MEMORY_LIMIT);
-    rt.set_max_stack_size(crate::script::STACK_LIMIT);
-    let start = Instant::now();
-    rt.set_interrupt_handler(Some(Box::new(move || start.elapsed() > META_TIMEOUT)));
-    let ctx = rquickjs::Context::full(&rt).map_err(|e| format!("创建 JS 上下文失败：{e}"))?;
-
-    ctx.with(|ctx| -> Result<ParserPluginInfo, String> {
-        use rquickjs::{Array, FromJs, Object, Value};
-        // Metadata eval must not die on a stray console.* call.
-        ctx.globals()
-            .set(
-                "__log",
-                rquickjs::function::Func::from(|_level: String, _text: String| {}),
-            )
-            .map_err(|e| format!("注入 console 失败：{e}"))?;
-        ctx.eval::<(), _>(crate::script::CONSOLE_SHIM)
-            .map_err(|e| format!("执行失败：{}", crate::script::catch_message(&ctx, e)))?;
-        ctx.eval::<(), _>(code.as_str())
-            .map_err(|e| format!("执行失败：{}", crate::script::catch_message(&ctx, e)))?;
-
-        let globals = ctx.globals();
-        let value: Value = match globals.get::<_, Value>("plugin") {
-            Ok(v) if !v.is_undefined() => v,
-            _ => ctx
-                .eval("typeof plugin === 'object' && plugin !== null ? plugin : undefined")
-                .map_err(|e| format!("执行失败：{}", crate::script::catch_message(&ctx, e)))?,
-        };
-        // A top-level `const plugin` value must be copied out before the
-        // context drops.
-        let obj = Object::from_js(&ctx, value)
-            .map_err(|_| "必须定义 plugin 对象".to_string())?;
-        let parse_line: Value = obj
-            .get("parseLine")
-            .map_err(|e| format!("plugin.parseLine: {e}"))?;
-        if !parse_line.is_function() {
-            return Err("plugin.parseLine(line, ctx) 必须是函数".into());
-        }
-
-        let id = js_string(&ctx, &obj, "id")?;
-        check_id(&id).map_err(|e| format!("plugin.id：{e}"))?;
-        let name = js_string(&ctx, &obj, "name")?;
-        check_name(&name).map_err(|e| format!("plugin.name：{e}"))?;
-
-        let exts_val: Value = obj.get("extensions").map_err(|e| format!("plugin.extensions: {e}"))?;
-        let exts = Array::from_js(&ctx, exts_val)
-            .map_err(|_| "plugin.extensions 必须是数组".to_string())?;
-        let mut extensions = Vec::new();
-        for item in exts.iter::<Value>() {
-            let item = item.map_err(|e| format!("plugin.extensions: {e}"))?;
-            if !item.is_string() {
-                return Err("plugin.extensions 必须是字符串数组".into());
-            }
-            let s = rquickjs::String::from_js(&ctx, item)
-                .map_err(|e| format!("plugin.extensions: {e}"))?
-                .to_string()
-                .map_err(|e| format!("plugin.extensions: {e}"))?;
-            check_extension(&s).map_err(|e| format!("plugin.extensions：{e}"))?;
-            extensions.push(s);
-        }
-        if extensions.is_empty() || extensions.len() > MAX_EXTENSIONS {
-            return Err(format!("plugin.extensions 须为 1–{MAX_EXTENSIONS} 个"));
-        }
-
-        let cols_val: Value = obj.get("columns").map_err(|e| format!("plugin.columns: {e}"))?;
-        let cols =
-            Array::from_js(&ctx, cols_val).map_err(|_| "plugin.columns 必须是数组".to_string())?;
-        let mut columns = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        for item in cols.iter::<Value>() {
-            let item = item.map_err(|e| format!("plugin.columns: {e}"))?;
-            let col = Object::from_js(&ctx, item)
-                .map_err(|_| "plugin.columns 的元素必须是对象".to_string())?;
-            let key = js_string(&ctx, &col, "key")
-                .map_err(|e| format!("plugin.columns：{e}"))?;
-            if key.is_empty() || key.chars().count() > 32 {
-                return Err(format!("plugin.columns：列 key `{key}` 长度须为 1–32"));
-            }
-            if !key
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '_')
-            {
-                return Err(format!("plugin.columns：列 key `{key}` 只允许字母、数字、`_`"));
-            }
-            if !seen.insert(key.clone()) {
-                return Err(format!("plugin.columns：列 key `{key}` 重复"));
-            }
-            let label = js_string(&ctx, &col, "label")
-                .map_err(|e| format!("plugin.columns：{e}"))?;
-            if label.trim().is_empty() || label.chars().count() > 64 {
-                return Err(format!("plugin.columns：列 `{key}` 的 label 长度须为 1–64"));
-            }
-            columns.push(ParserColumnJson { key, label });
-        }
-        if columns.is_empty() || columns.len() > MAX_COLUMNS {
-            return Err(format!("plugin.columns 须为 1–{MAX_COLUMNS} 列"));
-        }
-
-        Ok(ParserPluginInfo {
-            id,
-            name,
-            extensions,
-            columns,
-        })
-    })
-}
-
-/// Load parser-plugin metadata for either kind: `.wasm` runs in the wasmi
-/// host, everything else goes through the QuickJS path.
-fn load_parser_plugin_any(path: &Path) -> Result<ParserPluginInfo, String> {
-    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-    match ext {
-        "wasm" => {
-            let bytes = std::fs::read(path).map_err(|e| format!("读取失败: {e}"))?;
-            if bytes.len() as u64 > crate::wasmi_host::MAX_WASM_BYTES {
-                return Err(format!(
-                    "wasm 文件过大（超过 {} 字节）",
-                    crate::wasmi_host::MAX_WASM_BYTES
-                ));
-            }
-            let mut plugin = crate::wasmi_host::WasmPlugin::instantiate(&bytes)?;
-            let info = plugin.meta()?;
-            validate_parser_info(&info)?;
-            Ok(info)
-        }
-        _ => load_parser_metadata(path),
-    }
-}
-
-/// Shared shape checks for wasm `meta()` output (JS path validates inline).
-fn validate_parser_info(info: &ParserPluginInfo) -> Result<(), String> {
-    check_id(&info.id)?;
-    check_name(&info.name)?;
-    if info.extensions.is_empty() || info.extensions.len() > MAX_EXTENSIONS {
-        return Err(format!("extensions 须为 1–{MAX_EXTENSIONS} 个"));
-    }
-    for ext in &info.extensions {
-        check_extension(ext)?;
-    }
-    if info.columns.is_empty() || info.columns.len() > MAX_COLUMNS {
-        return Err(format!("columns 须为 1–{MAX_COLUMNS} 列"));
-    }
-    for col in &info.columns {
-        if col.key.is_empty() || col.key.chars().count() > 32 {
-            return Err(format!("列 key `{}` 长度须为 1–32", col.key));
-        }
-        if !col
-            .key
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_')
-        {
-            return Err(format!("列 key `{}` 只允许字母、数字、`_`", col.key));
-        }
-        if col.label.trim().is_empty() || col.label.chars().count() > 64 {
-            return Err(format!("列 `{}` 的 label 长度须为 1–64", col.key));
-        }
-    }
-    Ok(())
-}
-
-/// Walk `dir` for `*.js` / `*.wasm` parser plugins (file-name order, one bad
-/// file never blocks the rest, first id wins). A stalled eval/instantiation is
-/// bounded by per-file fuel/timeouts and the whole listing by `LIST_BUDGET`.
-pub(crate) fn list_parser_plugins(dir: &Path) -> (Vec<ParserPluginInfo>, Vec<String>) {
-    let rd = match std::fs::read_dir(dir) {
-        Ok(rd) => rd,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Vec::new(), Vec::new()),
-        Err(e) => return (Vec::new(), vec![format!("读取插件目录失败: {e}")]),
-    };
-    let mut files: Vec<PathBuf> = rd
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            p.extension()
-                .is_some_and(|x| x == "js" || x == "wasm")
-        })
-        .collect();
-    files.sort();
-    let mut parsers = Vec::new();
-    let mut errors = Vec::new();
-    let mut seen: Vec<String> = Vec::new();
-    let started = Instant::now();
-    for path in files.iter().take(MAX_PLUGIN_FILES) {
-        if started.elapsed() > LIST_BUDGET {
-            errors.push("插件加载超预算，其余文件已跳过".into());
-            break;
-        }
-        let file = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        match load_parser_plugin_any(path) {
-            Ok(info) => {
-                if seen.contains(&info.id) {
-                    errors.push(format!("{file}: 插件 id `{}` 重复，已跳过", info.id));
-                } else {
-                    seen.push(info.id.clone());
-                    parsers.push(info);
-                }
-            }
-            Err(reason) => errors.push(format!("{file}: {reason}")),
-        }
-    }
-    (parsers, errors)
-}
-
-/// IPC entry: list parser plugins (executes each `*.js` once in the sandbox).
+/// Discover plugins off the window thread: sandbox initialisation may be slow.
 #[tauri::command]
-pub fn parser_plugins_list(app: tauri::AppHandle) -> Result<ParserPluginsReply, IpcError> {
+pub async fn parser_plugins_list(app: tauri::AppHandle) -> Result<ParserPluginsReply, IpcError> {
     let dir = plugins_dir(&app)?;
-    let (parsers, errors) = list_parser_plugins(&dir);
-    Ok(ParserPluginsReply { parsers, errors })
+    tauri::async_runtime::spawn_blocking(move || {
+        let (parsers, errors) = list_parser_plugins(&dir);
+        ParserPluginsReply { parsers, errors }
+    })
+    .await
+    .map_err(|e| IpcError::new("io", format!("加载解析插件失败：{e}")))
 }
 
-/// Locate a parser plugin by id (never trust a path from the frontend).
-pub(crate) fn find_parser_plugin(dir: &Path, plugin_id: &str) -> Result<PathBuf, IpcError> {
-    let (parsers, _errors) = list_parser_plugins(dir);
-    if parsers.iter().any(|p| p.id == plugin_id) {
-        // Metadata was validated for this id; resolve the file by re-walking in
-        // the same (sorted) order the listing used.
-        let rd = std::fs::read_dir(dir)
-            .map_err(|e| IpcError::new("io", format!("读取插件目录失败: {e}")))?;
-        let mut files: Vec<PathBuf> = rd
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| {
-                p.extension()
-                    .is_some_and(|x| x == "js" || x == "wasm")
-            })
-            .collect();
-        files.sort();
-        for path in files {
-            if let Ok(meta) = load_parser_plugin_any(&path) {
-                if meta.id == plugin_id {
-                    return Ok(path);
-                }
-            }
-        }
-    }
-    Err(IpcError::new(
-        "plugin_not_found",
-        format!("解析插件 `{plugin_id}` 不存在"),
-    ))
-}
-
+pub(crate) const PLUGIN_CHANGED: &str = "插件内容或列定义已变化，请重载插件";
 /// Rows per IPC frame (`can_parse`'s 512/batch policy).
 pub(crate) const PARSER_BATCH: usize = 512;
 /// Total wall-clock budget for one parse run (script engine parity).
@@ -532,7 +279,7 @@ const MAX_CELL_CHARS: usize = 4096;
 
 /// One parsed row: the 1-based source line (editor jump) plus the cell strings
 /// in the plugin's declared column order.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ParserRowJson {
     pub line: u64,
@@ -545,8 +292,60 @@ pub struct ParserStats {
     pub rows: u64,
     pub lines: u64,
     pub skipped: u64,
+    pub truncated_cells: u64,
     pub cancelled: bool,
     pub error: Option<String>,
+}
+
+/// Both engines use the same row checks and IPC limits, including Wasm
+/// finish() output. Bound text per batch for wide tables with long fields.
+pub(crate) struct ParserBatches<'a> {
+    columns: usize,
+    rows: Vec<ParserRowJson>,
+    bytes: usize,
+    send: &'a mut dyn FnMut(Vec<ParserRowJson>),
+}
+
+impl<'a> ParserBatches<'a> {
+    fn new(columns: usize, send: &'a mut dyn FnMut(Vec<ParserRowJson>)) -> Self {
+        Self { columns, rows: vec![], bytes: 0, send }
+    }
+
+    pub(crate) fn push(&mut self, mut row: ParserRowJson, stats: &mut ParserStats) -> Result<(), String> {
+        if row.line == 0 || row.line > stats.lines {
+            return Err(format!("插件返回的行号 {} 超出已扫描的 {} 行", row.line, stats.lines));
+        }
+        if row.cells.len() != self.columns {
+            return Err(format!("第 {} 行返回 {} 列，预期 {} 列", row.line, row.cells.len(), self.columns));
+        }
+        let mut bytes = 0;
+        for s in &mut row.cells {
+            if s.len() > MAX_CELL_CHARS {
+                if let Some((end, _)) = s.char_indices().nth(MAX_CELL_CHARS) {
+                    s.truncate(end);
+                    stats.truncated_cells += 1;
+                }
+            }
+            bytes += s.len();
+        }
+        if self.bytes + bytes > 2 * 1024 * 1024 {
+            self.flush();
+        }
+        self.bytes += bytes;
+        self.rows.push(row);
+        stats.rows += 1;
+        if self.rows.len() == PARSER_BATCH {
+            self.flush();
+        }
+        Ok(())
+    }
+
+    fn flush(&mut self) {
+        if !self.rows.is_empty() {
+            (self.send)(std::mem::take(&mut self.rows));
+            self.bytes = 0;
+        }
+    }
 }
 
 /// Row-object → cells conversion lives in JS so `String(number)` keeps JS
@@ -570,14 +369,12 @@ enum ParseStop {
     Cancelled,
 }
 
-/// Execute `plugin.parseLine(line, ctx)` over the whole document, streaming
-/// `ParserRowJson` batches. Runs in its own sandbox (script-engine limits);
-/// the plugin file is loaded and metadata re-validated here so a run never
-/// depends on a previous listing.
-pub(crate) fn run_parser_plugin(
-    mut lines: crate::input::DocLines,
-    plugin_path: &Path,
-    on_batch: &mut dyn FnMut(Vec<ParserRowJson>),
+/// The sandbox runs the same bytes that were checked against the listing.
+fn run_parser_plugin(
+    lines: &mut crate::input::DocLines,
+    code: &str,
+    expected: &ParserPluginInfo,
+    sink: &mut ParserBatches<'_>,
     on_console: &mut dyn FnMut(crate::script::ScriptConsole),
     cancel: Arc<dyn Fn() -> bool + Send + Sync>,
 ) -> ParserStats {
@@ -585,19 +382,6 @@ pub(crate) fn run_parser_plugin(
     use rquickjs::function::Func;
 
     let mut stats = ParserStats::default();
-    if let Ok(meta) = std::fs::metadata(plugin_path) {
-        if meta.len() > MAX_PLUGIN_JS_BYTES {
-            stats.error = Some(format!("插件文件过大（超过 {MAX_PLUGIN_JS_BYTES} 字节）"));
-            return stats;
-        }
-    }
-    let code = match std::fs::read_to_string(plugin_path) {
-        Ok(c) => c,
-        Err(e) => {
-            stats.error = Some(format!("读取插件失败：{e}"));
-            return stats;
-        }
-    };
     let source_path = lines.path().to_string_lossy().into_owned();
 
     let rt = match Runtime::new() {
@@ -649,27 +433,14 @@ pub(crate) fn run_parser_plugin(
             .map_err(|e| ParseStop::Js(crate::script::catch_message(&ctx, e)))?;
         ctx.eval::<(), _>(CELLS_SHIM)
             .map_err(|e| ParseStop::Js(crate::script::catch_message(&ctx, e)))?;
-        ctx.eval::<(), _>(code.as_str())
+        ctx.eval::<(), _>(code)
             .map_err(|e| ParseStop::Js(format!("插件错误：{}", crate::script::catch_message(&ctx, e))))?;
 
-        let value: Value = match globals.get::<_, Value>("plugin") {
-            Ok(v) if !v.is_undefined() => v,
-            _ => ctx
-                .eval("typeof plugin === 'object' && plugin !== null ? plugin : undefined")
-                .map_err(|e| ParseStop::Js(crate::script::catch_message(&ctx, e)))?,
-        };
-        let obj =
-            Object::from_js(&ctx, value).map_err(|_| ParseStop::Js("必须定义 plugin 对象".into()))?;
-        let parse_line: Value = obj
-            .get("parseLine")
-            .map_err(|e| ParseStop::Js(format!("plugin.parseLine: {e}")))?;
-        if !parse_line.is_function() {
-            return Err(ParseStop::Js("plugin.parseLine(line, ctx) 必须是函数".into()));
+        let (info, parse_line) = catalog::read_js_plugin(&ctx).map_err(ParseStop::Js)?;
+        if info != *expected {
+            return Err(ParseStop::Js(PLUGIN_CHANGED.into()));
         }
-        let parse_line = Function::from_js(&ctx, parse_line)
-            .map_err(|_| ParseStop::Js("plugin.parseLine(line, ctx) 必须是函数".into()))?;
-
-        let columns = read_columns(&ctx, &obj)?;
+        let columns = &info.columns;
         let keys = Array::new(ctx.clone())
             .map_err(|e| ParseStop::Js(format!("构建列参数失败：{e}")))?;
         for (i, col) in columns.iter().enumerate() {
@@ -681,7 +452,6 @@ pub(crate) fn run_parser_plugin(
             .get("__cells")
             .map_err(|e| ParseStop::Js(format!("内部转换器缺失：{e}")))?;
 
-        let mut batch: Vec<ParserRowJson> = Vec::new();
         let mut warned_unsupported = false;
         for (line_number, text) in lines.by_ref() {
             if cancel() {
@@ -736,13 +506,10 @@ pub(crate) fn run_parser_plugin(
                 for cv in cells_arr.iter::<Value>() {
                     let cv = cv.map_err(|e| ParseStop::Js(format!("第 {line_number} 行：{e}")))?;
                     if cv.is_string() {
-                        let mut s = rquickjs::String::from_js(&ctx, cv)
+                        let s = rquickjs::String::from_js(&ctx, cv)
                             .map_err(|e| ParseStop::Js(format!("第 {line_number} 行：{e}")))?
                             .to_string()
                             .map_err(|e| ParseStop::Js(format!("第 {line_number} 行：{e}")))?;
-                        if s.chars().count() > MAX_CELL_CHARS {
-                            s = s.chars().take(MAX_CELL_CHARS).collect();
-                        }
                         cells.push(s);
                     } else {
                         // __cells only emits null for unsupported value types.
@@ -756,14 +523,8 @@ pub(crate) fn run_parser_plugin(
                         cells.push(String::new());
                     }
                 }
-                stats.rows += 1;
-                batch.push(ParserRowJson {
-                    line: line_number,
-                    cells,
-                });
-                if batch.len() >= PARSER_BATCH {
-                    on_batch(std::mem::take(&mut batch));
-                }
+                sink.push(ParserRowJson { line: line_number, cells }, &mut stats)
+                    .map_err(ParseStop::Js)?;
             } else {
                 return Err(ParseStop::Js(format!(
                     "第 {line_number} 行：parseLine 必须返回对象、null 或 undefined"
@@ -775,9 +536,6 @@ pub(crate) fn run_parser_plugin(
                 on_console(m);
             }
         }
-        if !batch.is_empty() {
-            on_batch(std::mem::take(&mut batch));
-        }
         Ok(())
     });
 
@@ -787,51 +545,17 @@ pub(crate) fn run_parser_plugin(
     }
     if let Err(stop) = result {
         match stop {
-            ParseStop::Js(msg) => script_error = Some(msg),
             ParseStop::Cancelled => cancelled = true,
+            ParseStop::Js(_) if cancel() => cancelled = true,
+            ParseStop::Js(_) if start.elapsed() > deadline => {
+                script_error = Some(format!("解析超时（{RUN_SECONDS}s）"));
+            }
+            ParseStop::Js(msg) => script_error = Some(msg),
         }
     }
-    stats.cancelled = cancelled || lines.cancelled();
-    stats.error = lines.finish().err().map(|e| e.message).or(script_error);
+    stats.cancelled = cancelled;
+    stats.error = script_error;
     stats
-}
-
-/// Re-read `plugin.columns` inside the run context (shape re-validated).
-fn read_columns<'js>(
-    ctx: &rquickjs::Ctx<'js>,
-    obj: &rquickjs::Object<'js>,
-) -> Result<Vec<ParserColumnJson>, ParseStop> {
-    use rquickjs::{Array, FromJs, Object, Value};
-    let cols_val: Value = obj
-        .get("columns")
-        .map_err(|e| ParseStop::Js(format!("plugin.columns: {e}")))?;
-    let cols =
-        Array::from_js(ctx, cols_val).map_err(|_| ParseStop::Js("plugin.columns 必须是数组".into()))?;
-    let mut columns = Vec::new();
-    for item in cols.iter::<Value>() {
-        let item = item.map_err(|e| ParseStop::Js(format!("plugin.columns: {e}")))?;
-        let col = Object::from_js(ctx, item)
-            .map_err(|_| ParseStop::Js("plugin.columns 的元素必须是对象".into()))?;
-        let key: Value = col.get("key").map_err(|e| ParseStop::Js(format!("plugin.columns: {e}")))?;
-        let key = if key.is_string() {
-            rquickjs::String::from_js(ctx, key)
-                .map_err(|e| ParseStop::Js(format!("plugin.columns: {e}")))?
-                .to_string()
-                .map_err(|e| ParseStop::Js(format!("plugin.columns: {e}")))?
-        } else {
-            return Err(ParseStop::Js("plugin.columns 的 key 必须是字符串".into()));
-        };
-        columns.push(ParserColumnJson {
-            key,
-            label: String::new(), // labels were validated at listing time; runs only need keys
-        });
-    }
-    if columns.is_empty() || columns.len() > MAX_COLUMNS {
-        return Err(ParseStop::Js(format!(
-            "plugin.columns 须为 1–{MAX_COLUMNS} 列"
-        )));
-    }
-    Ok(columns)
 }
 
 #[cfg(test)]
@@ -992,10 +716,10 @@ mod tests {
         let (parsers, errors) = list_parser_plugins(&dir);
         assert!(errors.is_empty(), "{errors:?}");
         assert_eq!(parsers.len(), 1);
-        assert_eq!(parsers[0].id, "myfmt");
-        assert_eq!(parsers[0].columns.len(), 2);
-        assert_eq!(parsers[0].columns[0].key, "time");
-        assert_eq!(parsers[0].extensions, vec!["mylog"]);
+        assert_eq!(parsers[0].info.id, "myfmt");
+        assert_eq!(parsers[0].info.columns.len(), 2);
+        assert_eq!(parsers[0].info.columns[0].key, "time");
+        assert_eq!(parsers[0].info.extensions, vec!["mylog"]);
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -1028,7 +752,7 @@ mod tests {
         let (parsers, errors) = list_parser_plugins(&dir);
         assert!(errors.is_empty(), "{errors:?}");
         assert_eq!(parsers.len(), 1);
-        assert_eq!(parsers[0].id, "cfmt");
+        assert_eq!(parsers[0].info.id, "cfmt");
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -1055,7 +779,7 @@ mod tests {
         );
         let (parsers, errors) = list_parser_plugins(&dir);
         assert_eq!(parsers.len(), 1);
-        assert_eq!(parsers[0].name, "My 格式");
+        assert_eq!(parsers[0].info.name, "My 格式");
         assert_eq!(errors.len(), 1);
         assert!(errors[0].starts_with("b.js:"), "{errors:?}");
         std::fs::remove_dir_all(&dir).ok();
@@ -1100,9 +824,9 @@ mod tests {
         let batches: RefCell<Vec<Vec<ParserRowJson>>> = RefCell::new(Vec::new());
         let consoles: RefCell<Vec<crate::script::ScriptConsole>> = RefCell::new(Vec::new());
         let cancel: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(|| false);
-        let stats = run_parser_plugin(
+        let stats = list_parser_plugins(&dir).0[0].run(
+            &dir,
             crate::input::DocLines::capture(open_doc(&doc_path), None, None).unwrap(),
-            &dir.join("p.js"),
             &mut |rows| batches.borrow_mut().push(rows),
             &mut |m| consoles.borrow_mut().push(m),
             cancel,
@@ -1145,9 +869,9 @@ mod tests {
             n >= 2
         });
         let batches: RefCell<Vec<Vec<ParserRowJson>>> = RefCell::new(Vec::new());
-        let stats = run_parser_plugin(
+        let stats = list_parser_plugins(&dir).0[0].run(
+            &dir,
             crate::input::DocLines::capture(open_doc(&doc_path), None, None).unwrap(),
-            &dir.join("p.js"),
             &mut |rows| batches.borrow_mut().push(rows),
             &mut |_| {},
             cancel,
@@ -1170,9 +894,9 @@ mod tests {
             r#"var plugin = { id: "p", name: "P", extensions: ["rlog"], columns: [{key:"k",label:"K"}], parseLine(line) { console.log("hi", line); if (line === "x") throw new Error("boom"); return {k: line}; } };"#,
         );
         let consoles: RefCell<Vec<crate::script::ScriptConsole>> = RefCell::new(Vec::new());
-        let stats = run_parser_plugin(
+        let stats = list_parser_plugins(&dir).0[0].run(
+            &dir,
             crate::input::DocLines::capture(open_doc(&doc_path), None, None).unwrap(),
-            &dir.join("p.js"),
             &mut |_| {},
             &mut |m| consoles.borrow_mut().push(m),
             Arc::new(|| false),
@@ -1186,13 +910,52 @@ mod tests {
     }
 
     #[test]
-    fn find_parser_plugin_by_id() {
-        let dir = temp_dir("pfind");
+    fn parser_can_cancel_during_plugin_initialisation() {
+        let dir = temp_dir("pinit");
+        write(&dir, "in.log", "x\n");
         write(&dir, "p.js", PARSER_RUN);
-        let path = find_parser_plugin(&dir, "runfmt").unwrap();
-        assert!(path.file_name().unwrap() == "p.js");
-        let err = find_parser_plugin(&dir, "nope").unwrap_err();
-        assert_eq!(err.code, "plugin_not_found");
+        let entry = list_parser_plugins(&dir).0.remove(0);
+        let mut lines = crate::input::DocLines::capture(open_doc(&dir.join("in.log")), None, None).unwrap();
+        let stats = run_parser_plugin(
+            &mut lines, "while(true) {}", &entry.info,
+            &mut ParserBatches::new(3, &mut |_| panic!("row after cancel")),
+            &mut |_| {}, Arc::new(|| true),
+        );
+        lines.finish().unwrap();
+        assert!(stats.cancelled);
+        assert!(stats.error.is_none());
+        assert_eq!(stats.lines, 0);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn parser_version_is_bound_to_the_selected_file_and_columns() {
+        let dir = temp_dir("pfind");
+        let doc_path = dir.join("in.log");
+        write(&dir, "in.log", "line\n");
+        write(&dir, "a.js", PARSER_RUN);
+        write(&dir, "b.js", PARSER_RUN);
+        let mut entry = list_parser_plugins(&dir).0.remove(0);
+        let run = |entry: &ParserEntry| {
+            entry.run(
+                &dir,
+                crate::input::DocLines::capture(open_doc(&doc_path), None, None).unwrap(),
+                &mut |_| panic!("must not send rows"),
+                &mut |_| {},
+                Arc::new(|| false),
+            ).error.unwrap()
+        };
+        // An old selection cannot silently switch to the duplicate.
+        std::fs::remove_file(dir.join("a.js")).unwrap();
+        assert!(run(&entry).contains("重载插件"));
+        write(&dir, "a.js", &PARSER_RUN.replace("parts[0]", "parts[1]"));
+        assert_eq!(run(&entry), PLUGIN_CHANGED);
+        write(&dir, "a.js", PARSER_RUN);
+        entry.info.columns.swap(0, 1);
+        assert_eq!(run(&entry), PLUGIN_CHANGED);
+        entry.info.columns.swap(0, 1);
+        entry.info.columns[0].label = "Changed".into();
+        assert_eq!(run(&entry), PLUGIN_CHANGED);
         std::fs::remove_dir_all(&dir).ok();
     }
 }

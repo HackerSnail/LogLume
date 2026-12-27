@@ -2000,40 +2000,22 @@ pub fn script_cancel(state: tauri::State<'_, AppDocs>, request_id: u64) -> Resul
 
 // ---- parser plugins (increment 2) --------------------------------------------
 
-/// Stream-parse the document with a QuickJS parser plugin (`plugins/*.js`).
-/// Async double-channel like `can_parse`: returns a request id immediately,
-/// rows arrive on `on_batch`, the tally on `on_done`.
+/// Return a cancellable job id before any disk reads or sandbox setup.
 #[tauri::command]
-#[allow(clippy::too_many_arguments)] // IPC args: doc/plugin id + 3 channels
+#[allow(clippy::too_many_arguments)]
 pub fn parser_run(
     state: tauri::State<'_, AppDocs>,
     app: AppHandle,
     doc_id: u64,
     input: Option<LineInput>,
-    plugin_id: String,
+    plugin: crate::plugins::ParserEntry,
     on_batch: Channel<Vec<crate::plugins::ParserRowJson>>,
     on_console: Channel<crate::script::ScriptConsole>,
     on_done: Channel<crate::plugins::ParserStats>,
 ) -> Result<u64, IpcError> {
+    let doc = state.get(doc_id)
+        .ok_or_else(|| IpcError::new("unknown_doc", format!("no document {doc_id}")))?;
     let (req_id, cancel) = state.begin_search();
-    let fail = |e: IpcError| {
-        state.end_search(req_id);
-        e
-    };
-    let doc_arc = match state.get(doc_id) {
-        Some(a) => a,
-        None => return Err(fail(IpcError::new("unknown_doc", format!("no document {doc_id}")))),
-    };
-    let lines = DocLines::capture(doc_arc, input, Some(cancel.clone())).map_err(fail)?;
-    // The frontend names the plugin by id; the path is resolved backend-side.
-    let dir = match crate::plugins::plugins_dir(&app) {
-        Ok(d) => d,
-        Err(e) => return Err(fail(e)),
-    };
-    let plugin_path = match crate::plugins::find_parser_plugin(&dir, &plugin_id) {
-        Ok(p) => p,
-        Err(e) => return Err(fail(e)),
-    };
     let _handle = tauri::async_runtime::spawn_blocking(move || {
         let flag = cancel.clone();
         let cancel_fn = Arc::new(move || flag.load(Ordering::Relaxed));
@@ -2046,17 +2028,15 @@ pub fn parser_run(
         // A panic inside the runner must still release the cancel registration
         // and answer the front end, or the dock stays locked forever.
         let stats = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let is_wasm = plugin_path.extension().and_then(|e| e.to_str()) == Some("wasm");
-            if is_wasm {
-                crate::wasmi_host::run_wasm_parser(lines, &plugin_path, &mut batch, cancel_fn)
-            } else {
-                crate::plugins::run_parser_plugin(
-                    lines,
-                    &plugin_path,
-                    &mut batch,
-                    &mut console,
-                    cancel_fn,
-                )
+            let capture = crate::plugins::plugins_dir(&app).and_then(|dir| {
+                DocLines::capture(doc, input, Some(cancel.clone())).map(|lines| (dir, lines))
+            });
+            match capture {
+                Ok((dir, lines)) => plugin.run(&dir, lines, &mut batch, &mut console, cancel_fn),
+                Err(e) => crate::plugins::ParserStats {
+                    error: Some(e.message),
+                    ..Default::default()
+                },
             }
         }))
         .unwrap_or_else(|_| crate::plugins::ParserStats {

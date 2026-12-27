@@ -296,6 +296,10 @@ describe("directory search IPC", () => {
 describe("streamed local analysis", () => {
   const input = { revision: 4, encoding: "UTF-16 BE", text: "" };
   const can = { docId: 2, sourceKind: "candump", input };
+  const plugin = {
+    id: "fields", name: "Fields", extensions: ["log"], source: "file-ref", version: "rev",
+    columns: [{ key: "message", label: "消息" }],
+  };
   const stats = { decoded: 3, skipped: 2, cancelled: false, error: null };
 
   it("sends the empty editor text rather than falling back to disk across all tools", async () => {
@@ -305,7 +309,8 @@ describe("streamed local analysis", () => {
     await exportCsv({ ...can, ...events, targetPath: "a.csv", filter: {} });
     await exportJsonl({ ...can, ...events, targetPath: "b.jsonl", filter: {} });
     await scriptRun({ ...can, ...events, targetPath: "c.txt", code: "function onLine(l){return l;}" });
-    await parserRun({ ...can, ...events, pluginId: "fields" });
+    await parserRun({ ...can, ...events, plugin });
+    expect(ipc.invoke).toHaveBeenLastCalledWith("parser_run", expect.objectContaining({ plugin }));
     expect(ipc.invoke.mock.calls.map(([cmd]) => cmd)).toEqual([
       "can_parse", "export_csv", "export_jsonl", "script_run", "parser_run",
     ]);
@@ -334,7 +339,7 @@ describe("streamed local analysis", () => {
     vi.useFakeTimers();
     ipc.invoke.mockResolvedValue(7);
     const events = { onBatch: vi.fn(), onConsole: vi.fn(), onDone: vi.fn() };
-    await parserRun({ docId: 1, input, pluginId: "p", ...events });
+    await parserRun({ docId: 1, input, plugin, ...events });
     const first = ipc.invoke.mock.calls[0][1];
     first.onDone.onmessage({ ...stats, lines: 3, rows: 2 });
     await vi.advanceTimersByTimeAsync(10001);

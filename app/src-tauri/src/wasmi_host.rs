@@ -8,16 +8,17 @@
 //! reset fuel → `parse` → read JSON rows. Interpreter + per-call fuel bound
 //! runaway plugins; the run loop checks cancel/deadline between chunks.
 
-use std::path::Path;
 use std::sync::Arc;
 #[cfg(test)]
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use wasmi::{Config, Engine, Linker, Module, Store, StoreLimits, StoreLimitsBuilder, TypedFunc, Memory};
+use wasmi::{
+    Config, Engine, Linker, Memory, Module, Store, StoreLimits, StoreLimitsBuilder, TypedFunc,
+};
 
 use crate::input::DocLines;
-use crate::plugins::{ParserPluginInfo, ParserRowJson, PARSER_BATCH, RUN_SECONDS};
+use crate::plugins::{ParserBatches, ParserPluginInfo, ParserRowJson, ParserStats, RUN_SECONDS};
 
 /// Source wasm modules are small; refuse anything bigger.
 pub(crate) const MAX_WASM_BYTES: u64 = 8 * 1024 * 1024;
@@ -50,8 +51,7 @@ impl WasmPlugin {
         let mut config = Config::default();
         config.consume_fuel(true);
         let engine = Engine::new(&config);
-        let module =
-            Module::new(&engine, wasm).map_err(|e| format!("wasm 模块无效：{e}"))?;
+        let module = Module::new(&engine, wasm).map_err(|e| format!("wasm 模块无效：{e}"))?;
         let limits = StoreLimitsBuilder::new()
             .memory_size(MAX_WASM_MEMORY)
             .build();
@@ -172,145 +172,77 @@ impl WasmPlugin {
     }
 }
 
-/// Shared state for one `run_wasm_parser` invocation; `flush` funnels both the
-/// loop path and the EOF tail path so cancel/deadline/error handling exists
-/// exactly once.
-struct RunCtx<'a> {
-    stats: &'a mut crate::plugins::ParserStats,
-    batch: &'a mut Vec<ParserRowJson>,
-    cancel: &'a Arc<dyn Fn() -> bool + Send + Sync>,
-    start: Instant,
-    cancelled: bool,
-}
-
-impl<'a> RunCtx<'a> {
-    /// Call `parse` (chunk) / `finish` (None); returns false when the run must
-    /// stop (cancel, deadline, or plugin error — already recorded in stats).
-    fn flush(
-        &mut self,
-        plugin: &mut WasmPlugin,
-        chunk: Option<&[u8]>,
-        base: u64,
-        script_error: &mut Option<String>,
-    ) -> bool {
-        if (self.cancel)() {
-            self.cancelled = true;
-            return false;
-        }
-        if self.start.elapsed() > Duration::from_secs(RUN_SECONDS) {
-            *script_error = Some(format!("解析超时（{RUN_SECONDS}s）"));
-            return false;
-        }
-        let result = match chunk {
-            Some(bytes) => plugin.parse_chunk(bytes, base),
-            None => plugin.finish_rows(),
-        };
-        match result {
-            Ok(mut rows) => {
-                self.stats.rows += rows.len() as u64;
-                self.batch.append(&mut rows);
-                true
-            }
-            Err(e) => {
-                *script_error = Some(e);
-                false
-            }
-        }
-    }
-}
-
-/// Stream the document through a wasm parser: accumulate whole lines into
-/// 256KB chunks, `parse` each, `finish` at EOF. Same batching/limits contract
-/// as `run_parser_plugin` (script engine).
+/// Feed whole lines in 256 KiB chunks, then drain the plugin's tail.
+/// Both paths validate output against the same source and visible headers.
 pub(crate) fn run_wasm_parser(
-    mut lines: DocLines,
-    plugin_path: &Path,
-    on_batch: &mut dyn FnMut(Vec<ParserRowJson>),
+    lines: &mut DocLines,
+    wasm: &[u8],
+    expected: &ParserPluginInfo,
+    sink: &mut ParserBatches<'_>,
     cancel: Arc<dyn Fn() -> bool + Send + Sync>,
-) -> crate::plugins::ParserStats {
-    let mut stats = crate::plugins::ParserStats::default();
-    if let Ok(meta) = std::fs::metadata(plugin_path) {
-        if meta.len() > MAX_WASM_BYTES {
-            stats.error = Some(format!("wasm 文件过大（超过 {MAX_WASM_BYTES} 字节）"));
-            return stats;
+) -> ParserStats {
+    let mut stats = ParserStats::default();
+    let start = Instant::now();
+    let running = |stats: &mut ParserStats| -> Result<bool, String> {
+        if cancel() {
+            stats.cancelled = true;
+            return Ok(false);
         }
-    }
-    let wasm = match std::fs::read(plugin_path) {
-        Ok(b) => b,
-        Err(e) => {
-            stats.error = Some(format!("读取插件失败：{e}"));
-            return stats;
+        if start.elapsed() > Duration::from_secs(RUN_SECONDS) {
+            return Err(format!("解析超时（{RUN_SECONDS}s）"));
         }
+        Ok(true)
     };
-    let mut plugin = match WasmPlugin::instantiate(&wasm) {
-        Ok(p) => p,
-        Err(e) => {
-            stats.error = Some(e);
-            return stats;
+    let result = (|| -> Result<(), String> {
+        if !running(&mut stats)? {
+            return Ok(());
         }
-    };
-    let mut ctx = RunCtx {
-        stats: &mut stats,
-        batch: &mut Vec::new(),
-        cancel: &cancel,
-        start: Instant::now(),
-        cancelled: false,
-    };
-    let mut script_error: Option<String> = None;
-    let mut buf: Vec<u8> = Vec::new();
-    let mut base_line: u64 = 1;
-    for (line_number, text) in lines.by_ref() {
-        if (ctx.cancel)() {
-            ctx.cancelled = true;
-            break;
+        let mut plugin = WasmPlugin::instantiate(wasm)?;
+        let info = plugin.meta()?;
+        crate::plugins::validate_parser_info(&info)?;
+        if info != *expected {
+            return Err(crate::plugins::PLUGIN_CHANGED.into());
         }
-        if ctx.start.elapsed() > Duration::from_secs(RUN_SECONDS) {
-            script_error = Some(format!("解析超时（{RUN_SECONDS}s）"));
-            break;
-        }
-        ctx.stats.lines += 1;
-        buf.extend_from_slice(text.as_bytes());
-        buf.push(b'\n');
-        if buf.len() < CHUNK_BYTES {
-            continue;
-        }
-        let ok = ctx.flush(&mut plugin, Some(&buf), base_line, &mut script_error);
-        base_line = line_number + 1;
-        buf.clear();
-        if !ok {
-            break;
-        }
-        if ctx.batch.len() >= PARSER_BATCH {
-            on_batch(std::mem::take(&mut *ctx.batch));
-        }
-    }
-    ctx.cancelled |= lines.cancelled();
-    if let Err(e) = lines.finish() { script_error = Some(e.message); }
-    // EOF: flush the tail chunk, then let the plugin flush its own buffer.
-    if script_error.is_none() && !ctx.cancelled && !buf.is_empty() {
-        ctx.flush(&mut plugin, Some(&buf), base_line, &mut script_error);
-    }
-    if script_error.is_none() && !ctx.cancelled {
-        match plugin.finish_rows() {
-            Ok(mut rows) => {
-                ctx.stats.rows += rows.len() as u64;
-                ctx.batch.append(&mut rows);
+        let mut buf = Vec::new();
+        let mut base = 1;
+        for (line, text) in lines.by_ref() {
+            if !running(&mut stats)? {
+                return Ok(());
             }
-            Err(e) => script_error = Some(e),
+            if text.len() >= MAX_WASM_MEMORY {
+                return Err(format!("第 {line} 行超过 Wasm 插件内存上限"));
+            }
+            if !buf.is_empty() && buf.len() + text.len() + 1 > CHUNK_BYTES {
+                for row in plugin.parse_chunk(&buf, base)? {
+                    sink.push(row, &mut stats)?;
+                }
+                buf.clear();
+                base = line;
+            }
+            stats.lines += 1;
+            buf.extend_from_slice(text.as_bytes());
+            buf.push(b'\n');
         }
-    }
-    if !ctx.batch.is_empty() {
-        on_batch(std::mem::take(&mut *ctx.batch));
-    }
-    stats.cancelled = ctx.cancelled;
-    stats.error = script_error;
+        if !buf.is_empty() && running(&mut stats)? {
+            for row in plugin.parse_chunk(&buf, base)? {
+                sink.push(row, &mut stats)?;
+            }
+        }
+        if running(&mut stats)? {
+            for row in plugin.finish_rows()? {
+                sink.push(row, &mut stats)?;
+            }
+        }
+        Ok(())
+    })();
+    stats.error = result.err();
     stats
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::plugins::{find_parser_plugin, list_parser_plugins};
+    use crate::plugins::list_parser_plugins;
     use wasm_encoder::{
         CodeSection, ConstExpr, DataSection, ExportKind, ExportSection, Function, FunctionSection,
         Instruction, MemorySection, MemoryType, Module, TypeSection, ValType,
@@ -320,17 +252,17 @@ mod tests {
         r#"{"id":"wfmt","name":"W 插件","extensions":["wf"],"columns":[{"key":"k","label":"K"}]}"#;
     const ROW_JSON: &str = r#"[{"line":1,"cells":["x"]}]"#;
 
-    /// Build a minimal parser module. `row_ptr/row_len` point at a constant
-    /// row-JSON blob for `parse`/`finish` (0 → empty output).
-    fn build_module(row_ptr: u64, row_len: u64) -> Vec<u8> {
+    /// Return the supplied JSON from both `parse` and `finish`.
+    fn build_module(rows: &str) -> Vec<u8> {
+        let row_ptr = 4096_u64;
+        let row_len = rows.len() as u64;
         let mut module = Module::new();
         let mut types = TypeSection::new();
         types.ty().function([], [ValType::I64]);
         types.ty().function([ValType::I32], [ValType::I32]);
-        types.ty().function(
-            [ValType::I32, ValType::I32, ValType::I64],
-            [ValType::I64],
-        );
+        types
+            .ty()
+            .function([ValType::I32, ValType::I32, ValType::I64], [ValType::I64]);
         module.section(&types);
         let mut funcs = FunctionSection::new();
         funcs.function(0);
@@ -378,7 +310,7 @@ mod tests {
         let meta_blob: Vec<u8> = META_JSON.bytes().collect();
         data.active(0, &ConstExpr::raw([0x41, 0x80, 0x10]), meta_blob); // i32.const 2048 (LEB)
         if row_len > 0 {
-            let blob: Vec<u8> = ROW_JSON.bytes().collect();
+            let blob: Vec<u8> = rows.bytes().collect();
             data.active(0, &ConstExpr::raw([0x41, 0x80, 0x20]), blob); // i32.const 4096
         }
         module.section(&data);
@@ -394,8 +326,7 @@ mod tests {
     }
 
     fn temp_dir(name: &str) -> std::path::PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("lumelog-wasm-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("lumelog-wasm-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -405,21 +336,19 @@ mod tests {
     fn wasm_metadata_and_constant_rows() {
         let dir = temp_dir("meta");
         let plugin_path = dir.join("w.wasm");
-        std::fs::write(&plugin_path, build_module(4096, ROW_JSON.len() as u64)).unwrap();
+        std::fs::write(&plugin_path, build_module(ROW_JSON)).unwrap();
 
         let (parsers, errors) = list_parser_plugins(&dir);
         assert!(errors.is_empty(), "{errors:?}");
         assert_eq!(parsers.len(), 1);
-        assert_eq!(parsers[0].id, "wfmt");
-        assert_eq!(parsers[0].columns[0].key, "k");
+        assert_eq!(parsers[0].info.id, "wfmt");
+        assert_eq!(parsers[0].info.columns[0].key, "k");
 
-        let found = find_parser_plugin(&dir, "wfmt").unwrap();
-        assert_eq!(found, plugin_path);
-
-        let stats = run_wasm_parser(
+        let stats = parsers[0].run(
+            &dir,
             DocLines::capture(open_doc(&dir, "hello\n"), None, None).unwrap(),
-            &plugin_path,
             &mut |rows| assert!(!rows.is_empty()),
+            &mut |_| {},
             Arc::new(|| false),
         );
         assert_eq!(stats.error, None, "{stats:?}");
@@ -430,10 +359,69 @@ mod tests {
     }
 
     #[test]
+    fn wasm_checks_headers_and_each_row_before_delivery() {
+        let dir = temp_dir("invalid-rows");
+        for (rows, reason) in [
+            (r#"[{"line":0,"cells":["x"]}]"#, "行号"),
+            (r#"[{"line":2,"cells":["x"]}]"#, "行号"),
+            (r#"[{"line":1,"cells":["x","y"]}]"#, "预期 1 列"),
+            (ROW_JSON, "重载插件"),
+        ] {
+            std::fs::write(dir.join("p.wasm"), build_module(rows)).unwrap();
+            let mut entry = list_parser_plugins(&dir).0.remove(0);
+            if rows == ROW_JSON {
+                entry.info.columns[0].label = "Other".into();
+            }
+            let stats = entry.run(
+                &dir,
+                DocLines::capture(open_doc(&dir, "x\n"), None, None).unwrap(),
+                &mut |_| panic!("invalid row sent"),
+                &mut |_| {},
+                Arc::new(|| false),
+            );
+            assert!(stats.error.unwrap().contains(reason));
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn wasm_chunks_and_finish_share_batch_and_multibyte_cell_limits() {
+        let dir = temp_dir("long-rows");
+        let mut data = vec![serde_json::json!({"line":1,"cells":["x"]}); 600];
+        data[3]["cells"][0] = serde_json::Value::String("🧰".repeat(4097));
+        std::fs::write(
+            dir.join("p.wasm"),
+            build_module(&serde_json::to_string(&data).unwrap()),
+        )
+        .unwrap();
+        let mut sizes = vec![];
+        let mut long = 0;
+        let stats = list_parser_plugins(&dir).0[0].run(
+            &dir,
+            DocLines::capture(open_doc(&dir, "x\n"), None, None).unwrap(),
+            &mut |batch| {
+                sizes.push(batch.len());
+                long += batch
+                    .iter()
+                    .filter(|r| r.cells[0].chars().count() == 4096)
+                    .count();
+            },
+            &mut |_| {},
+            Arc::new(|| false),
+        );
+        assert_eq!(stats.error, None);
+        assert_eq!(sizes, vec![512, 512, 176]);
+        assert_eq!(long, 2);
+        assert_eq!(stats.truncated_cells, 2);
+        assert_eq!(stats.rows, 1200);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn wasm_empty_plugin_and_broken_module() {
         let dir = temp_dir("wempty");
         let good = dir.join("a-good.wasm");
-        std::fs::write(&good, build_module(0, 0)).unwrap();
+        std::fs::write(&good, build_module("")).unwrap();
         let bad = dir.join("b-bad.wasm");
         std::fs::write(&bad, b"\0asm garbage").unwrap();
 
@@ -442,9 +430,10 @@ mod tests {
         assert_eq!(errors.len(), 1);
         assert!(errors[0].starts_with("b-bad.wasm:"), "{errors:?}");
 
-        let stats = run_wasm_parser(
+        let stats = parsers[0].run(
+            &dir,
             DocLines::capture(open_doc(&dir, "a\nb\n"), None, None).unwrap(),
-            &good,
+            &mut |_| {},
             &mut |_| {},
             Arc::new(|| false),
         );

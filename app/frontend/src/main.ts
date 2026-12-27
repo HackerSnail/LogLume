@@ -1808,6 +1808,10 @@ let parserOwner: number | null = null;
 interface ParserJob { request?: number; stopped: boolean }
 let parserJob: ParserJob | undefined;
 let parserToken = 0;
+let loadingParsers: ReturnType<typeof parserPluginsList> | undefined;
+let parserReloadBtn: HTMLButtonElement | undefined;
+// ':' is outside the plugin id alphabet, including legitimate "builtin-csv".
+const CSV_PARSER = "builtin:csv";
 
 function buildParserDock(): HTMLElement {
   if (parserDockEl) return parserDockEl;
@@ -1824,7 +1828,7 @@ function buildParserDock(): HTMLElement {
     applyParserColumns();
   });
   parserRunBtn = mkBtn("解析", "用选中的解析插件解析当前文档", () => void onParserRunClick());
-  const reloadBtn = mkBtn("重载插件", "重新扫描 plugins 目录", () => void loadParserPlugins(true));
+  parserReloadBtn = mkBtn("重载插件", "重新扫描 plugins 目录", () => void loadParserPlugins(true));
   const clearBtn = mkBtn("清空", "清空解析结果", () => clearParser("已清空"));
   const expand = mkBtn("放大", "放大或还原解析面板", () => {
     expand.textContent = dock.classList.toggle("is-large") ? "还原" : "放大";
@@ -1833,7 +1837,7 @@ function buildParserDock(): HTMLElement {
   close.setAttribute("aria-label", "关闭解析面板");
   close.className = "parser-close";
   parserSel.setAttribute("aria-label", "解析插件");
-  bar.append(document.createTextNode("插件 "), parserSel, parserRunBtn, reloadBtn, clearBtn, expand, close);
+  bar.append(document.createTextNode("插件 "), parserSel, parserRunBtn, parserReloadBtn, clearBtn, expand, close);
   const consoleBox = document.createElement("div");
   consoleBox.className = "parser-console";
   consoleBox.style.display = "none";
@@ -1880,25 +1884,40 @@ function ensureParserPanel(): void {
   });
 }
 
+function setParserLoading(busy: boolean): void {
+  if (parserSel) parserSel.disabled = busy;
+  if (parserRunBtn) parserRunBtn.disabled = busy;
+  if (parserReloadBtn) {
+    parserReloadBtn.disabled = busy;
+    parserReloadBtn.textContent = busy ? "加载中…" : "重载插件";
+  }
+}
+
 async function loadParserPlugins(report: boolean): Promise<void> {
   const token = ++parserToken;
+  const sel = parserSel;
+  if (!sel) return;
+  const current = sel.value;
+  stopParserRun();
+  setParserLoading(true);
   try {
-    const reply = await parserPluginsList();
+    // Closing and reopening the dock can race an expensive sandbox listing.
+    loadingParsers ??= parserPluginsList().finally(() => { loadingParsers = undefined; });
+    const reply = await loadingParsers;
     if (token !== parserToken) return;
-    for (const e of reply.errors) console.warn(e);
-    if (reply.errors.length > 0 && report) toastMsg(`${reply.errors.length} 个解析插件加载失败（详情见控制台）`);
     parserList = reply.parsers;
-    const sel = parserSel;
-    if (!sel) return;
-    const current = sel.value;
-    sel.replaceChildren(new Option("内置：分隔符表格（CSV/TSV）", "builtin-csv"));
+    sel.replaceChildren(new Option("内置：分隔符表格（CSV/TSV）", CSV_PARSER));
     for (const p of parserList) sel.add(new Option(`${p.name}（${p.columns.length} 列）`, p.id));
     const ext = extOf(tabs.active()?.info.path ?? "");
     const match = parserList.find(p => p.extensions.some(e => e.toLowerCase() === ext));
-    sel.value = (report && parserList.find(p => p.id === current)?.id) || match?.id || parserList[0]?.id || "builtin-csv";
+    const keep = report && (current === CSV_PARSER || parserList.some(p => p.id === current));
+    sel.value = keep ? current : match?.id ?? (["csv", "tsv"].includes(ext) ? CSV_PARSER : parserList[0]?.id ?? CSV_PARSER);
     applyParserColumns();
+    for (const text of reply.errors) appendParserConsole({ level: "warn", text });
   } catch (err) {
     if (token === parserToken) reportError(err);
+  } finally {
+    if (token === parserToken) setParserLoading(false);
   }
 }
 
@@ -1926,7 +1945,7 @@ function applyParserColumns(): void {
 async function onParserRunClick(): Promise<void> {
   if (parserJob) { stopParserRun(); return; }
   const pluginId = parserSel?.value;
-  if (pluginId === "builtin-csv") { await openTable(); return; }
+  if (pluginId === CSV_PARSER) { await openTable(); return; }
   const a = tabs.active();
   if (!a) { toastMsg("请先打开一个文档"); return; }
   const plugin = parserList.find(p => p.id === pluginId);
@@ -1939,7 +1958,7 @@ async function onParserRunClick(): Promise<void> {
   setParserBusy(true);
   try {
     const request = await parserRun({
-      docId: parserOwner, pluginId: plugin.id,
+      docId: parserOwner, plugin,
       input: lineInput(docStates.get(parserOwner), editors.get(parserOwner)),
       onBatch: rows => {
         if (parserJob !== job) return;
@@ -1953,10 +1972,13 @@ async function onParserRunClick(): Promise<void> {
         setParserBusy(false);
         if (s.error) {
           parserStore?.clear();
-          parserPanel?.render();
+          parserPanel?.resetRows();
+          appendParserConsole({ level: "error", text: s.error });
         }
+        const note = s.truncatedCells ? ` · ${s.truncatedCells} 个单元格已截短至 4096 字符` : "";
+        if (note && !s.error) appendParserConsole({ level: "warn", text: note.slice(3) + "，复制和导出也使用截短后的值" });
         parserPanel?.setStatus(s.error ? `解析失败：${s.error}` : s.cancelled ? "已取消" :
-          `已解析 ${s.rows} 行 · 跳过 ${s.skipped} 行 · 共扫描 ${s.lines} 行`);
+          `已解析 ${s.rows} 行 · 跳过 ${s.skipped} 行 · 共扫描 ${s.lines} 行${note}`);
       },
     });
     // Completion, stop and clearing may all beat the reply carrying the id.

@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-27 — 解析插件后台加载、按所选版本启动和结果校验
+
+**Files:** `app/src-tauri/src/{commands,plugins,plugins/catalog,wasmi_host}.rs`、`app/frontend/src/{main,ipc,ipc-doc.test,parserpanel}.ts`、`docs/features.md`。
+**Why:** 旧实现启动时在窗口线程重复扫描并初始化插件，列举后交换列次序会把级别放到计数列。现在后台列出插件，启动先返回可取消请求号，只在后端候选文件中定位所选文件，检查文件内容版本、实际元数据和列顺序。JS 和 Wasm 统一检查行号、列数、512 行和 2 MiB 文本批次，显示加载错误和单元格截短数量。保留与内置 CSV 同名的用户插件。
+**验证:** `cargo test --locked --workspace` 689 通过、1 忽略，含初始化取消、同名与版本变化、Wasm 非法行及多批尾部。`cargo clippy --locked --workspace --all-targets -- -D warnings`、`npm --prefix app/frontend run build` 通过，`npm --prefix app/frontend test` 589 通过。Windows 隔离 WebView2 用 650 ms 慢插件并发列举和窗口探测（含主动延时 30 ms），响应 683→37 ms，另一个插件解析 6 行 704→29 ms。列顺序更新提示重载且未显示错列。实测停止初始化、坏插件提示、4097 个表情截短至 4096、勾选导出 CSV/TSV/JSONL。Wasm 用本地合成模块测试，未测其他系统真机。
+
 ## 2026-12-27 — 插件结果按显示顺序分批导出 CSV、TSV 和 JSONL
 
 **Files:** `app/src-tauri/src/{parser_export,parser_export/tests,lib}.rs`、`crates/lumelog-core/src/csv/write.rs`、`app/frontend/src/{parser-export,parser-export.test,parser-tools,main}.ts`、`README.md`、`docs/features.md`。

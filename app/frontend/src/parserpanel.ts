@@ -98,6 +98,7 @@ export class ParserPanel {
 
   setStatus(text: string): void {
     this.statusEl.textContent = text;
+    this.statusEl.title = text;
   }
 
   destroy(): void {

@@ -111,6 +111,7 @@ LumeLog 功能规划与交付记录。`[x]` 已交付，`[ ]` 待做；`↳` 为
       ↳ 识别不自动替换可疑字符。8 张仿真图片的逐格核验和已知误差见 `docs/ocr-samples/README.md`，设计和组件分发见 `docs/specs/2026-11-10-image-ocr-column-design.md`。真实现场样本和性能验收仍待补充。
 
 - [x] 语法和解析插件
+      ↳ JS 与 Wasm 插件在后台列出，运行时只初始化选中的文件。文件改动、更名、移除或列定义与面板不符会提示重载。加载失败原因显示在面板下方。两种引擎都检查行号和列数，结果每批最多 512 行、单元格文本合计最多 2 MiB。单元格超过 4096 个字符时提示截短数量，复制和导出使用表中值。
       ↳ 从工控工具或命令面板打开“插件解析为表格”。按原行号、全部数据列或单列筛选，支持区分大小写、包含、不含、相等、正则、数值范围和空值，可停止后台处理。点表头切换升序、降序和恢复原序，Shift 点击按文本排序。数值按十进制比较，空值在末尾。右键可只看相同值。勾选框、Ctrl 点击、Shift 连选，聚焦表格后方向键和空格操作、Ctrl+A 全选、Esc 取消，Enter 或点行跳原文。复制或提取为 TSV 带表头及行号，优先勾选行，否则取全部当前结果，限 16 MiB，换行和制表符转为空格，公式形文本加单引号。
       ↳ CSV、TSV、JSONL 文件导出沿用表格排序及勾选，分批写入并核对行数，不受剪贴板 16 MiB 限制。CSV 和 TSV 用 UTF-8 BOM，保留带引号的多行单元格，公式形文本加单引号，首列为原始行号。JSONL 不加 BOM，每行含 `line` 和 `fields`，以插件列键保存原字符串。导出期间可停止，取消、缺批、文件变化或目标已在标签打开时不覆盖。
       ↳ 增量1 已交付（Plan 17 `feat/plugin-syntax`，spec `docs/specs/2026-10-30-plugin-syntax-design.md`）：声明式语法高亮插件——`$APP_CONFIG/LumeLog/plugins/*.json` 一个文件一个语法（`id/name/extensions/lineComment/keywords/rules`，规则 `regex + tag`，tag 限 className/keyword/number/string/comment/propertyName/operator 七个），Rust `plugins.rs` 校验加载（坏文件逐条报错不阻塞、id 按文件名序去重、`deny_unknown_fields`），前端编译为 StreamLanguage（正则 JS 方言校验在前端，坏规则跳过并回报）；状态栏「语法」下拉出现插件模式（id `plugin:<id>`），AUTO 按扩展名匹配（内置优先）；命令面板「重载语法插件」。

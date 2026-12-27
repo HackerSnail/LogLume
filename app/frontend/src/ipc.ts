@@ -1379,6 +1379,9 @@ export interface ParserColumn {
 }
 
 export interface ParserPluginInfo {
+  /** Opaque file identity and content revision supplied by the backend. */
+  source: string;
+  version: string;
   id: string;
   name: string;
   extensions: string[];
@@ -1398,6 +1401,7 @@ export interface ParserRow {
 }
 
 export interface ParserStats {
+  truncatedCells: number;
   rows: number;
   lines: number;
   skipped: number;
@@ -1417,7 +1421,7 @@ export function parserPluginsList(): Promise<ParserPluginsReply> {
 export function parserRun(args: {
   docId: number;
   input: LineInput;
-  pluginId: string;
+  plugin: ParserPluginInfo;
   onBatch: (rows: ParserRow[]) => void;
   onConsole: (m: { level: string; text: string }) => void;
   onDone: (s: ParserStats) => void;
@@ -1428,7 +1432,7 @@ export function parserRun(args: {
   return call<number>("parser_run", {
     docId: args.docId,
     input: args.input,
-    pluginId: args.pluginId,
+    plugin: args.plugin,
     onBatch: batchCh,
     onConsole: consoleCh,
     onDone: doneCh,
