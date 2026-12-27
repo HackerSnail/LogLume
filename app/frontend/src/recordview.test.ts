@@ -3,9 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { recordName, saveRecords, showRecord } from "./recordview";
 import type { RecordPage, RecordSelection } from "./ipc";
 
-const mocks = vi.hoisted(() => ({ page: vi.fn(), save: vi.fn(), output: vi.fn() }));
+const mocks = vi.hoisted(() => ({ locate: vi.fn(), page: vi.fn(), save: vi.fn(), output: vi.fn() }));
 vi.mock("./ipc", () => ({
-  docLinePage: mocks.page, docSelectionExport: mocks.output, IpcError: class extends Error {},
+  docLineLocate: mocks.locate, docLinePage: mocks.page, docSelectionExport: mocks.output, IpcError: class extends Error {},
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ save: mocks.save }));
 const get = <T extends HTMLElement = HTMLElement>(q: string): T => document.querySelector<T>(q)!;
@@ -91,5 +91,129 @@ describe("full record viewer", () => {
     done(false);
     expect(await pending).toContain("已取消");
     expect(get("dialog")).toBeNull();
+  });
+});
+
+describe("search and navigation across record pages", () => {
+  const start = async () => {
+    mocks.page.mockImplementation(async (_sel, page) => part(page, page === 0 ? "xxA" : "BCABCABC"));
+    showRecord(one, "data.log");
+    await settle();
+    get<HTMLInputElement>(".record-whole input").click();
+    const search = get<HTMLInputElement>(".record-tools input[type=search]");
+    search.value = "ABC";
+    search.dispatchEvent(new Event("input"));
+    return search;
+  };
+  const press = async (element: HTMLElement, key: string, options: KeyboardEventInit = {}) => {
+    element.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...options }));
+    await settle();
+  };
+
+  it("counts a seam hit once, cycles both ways and reuses the active page", async () => {
+    mocks.locate.mockResolvedValueOnce([
+      { page: 0, column: 1, first: 2, last: 2, count: 1 },
+      { page: 1, column: 4, first: 2, last: 5, count: 2 },
+    ]);
+    const input = await start();
+    await press(input, "Enter");
+    expect(get("mark").textContent).toBe("A");
+    expect(get(".record-notice").textContent).toContain("下一页");
+    await press(input, "Enter", { shiftKey: true });
+    expect(get("mark").textContent).toBe("ABC");
+    expect(get(".record-count").textContent).toBe("3 / 3 · 列 9");
+    await press(input, "Enter", { shiftKey: true });
+    expect(get(".record-count").textContent).toBe("2 / 3 · 列 6");
+    expect(mocks.page).toHaveBeenCalledTimes(2);
+    expect(mocks.locate).toHaveBeenCalledOnce();
+    await press(input, "Escape");
+    expect(document.querySelector("dialog")).toBeNull();
+  });
+
+  it("goes straight to the requested column, checks the source and allows a second jump", async () => {
+    mocks.locate.mockResolvedValueOnce([{ page: 4, column: 8001, first: 3, last: 3, count: 1 }]);
+    mocks.page.mockResolvedValueOnce(part(4, "🚗 end")).mockResolvedValueOnce(part(0, "one"));
+    showRecord(one, "data.log", { column: 8004, length: 3, expected: "end" });
+    await settle();
+    expect(mocks.page.mock.calls).toEqual([[one, 4]]);
+    expect(get("mark").textContent).toBe("end");
+    const dialog = get("dialog");
+    await press(dialog, "g", { ctrlKey: true });
+    const column = get<HTMLInputElement>(".record-column input");
+    expect(document.activeElement).toBe(column);
+    column.value = "2";
+    mocks.locate.mockResolvedValueOnce([{ page: 0, column: 1, first: 1, last: 1, count: 1 }]);
+    get(".record-column button").click();
+    await settle();
+    expect(mocks.locate.mock.calls[1][1]).toEqual({ column: 2 });
+    expect(get(".record-count").textContent).toBe("第 2 列");
+    expect(get("mark").previousSibling?.textContent).toBe("o");
+    get(".record-close").click();
+    mocks.locate.mockResolvedValueOnce([{ page: 4, column: 8001, first: 3, last: 3, count: 1 }]);
+    mocks.page.mockResolvedValueOnce(part(4, "🚗 new"));
+    showRecord(one, "data.log", { column: 8004, length: 3, expected: "old" });
+    await settle();
+    expect(document.querySelector("mark")).toBeNull();
+    expect(get(".record-notice").textContent).toContain("不同");
+  });
+
+  it("retains the visible page when a whole-line scan supersedes a slow page load", async () => {
+    const input = await start();
+    let release!: (response: RecordPage) => void;
+    mocks.page.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    const status = get(".record-bytes").textContent;
+    get("[data-step=next]").click();
+    mocks.locate.mockResolvedValueOnce([]);
+    await press(input, "Enter");
+    release(part(1));
+    await settle();
+    expect(get(".record-bytes").textContent).toBe(status);
+    expect(get("pre").textContent).toBe("xxA");
+    expect(get(".record-count").textContent).toBe("整行未找到");
+    await press(input, "Enter");
+    expect(mocks.locate).toHaveBeenCalledOnce();
+  });
+
+  it("restores the initial page on an early unsuccessful whole-line search", async () => {
+    let release!: (response: RecordPage) => void;
+    mocks.page.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }))
+      .mockResolvedValueOnce(part(0, "first"));
+    const input = await start();
+    mocks.locate.mockResolvedValueOnce([]);
+    await press(input, "Enter");
+    release(part(0, "stale"));
+    await settle();
+    expect(get("pre").textContent).toBe("first");
+    expect(get(".record-count").textContent).toBe("整行未找到");
+  });
+
+  it("stops pending work on search changes or close and discards late locations", async () => {
+    let release!: () => void;
+    mocks.locate.mockImplementationOnce(() => new Promise(resolve => {
+      release = () => resolve([{ page: 0, column: 1, first: 2, last: 2, count: 1 }]);
+    }));
+    const input = await start();
+    await press(input, "Enter");
+    const firstSignal = mocks.locate.mock.calls[0][3];
+    expect(firstSignal.aborted).toBe(false);
+    expect(get(".record-locating").hidden).toBe(false);
+    input.value = "XYZ";
+    input.dispatchEvent(new Event("input"));
+    expect(firstSignal.aborted).toBe(true);
+    mocks.locate.mockResolvedValueOnce([]);
+    await press(input, "Enter");
+    release();
+    await settle();
+    expect(get(".record-count").textContent).toBe("整行未找到");
+    expect(document.querySelector("mark")).toBeNull();
+    input.value = "new";
+    input.dispatchEvent(new Event("input"));
+    mocks.locate.mockImplementationOnce(() => new Promise(resolve => { release = () => resolve(null); }));
+    await press(input, "Enter");
+    get(".record-close").click();
+    expect(mocks.locate.mock.calls[2][3].aborted).toBe(true);
+    release();
+    await settle();
+    expect(document.querySelector("dialog")).toBeNull();
   });
 });

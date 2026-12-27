@@ -16,6 +16,7 @@ describe("go to line", () => {
       expect(parseJump(text, 30, 101, true)).toBeNull();
     }
     expect(parseJump("40:2", 1, 80, false)).toBeNull();
+    expect(parseJump("40:85196813", 1, 80)).toEqual({ line: 40, column: 85196813 });
     expect(parseJump("end", 1, 0, true)).toBeNull();
   });
 

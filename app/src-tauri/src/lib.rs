@@ -137,6 +137,7 @@ pub fn run() {
             commands::filter_cancel,
             commands::doc_lines_at,
             selection::doc_line_page,
+            selection::doc_line_locate,
             selection::doc_selection_text,
             selection::doc_selection_export,
             query::export_lines,

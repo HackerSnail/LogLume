@@ -118,6 +118,7 @@ import {
 } from "./editortools";
 import { ListView, isNearBottom } from "./listview";
 import { columnOffset, parseJump } from "./jump";
+import type { RecordPoint } from "./recordindex";
 import { CanPanel, FrameStore } from "./canpanel";
 import { CanFilterBar } from "./canfields";
 import { type CanFilter } from "./canfilter";
@@ -286,6 +287,7 @@ const tabs = new TabStrip(tabsEl, {
     const changed = modifiedDocs.get(id);
     if (changed) showExtBar(id, changed);
     queries?.activate(id);
+    resumeSourceLine(id);
     if (parserOwner !== null && id !== parserOwner) clearParser("文档已切换，请重新解析");
     tables?.activate(id);
     saveSession();
@@ -1781,7 +1783,7 @@ function closeMf4(): void {
 }
 
 let tables: import("./tableview").TableWorkspace | undefined;
-const pendingSourceLines = new Map<number, number>();
+const pendingSourceLines = new Map<number, { line: number; point?: RecordPoint }>();
 
 function invalidateDocumentTools(id: number, afterEdit = false): void {
   pendingSourceLines.delete(id);
@@ -1790,18 +1792,43 @@ function invalidateDocumentTools(id: number, afterEdit = false): void {
   if (parserOwner === id) clearParser("文档已变化，请重新解析");
 }
 
-function locateRecord(id: number, line: number): void {
+function resumeSourceLine(id: number): void {
+  const pending = pendingSourceLines.get(id);
+  if (!pending || tabs.active()?.info.docId !== id) return;
+  if (indexing.has(id) && (indexed.get(id) ?? 0) <= pending.line) return;
+  requestAnimationFrame(() => {
+    if (pendingSourceLines.get(id) === pending) locateRecord(id, pending.line, pending.point);
+  });
+}
+
+function locateRecord(id: number, line: number, point?: RecordPoint): void {
   if (tabs.active()?.info.docId !== id || !Number.isSafeInteger(line) || line < 1) return;
-  if (indexing.has(id) && (indexed.get(id) ?? 0) < line) {
-    pendingSourceLines.set(id, line);
+  // The final indexed row can still be incomplete until the next newline.
+  if (indexing.has(id) && (indexed.get(id) ?? 0) <= line) {
+    pendingSourceLines.set(id, { line, point });
     toastMsg(`原文第 ${line} 行仍在索引，完成后将自动定位`);
     return;
   }
   pendingSourceLines.delete(id);
   const list = lists.get(id);
   if (list) {
+    if (line > (indexed.get(id) ?? 0)) {
+      toastMsg("目标行超出实际文件范围，请重新定位");
+      return;
+    }
     queries?.showSourceLine(id, line);
-    list.revealLine(line - 1, 2);
+    const paged = !!point && (point.column > 4096 || point.length > 4096);
+    list.revealLine(line - 1, 2, paged ? undefined : point);
+    if (point) list.selectLine(line - 1);
+    if (point && paged) {
+      const job = recordSnapshot(id, [[line - 1, line - 1]], 1);
+      if (job) void import("./recordview").then(({ showRecord }) => {
+        if (tabs.active()?.info.docId === id && lists.get(id) === list &&
+            docStates.get(id)?.revision === job.selection.revision && !document.querySelector("dialog[open]")) {
+          showRecord(job.selection, job.name, point);
+        }
+      }).catch(reportError);
+    }
   } else editors.get(id)?.revealLine(line);
 }
 
@@ -2953,14 +2980,12 @@ function onIndexProgress(p: IndexProgress): void {
   indexed.set(p.docId, p.indexedLines);
   const list = lists.get(p.docId);
   if (!list) return;
-  const target = pendingSourceLines.get(p.docId);
-  if (target !== undefined && (p.indexedLines >= target || p.done || p.error)) {
-    pendingSourceLines.delete(p.docId);
-    if (p.indexedLines >= target) requestAnimationFrame(() => locateRecord(p.docId, target));
-  }
+  if (p.error) pendingSourceLines.delete(p.docId);
+  if (!p.done && !p.error) resumeSourceLine(p.docId);
   if (p.done || p.error) {
     indexing.delete(p.docId);
     ds.totalLines = p.indexedLines;
+    resumeSourceLine(p.docId);
     if (p.docId === tabs.active()?.info.docId) {
       status.setReadonly(p.indexedLines);
       updateInspector(p.docId);
@@ -3273,7 +3298,9 @@ async function revealFileMatch(hit: FifHit): Promise<boolean> {
       toastMsg("文件内容已变化，请重新查找");
       return true;
     }
-    locateRecord(id, hit.line);
+    locateRecord(id, hit.line, {
+      column: hit.column, length: hit.length, expected: hit.text.slice(hit.mark[0], hit.mark[1]),
+    });
     return true;
   }
   const { hitSpan } = await import("./findresults");
@@ -3926,6 +3953,7 @@ function mountList(info: DocInfo, path: string): void {
         updateInspector(info.docId);
       }
     },
+    onLocationMismatch: () => toastMsg("此行内容与查找结果不同，请重新查找"),
     onInspectLine: (line) => void recordAction(recordSnapshot(info.docId, [[line, line]], 1), "inspect"),
     onCopySelection: (numbered) => void recordAction(listSnapshot(list), numbered ? "numbered" : "copy"),
     onScrollTop: (top, maxScroll) => onListScroll(info.docId, top, maxScroll),
@@ -4762,7 +4790,7 @@ function openJumpPrompt(): void {
   panel.setAttribute("aria-label", "跳转到行");
   const input = document.createElement("input");
   input.type = "text";
-  input.placeholder = handle ? "行号或行:列" : "原始行号";
+  input.placeholder = handle ? "行号或行:列" : "原始行号或行:列";
   input.setAttribute("aria-label", "跳转位置");
   input.setAttribute("aria-describedby", "jump-hint");
   const hint = document.createElement("div");
@@ -4784,11 +4812,12 @@ function openJumpPrompt(): void {
   const submit = () => {
     if (tabs.active()?.info.docId !== id) return close();
     const { current, total } = position();
-    const target = parseJump(input.value, current, total, !!handle);
-    if (!target || (list && !list.hasVisibleLines())) {
+    const target = parseJump(input.value, current, total);
+    const specificColumn = /[:：]/.test(input.value);
+    if (!target || (list && !specificColumn && !list.hasVisibleLines())) {
       input.setAttribute("aria-invalid", "true");
-      hint.textContent = list && !list.hasVisibleLines() ? "当前没有可见行，请先调整行过滤"
-        : `请输入 1 至 ${total} 的行号、相对行数或 0% 至 100%`;
+      hint.textContent = list && !list.hasVisibleLines() ? "没有可见行，请调整查询或使用原始行:列"
+        : `请输入 1 至 ${total} 的行号、行:列、相对行数或 0% 至 100%`;
       input.focus();
       input.select();
       return;
@@ -4798,7 +4827,10 @@ function openJumpPrompt(): void {
       const pos = line.from + columnOffset(line.text, target.column);
       handle.view.dispatch({ selection: { anchor: pos }, scrollIntoView: true });
       updatePos(handle);
+    } else if (specificColumn) {
+      locateRecord(id, target.line, { column: target.column, length: 0 });
     } else {
+      pendingSourceLines.delete(id);
       list?.revealLine(target.line - 1);
     }
     close();

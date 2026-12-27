@@ -5,7 +5,7 @@ export interface JumpTarget {
   column: number;
 }
 
-export function parseJump(value: string, current: number, total: number, editable: boolean): JumpTarget | null {
+export function parseJump(value: string, current: number, total: number, allowColumn = true): JumpTarget | null {
   if (!Number.isSafeInteger(total) || total < 1) return null;
   const text = value.trim().replace("：", ":").replace("％", "%");
   let line: number;
@@ -18,7 +18,7 @@ export function parseJump(value: string, current: number, total: number, editabl
     line = 1 + Math.round((total - 1) * (percent / 100));
   } else {
     const match = /^(\d+)(?::(\d+))?$/.exec(text);
-    if (!match || (!editable && match[2])) return null;
+    if (!match || (!allowColumn && match[2])) return null;
     line = Number(match[1]);
     column = Number(match[2] ?? 1);
   }

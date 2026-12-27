@@ -10,6 +10,9 @@ use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
+mod locate;
+pub use locate::{RecordBucket, RecordTarget};
+
 const PAGE_BYTES: u64 = 64 * 1024;
 const COPY_BYTES: usize = 256 * 1024;
 
@@ -185,7 +188,7 @@ impl RecordSelection {
         Ok(result)
     }
 
-    pub fn page(&mut self, requested: u64) -> Result<LinePage, CoreError> {
+    fn body_range(&mut self) -> Result<(u64, u64), CoreError> {
         if self.ranges.len() != 1 || self.ranges[0].first != self.ranges[0].last {
             return Err(CoreError::LineOutOfRange);
         }
@@ -211,6 +214,11 @@ impl RecordSelection {
                 }
             }
         }
+        Ok((origin, length))
+    }
+
+    pub fn page(&mut self, requested: u64) -> Result<LinePage, CoreError> {
+        let (origin, length) = self.body_range()?;
         let pages = length.div_ceil(PAGE_BYTES).max(1);
         let page = requested.min(pages - 1);
         let start = self.cut(origin, page * PAGE_BYTES)?;

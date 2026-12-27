@@ -455,6 +455,25 @@ export interface RecordProgress {
   total: number;
 }
 
+/** Only pages containing a match are sent, regardless of the number of hits. */
+export interface RecordBucket {
+  page: number;
+  /** One-based UTF-16 column of the first character on this page. */
+  column: number;
+  first: number;
+  last: number;
+  count: number;
+}
+
+export function docLineLocate(
+  selection: RecordSelection,
+  target: { literal: string } | { column: number },
+  onProgress: (progress: RecordProgress) => void,
+  signal?: AbortSignal,
+): Promise<RecordBucket[] | null> {
+  return runWithProgress("doc_line_locate", { selection, target }, onProgress, signal);
+}
+
 export function docLinePage(selection: RecordSelection, page: number): Promise<RecordPage> {
   return call("doc_line_page", { selection, page });
 }

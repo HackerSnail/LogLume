@@ -4,7 +4,7 @@
 use crate::dto::IpcError;
 use crate::export_file::{reject_open_target, ExportFile};
 use crate::state::AppDocs;
-use lumelog_core::doc::RecordSelection;
+use lumelog_core::doc::{RecordSelection, RecordTarget};
 use lumelog_core::error::CoreError;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -50,6 +50,7 @@ fn changed() -> IpcError {
 
 fn read_error(err: CoreError) -> IpcError {
     match err {
+        CoreError::InvalidPattern(reason) => IpcError::new("invalid_argument", reason),
         CoreError::TooLarge => IpcError::new(
             "invalid_argument",
             "所选文本超过 16 MiB，请缩小选区或使用“导出选中行”",
@@ -105,6 +106,85 @@ pub async fn doc_line_page(
     })
     .await
     .map_err(worker_error)?
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Target {
+    Column(u64),
+    Literal(String),
+}
+
+#[derive(Debug, Serialize)]
+pub struct Bucket {
+    page: u64,
+    column: u64,
+    first: u32,
+    last: u32,
+    count: u32,
+}
+
+fn locate(
+    mut records: RecordSelection,
+    target: Target,
+    cancel: &AtomicBool,
+    mut progress: impl FnMut(u64, u64),
+) -> Result<Option<Vec<Bucket>>, IpcError> {
+    let target = match &target {
+        Target::Column(n) => RecordTarget::Column(*n),
+        Target::Literal(needle) => RecordTarget::Literal(needle),
+    };
+    let mut last = None;
+    let buckets = records
+        .locate(target, |bytes, total| {
+            let percent = bytes.saturating_mul(100).checked_div(total).unwrap_or(100);
+            if last != Some(percent) {
+                progress(bytes, total);
+                last = Some(percent);
+            }
+            !cancel.load(Ordering::Relaxed)
+        })
+        .map_err(read_error)?;
+    Ok(buckets.map(|rows| {
+        rows.into_iter()
+            .map(|r| Bucket {
+                page: r.page,
+                column: r.column,
+                first: r.first,
+                last: r.last,
+                count: r.count,
+            })
+            .collect()
+    }))
+}
+
+#[tauri::command]
+pub async fn doc_line_locate(
+    app: AppHandle,
+    selection: SelectionRequest,
+    target: Target,
+    on_progress: Channel<Progress>,
+) -> Result<Option<Vec<Bucket>>, IpcError> {
+    let (request_id, cancel) = app.state::<AppDocs>().begin_search();
+    let handle = app.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let records = selection.prepare(&handle.state::<AppDocs>())?;
+        locate(records, target, &cancel, |bytes, total| {
+            if on_progress
+                .send(Progress {
+                    request_id,
+                    bytes,
+                    total,
+                })
+                .is_err()
+            {
+                cancel.store(true, Ordering::Relaxed);
+            }
+        })
+    })
+    .await;
+    app.state::<AppDocs>().end_search(request_id);
+    result.map_err(worker_error)?
 }
 
 #[tauri::command]
@@ -204,6 +284,55 @@ mod tests {
             revision,
             ranges: vec![[0, 0]],
         }
+    }
+
+    #[test]
+    fn locate_handles_seams_invalid_input_and_stops_inside_the_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let docs = AppDocs::default();
+        let path = dir.path().join("giant.log");
+        fs::write(
+            &path,
+            format!("{}END{}", "x".repeat(65535), "a".repeat(800_000)),
+        )
+        .unwrap();
+        let req = register(&docs, &path);
+        let cancel = AtomicBool::new(false);
+        let results = locate(
+            req.prepare(&docs).unwrap(),
+            Target::Literal("END".into()),
+            &cancel,
+            |_, _| {},
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            (results.len(), results[0].page, results[0].first),
+            (1, 0, 65535)
+        );
+        assert_eq!(
+            locate(
+                req.prepare(&docs).unwrap(),
+                Target::Literal("".into()),
+                &cancel,
+                |_, _| {}
+            )
+            .unwrap_err()
+            .code,
+            "invalid_argument"
+        );
+        let result = locate(
+            req.prepare(&docs).unwrap(),
+            Target::Column(800_000),
+            &cancel,
+            |pos, total| {
+                if pos > 0 && pos < total {
+                    cancel.store(true, Ordering::Relaxed);
+                }
+            },
+        )
+        .unwrap();
+        assert!(result.is_none());
     }
 
     #[test]

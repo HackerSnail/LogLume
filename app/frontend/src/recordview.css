@@ -97,3 +97,19 @@
   .record-view .record-pages, .record-view form { gap: 4px; }
   .record-view button { padding-inline: 7px; }
 }
+
+.record-locating { display: flex; align-items: center; padding: 6px 14px; gap: 10px; font-size: 12px; }
+.record-locating progress { flex: 1; min-width: 40px; accent-color: var(--accent); }
+.record-locating span { font-variant-numeric: tabular-nums; }
+.record-view pre mark:empty { display: inline-block; height: 1em; border-left: 1px solid var(--accent); vertical-align: middle; }
+.record-view .record-tools .record-whole { white-space: nowrap; color: var(--fg); }
+.record-view .record-count { color: color-mix(in srgb, var(--muted) 62%, var(--fg)); font-variant-numeric: tabular-nums; }
+
+.record-view .record-column {
+  flex: none;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  padding: 5px 14px 10px;
+}
+.record-view .record-column input { width: 16ch; }
+.record-view .record-column[hidden] { display: none; }

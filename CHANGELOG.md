@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-27 — 只读日志定位到列，完整行浏览器支持跨页查找和跳转
+
+**Files:** `crates/lumelog-core/src/doc/{mod,selection,selection/locate}.rs`、`app/src-tauri/src/{selection,lib}.rs`、`app/frontend/src/{recordindex,recordindex.test,recordview,recordview.test,ipc,listview,listview-dom.test,main,jump,jump.test}.ts`、`app/frontend/src/{recordview,styles}.css`、`README.md`、`docs/features.md`、`CHANGELOG.md`。
+**Why:** 此前在目录查找中选择超长行末尾的命中，只读视图仅显示行首。现在目录结果和 `Ctrl+G` 行列定位会横向滚动到目标，深列或超长匹配直接打开对应分页。等待索引时保留每个标签的定位请求。完整行支持 `Ctrl+G` 行内列号、整行区分大小写的字面查找、前后循环跳转和停止。后端跨页流式解码，只返回命中页计数、首尾偏移和列号，前端仅还原当前页内的位置。修复慢速翻页被查找抢先时页脚挂起、首次查找无结果时正文空白的问题。
+**验证:** Windows 独立 WebView2 自建 203 MiB 超长行复现旧行为后，通过目录结果和 `Ctrl+G` 定位到第 3251 页第 85196813 列，整行查找首尾、停止、Esc 关闭通过。另测第 283 列横向滚动、跨页 `FE🚗MF` 三处双向循环、表情内部列号校正、21844 处重复命中。`recordview.test.ts` 两项异步回归修复前失败、修复后通过。`recordindex.test.ts`、`listview-dom.test.ts`、核心 `selection::locate` 和桌面 `selection` 等通过。`cargo test --locked --workspace` 601 通过、1 个手动基准忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings`、前端 `npm run build` 通过。全量测试曾遇语言包加载超过 5 秒，单文件和 3 个工作进程均通过，未修改时限，最终默认 `npm test` 435 项通过。整行查找词限 8192 个 UTF-8 字节，最多 131072 个命中页，跨页只高亮起始页片段。未测 macOS/Linux。
+
 ## 2026-12-27 — 桌面跨文件查找支持大日志、按路径跳转、筛选和复用结果
 
 **Files:** `app/src-tauri/src/{fif,commands,dto,lib,menu}.rs`、`app/frontend/src/{findfiles,findfiles.test,findresults,ipc,ipc-doc.test,keymap,keymap.test,main}.ts`、`app/frontend/src/findfiles.css`、`README.md`、`docs/features.md`、`CHANGELOG.md`。

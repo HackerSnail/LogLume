@@ -15,6 +15,8 @@
 //! when the list shows a subset of the file.
 
 import type { TabView } from "./tabs";
+import { columnOffset } from "./jump";
+import type { RecordPoint } from "./recordindex";
 import { VirtualScroll } from "./virtualscroll";
 import { QueryHits } from "./queryindex";
 import type { Cu16Range, IndexedText, LineHit } from "./ipc";
@@ -49,6 +51,7 @@ export interface ListViewOpts {
   /** Pin the live tail while layout changes, unless the user has paused. */
   followEnd?: () => boolean;
   onInspectLine?: (line: number) => void;
+  onLocationMismatch?: () => void;
   onCopySelection?: (numbered: boolean) => void;
 }
 
@@ -147,6 +150,7 @@ export class ListView implements TabView {
   private scrollScheduled = false;
   private flashIndex = -1;
   private flashTimer = 0;
+  private point?: RecordPoint & { line: number; scroll: boolean };
 
   // ---- filter/subset view state (M3) ----
   private viewKey: QueryHits | LineHit[] | null = null;
@@ -333,6 +337,7 @@ export class ListView implements TabView {
 
   /** Drop the decoded cache and re-render — used by an encoding re-decode. */
   invalidate(render = true): void {
+    this.point = undefined;
     this.seq++;
     this.cache.clear();
     this.cacheStart = -1;
@@ -441,7 +446,8 @@ export class ListView implements TabView {
    * (the row may still be an async fetch when this is called) and cleared on a
    * timer, so a fast scroll never strands the flash class on the wrong row.
    */
-  revealLine(index0: number, before = 0): void {
+  revealLine(index0: number, before = 0, point?: RecordPoint): void {
+    this.point = point && { ...point, line: index0, scroll: true };
     this.flashIndex = this.hideNon && this.hits?.rows.length ? this.hits.rows.at(this.slotForLine(index0)) : index0;
     if (before > 0) {
       const slot = this.hideNon ? this.slotForLine(index0) : index0;
@@ -653,7 +659,41 @@ export class ListView implements TabView {
       text.className += " list-pending";
       text.textContent = "（待索引…）";
     } else {
-      this.renderText(text, this.cache.get(line)?.text ?? "", this.hitMap?.get(line) ?? null);
+      const value = this.cache.get(line)?.text ?? "";
+      const ranges = this.hitMap?.get(line) ?? null;
+      if (this.point?.line !== line || !this.cache.has(line)) {
+        this.renderText(text, value, ranges);
+        return;
+      }
+      const p = this.point;
+      const at = columnOffset(value, p.column);
+      if (p.expected !== undefined && (p.column !== at + 1 || at + p.length > value.length || !value.startsWith(p.expected, at))) {
+        this.point = undefined;
+        this.opts.onLocationMismatch?.();
+        this.renderText(text, value, ranges);
+        return;
+      }
+      const end = at + Math.min(p.length, value.length - at);
+      const mark = document.createElement("mark");
+      mark.className = "list-point";
+      mark.textContent = value.slice(at, end);
+      mark.title = "第 " + (at + 1).toLocaleString() + " 列";
+      if (!ranges) text.replaceChildren(value.slice(0, at), mark, value.slice(end));
+      else {
+        const left = document.createElement("span");
+        const right = document.createElement("span");
+        this.renderText(left, value.slice(0, at), ranges);
+        this.renderText(right, value.slice(end), ranges.map(r => ({
+          cu16Start: r.cu16Start - end, cu16Len: r.cu16Len,
+        })));
+        text.append(left, mark, right);
+      }
+      if (p.scroll) requestAnimationFrame(() => {
+        if (this.point !== p || !mark.isConnected || !this.root.clientWidth) return;
+        p.scroll = false;
+        const x = mark.getBoundingClientRect().left - this.root.getBoundingClientRect().left;
+        this.root.scrollLeft += x - Math.max(100, this.root.clientWidth / 3);
+      });
     }
   }
 

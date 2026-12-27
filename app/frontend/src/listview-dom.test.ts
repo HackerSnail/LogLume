@@ -246,3 +246,21 @@ describe("whole-row selection", () => {
     view.destroy();
   });
 });
+
+describe("read-only column navigation", () => {
+  it("keeps query highlights around the target, never splits surrogate pairs and clears stale markers", async () => {
+    const { view, text } = list(["🚗 TEST C", "<b>no</b>"]);
+    await Promise.resolve();
+    view.setView([{ line: 0, ranges: [{ cu16Start: 0, cu16Len: 9 }] }], false, true);
+    view.revealLine(0, 0, { column: 4, length: 4, expected: "TEST" });
+    expect(view.root.querySelector(".list-point")?.textContent).toBe("TEST");
+    expect(Array.from(view.root.querySelectorAll(".line-hl"), r => r.textContent)).toEqual(["🚗 ", " C"]);
+    expect(text()).toEqual(["🚗 TEST C", "<b>no</b>"]);
+    view.revealLine(0, 0, { column: 2, length: 0 });
+    expect(view.root.querySelector(".list-point")?.getAttribute("title")).toBe("第 1 列");
+    view.revealLine(1, 0, { column: 4, length: 2, expected: "ok" });
+    expect(view.root.querySelector(".list-point")).toBeNull();
+    expect(view.root.querySelector("b")).toBeNull();
+    view.destroy();
+  });
+});

@@ -3899,3 +3899,17 @@ html[data-tauri-platform="mac"] .win-btns {
 .list-flash {
   background: var(--bg-hover);
 }
+
+.list-text .list-point {
+  background: var(--highlight-yellow);
+  color: inherit;
+  outline: 1px solid var(--accent);
+  border-radius: 2px;
+}
+.list-text .list-point:empty {
+  display: inline-block;
+  margin-left: 1px;
+  border-left: 1px solid var(--accent);
+  vertical-align: middle;
+  height: 1em;
+}

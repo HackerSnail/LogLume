@@ -30,7 +30,7 @@ VS Code 功能全，但启动和内存开销大，打开 GB 级日志容易把�
 ### 功能亮点
 
 * **超大日志**支持超过 4 GiB 的文件。超过 200 MiB 自动进入只读，后台分组建立行索引，边读边显示。虚拟列表只取当前窗口，遇到异常长的记录会标明仅预览行首。滚动条或 `End` 可到达最后一行，滚轮仍按原行高移动。
-* **查看与提取日志行**。点击长行标记、双击行号或选中后按 `Enter` 分页查看，`Ctrl+F` 在本页查找。`Shift+单击` 扩选，`Ctrl+A` 全选当前视图，`Ctrl+C` 复制，`Ctrl+Shift+C` 附原行号。右键可提取到新文档或按原编码导出完整记录。筛选后只取可见行。
+* **查看与提取日志行**。点击长行标记、双击行号或选中后按 `Enter` 分页查看，`Ctrl+F` 在本页查找。勾选「整行」后按 `Enter` 可跨页查找，`Shift+Enter` 反向跳转。`Ctrl+G` 在查看器里定位到指定列。`Shift+单击` 扩选，`Ctrl+A` 全选当前视图，`Ctrl+C` 复制，`Ctrl+Shift+C` 附原行号。右键可提取到新文档或按原编码导出完整记录。筛选后只取可见行。
 * **工控编码**：UTF-8 / UTF-16、GBK / GB18030 / Big5 / Shift-JIS、EUC-JP / KR、KOI8-R / U 自动识别与切换，编码和行尾在保存、导出时保持一致。设备与 ECU 导出的老编码日志不用先转码。
 * **CAN 与测量数据**：DBC 导入与信号解码，candump / ASC / 正则 / CAN FD / BLF 报文源，MF4（MDF4）测量数据的表格与波形视图，报文过滤及 CSV / JSONL 导出。
 * **本地图片转文字**可从工控工具或命令面板打开。Windows 使用系统 OCR，macOS 10.15 起可用 Vision，自动模式在系统引擎不可用或未识别出文字时尝试本机的 PP-ONNX 离线组件。点击原图定位识别格，核对低置信度和类型异常，勾选行列后复制，或新建 TSV、CSV、对齐文本和普通文本文档。
@@ -54,6 +54,8 @@ VS Code 功能全，但启动和内存开销大，打开 GB 级日志容易把�
 Windows 需要 10 及以上，这是 Tauri v2 与 WebView2 运行时的最低要求。Linux 需要装好 WebKit2GTK 等 Tauri v2 平台前置依赖；macOS 需要 Xcode Command Line Tools。
 
 打开后用 `Ctrl+O` 选日志文件，`Ctrl+Shift+F` 做行过滤与高亮，`Ctrl+G` 跳到指定行，`Ctrl+Shift+P` 搜命令。导入 DBC 后在报文面板看信号解码结果，MF4 文件有独立的表格与波形视图。
+
+只读日志可用 `Ctrl+G` 输入 `2:85196813`，直接定位第 2 行第 85,196,813 列。列号从 1 开始，按 UTF-16 单元计。超过 4,096 列的目标会打开完整行查看器，目录查找也能直接跳到对应页。整行查找区分大小写，按字面匹配，跨页结果只计一次并高亮起始页内的部分。查找词最多 8,192 个 UTF-8 字节，支持最多 131,072 个有命中的页。
 
 **在一批日志里定位故障码**时，按 `Ctrl+Shift+H` 选择目录，填入 `DTC-P6104`。在「包含」中填 `*.log;*.txt`，「排除」中填 `backup;*_bak.*`。按 `Enter` 后可在结果中按路径或预览文字二次筛选。单击或按 `Enter` 打开原文，`F4` / `Shift+F4` 前后跳转。再次打开面板可回到清单，复制或新建文档。清单含路径、行列和命中附近的预览，长行可能省略部分内容。
 
@@ -155,7 +157,7 @@ macOS 上 `Ctrl` 对应 `⌘`（`app/frontend/src/keymap.ts` 里 Ctrl 同时匹�
 | `Ctrl+Shift+F` | 行过滤 / 高亮命中… |
 | `Ctrl+Shift+H` | 在文件中查找… |
 | `F4` / `Shift+F4` | 下一处 / 上一处目录查找结果 |
-| `Ctrl+G` | 跳到原行号、`+20` / `-5`、`50%` 或 `末行`，编辑时可用 `行:列` |
+| `Ctrl+G` | 跳到原行号、`+20` / `-5`、`50%` 或 `末行`，也可用 `行:列` 精确定位 |
 | `Ctrl+Shift+P` | 命令面板 |
 
 ### 技术栈
@@ -211,7 +213,7 @@ The full feature list is in [docs/features.md](docs/features.md), design notes i
 ### Highlights
 
 * **Huge logs** can exceed 4 GiB. Files above 200 MiB open read-only with a compact background index and a virtualized view. Unusually long records are marked when the viewer shows only a prefix. The scrollbar and `End` reach the final row even beyond browser layout limits.
-* **Inspect and extract records.** Click the long-line badge, double-click a line number or press `Enter` to page through a record. `Ctrl+F` searches the current page. Shift-click extends the selection and `Ctrl+A` selects the current view. Copy with `Ctrl+C` or include source line numbers with `Ctrl+Shift+C`. Right-click to create a draft or stream complete records in the original encoding. Hidden rows stay excluded.
+* **Inspect and extract records.** Click the long-line badge, double-click a line number or press `Enter` to page through a record. `Ctrl+F` searches the current page. Check 「整行」 and press `Enter` to search across all pages. Use `Shift+Enter` for the previous match and `Ctrl+G` for a specific column. Shift-click extends the selection and `Ctrl+A` selects the current view. Copy with `Ctrl+C` or include source line numbers with `Ctrl+Shift+C`. Right-click to create a draft or stream complete records in the original encoding. Hidden rows stay excluded.
 * **Industrial encodings**: auto-detect and switch between UTF-8 / UTF-16, GBK / GB18030 / Big5 / Shift-JIS, EUC-JP / KR and KOI8-R / U. Encoding and line endings survive save and export, so logs from devices and ECUs need no pre-conversion.
 * **CAN and measurement data**: DBC import and signal decoding; candump / ASC / regex / CAN FD / BLF message sources; MF4 (MDF4) tables and waveform views; message filtering and CSV / JSONL export.
 * **Offline OCR** uses the Windows OCR engine or Apple Vision on macOS 10.15 and later. Auto mode tries the local PP-ONNX component if system recognition fails or finds no text. Review recognized cells alongside the source image, flag suspicious numeric values, and extract selected rows and columns as TSV, CSV or text.
@@ -235,6 +237,8 @@ The full feature list is in [docs/features.md](docs/features.md), design notes i
 Windows 10 or later is required by Tauri v2 and the WebView2 runtime. Linux needs WebKit2GTK and the other Tauri v2 prerequisites; macOS needs the Xcode Command Line Tools.
 
 Open a log with `Ctrl+O`, filter and highlight lines with `Ctrl+Shift+F`, jump to a line with `Ctrl+G`, and search commands with `Ctrl+Shift+P`. Import a DBC file to see decoded signals in the message panel; MF4 files get their own table and waveform views.
+
+In a read-only log, press `Ctrl+G` and enter `2:85196813` to reach column 85,196,813 on line 2. Columns start at 1 and count UTF-16 units. Targets past column 4,096 open the corresponding page in the record viewer, including jumps from directory search. Whole-record search is literal and case-sensitive. A match crossing a page boundary counts once and highlights the portion on the starting page. The limit is 8,192 UTF-8 bytes per pattern and 131,072 pages with hits.
 
 **To locate a fault code across a folder**, press `Ctrl+Shift+H`, choose the directory, and enter `DTC-P6104`. Include `*.log;*.txt` and exclude `backup;*_bak.*`. Press `Enter` to search. Narrow the results by path or preview text, click a hit to open the source, and use `F4` / `Shift+F4` to step through the list. Reopen the panel to copy the list or create a draft. The list contains paths, locations and previews, which can omit parts of long lines.
 
@@ -330,7 +334,7 @@ On macOS `Ctrl` means `⌘` (`app/frontend/src/keymap.ts` matches Ctrl to Cmd). 
 | `Ctrl+Shift+F` | Filter / highlight lines… |
 | `Ctrl+Shift+H` | Find in files… |
 | `F4` / `Shift+F4` | Next / previous directory search result |
-| `Ctrl+G` | Jump to an original line number, `+20` / `-5`, `50%` or `end`. Editable files also accept `line:column`. |
+| `Ctrl+G` | Jump to an original line number, `+20` / `-5`, `50%` or `end`. Use `line:column` in editable or read-only files. |
 | `Ctrl+Shift+P` | Command palette |
 
 ### Tech Stack
