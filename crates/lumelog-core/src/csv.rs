@@ -9,7 +9,7 @@ use crate::error::CoreError;
 pub use index::{Data, Options, Progress, Row, Summary, Table};
 pub use predicate::{Comparison, Condition, Order, SortMode};
 use std::collections::HashMap;
-pub use write::Output;
+pub use write::{spreadsheet_cell, Output};
 
 pub const MAX_COLUMNS: usize = 4096;
 pub const MAX_RECORD_BYTES: usize = 16 * 1024 * 1024;

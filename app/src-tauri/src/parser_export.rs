@@ -4,7 +4,7 @@ use crate::dto::IpcError;
 use crate::export_file::{reject_open_target, same_path, ExportFile};
 use crate::plugins::{ParserColumnJson, ParserRowJson, MAX_COLUMNS};
 use crate::state::AppDocs;
-use lumelog_core::csv::Output;
+use lumelog_core::csv::{spreadsheet_cell, Output};
 use serde::ser::{SerializeMap, SerializeStruct};
 use serde::{Deserialize, Serialize, Serializer};
 use std::collections::HashSet;
@@ -62,16 +62,6 @@ fn check_destination(docs: &AppDocs, config: &Path, request: &Request) -> Result
         return Err(changed());
     }
     Ok(())
-}
-
-fn spreadsheet_cell(s: &mut String) {
-    let trimmed = s.trim();
-    if s.starts_with(['\t', '\r', '\n'])
-        || (trimmed.starts_with(['=', '+', '-', '@'])
-            && !trimmed.parse::<f64>().is_ok_and(f64::is_finite))
-    {
-        s.insert(0, '\'');
-    }
 }
 
 struct JsonFields<'a>(&'a [ParserColumnJson], &'a [String]);

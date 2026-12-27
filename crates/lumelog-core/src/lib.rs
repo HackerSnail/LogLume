@@ -7,6 +7,7 @@ pub mod encoding;
 pub mod fif;
 pub mod error;
 pub mod export;
+pub mod fields;
 pub mod filter;
 pub mod issues;
 pub mod ocr;

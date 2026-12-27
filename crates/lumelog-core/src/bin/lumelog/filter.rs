@@ -38,6 +38,7 @@ pub(super) fn conditions(args: &Args) -> Result<Vec<CondSpec>, CliError> {
             "exclude" => (CondMode::Exclude, CondKind::Literal),
             "include-regex" => (CondMode::Include, CondKind::Regex),
             "exclude-regex" => (CondMode::Exclude, CondKind::Regex),
+            "field" if args.sub == "fields" => continue,
             _ => {
                 if !repeated.insert(name) {
                     return Err(CliError::Usage(format!("duplicate --{name}")));

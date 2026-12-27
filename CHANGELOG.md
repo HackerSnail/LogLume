@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-27 — 结构化日志解析与命令行字段提取
+
+**Files:** `crates/lumelog-core/{Cargo.toml,src/lib.rs,src/fields.rs,src/fields/{json,tests}.rs,src/csv.rs,src/csv/write.rs,src/bin/lumelog.rs,src/bin/lumelog/{fields,filter}.rs,tests/cli_fields.rs}`、`Cargo.lock`、`app/src-tauri/src/parser_export.rs`、`README.md`、`docs/features.md`。
+**Why:** 从混合台架日志提取 JSON Lines、logfmt 和时间级别日志中的字段。原样保留数字，转义嵌套路径并区分同名点号键，汇总坏行。`lumelog fields` 支持按行号、时间、原文过滤，预览、按序选列、全量导出和严格模式。自动列 CSV/TSV 用两次扫描包含末行稀疏字段，选列或 JSONL 一遍完成。复用防误覆盖及公式形文本保护。
+**验证:** `cargo test --locked --workspace` 699 通过、1 忽略，含 `fields::tests` 4 项及 `cli_fields` 6 项，覆盖六种编码、超长整数、引号、宽表、缺列、严格失败和硬链接。`cargo clippy --locked --workspace --all-targets -- -D warnings` 通过。`cargo build --release --locked -p lumelog-core --bin lumelog` 后在本机合成百万行混合日志上统计 1.18 秒、自动列 CSV 2.76 秒、两列 CSV 1.49 秒，工作集采样峰值 5.7–5.9 MiB。Python 逐行核对行号、宽度、长编号和第 100 万行首现字段。未测其他系统和真实设备日志。
+
 ## 2026-12-27 — 解析插件后台加载、按所选版本启动和结果校验
 
 **Files:** `app/src-tauri/src/{commands,plugins,plugins/catalog,wasmi_host}.rs`、`app/frontend/src/{main,ipc,ipc-doc.test,parserpanel}.ts`、`docs/features.md`。

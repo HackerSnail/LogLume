@@ -135,6 +135,9 @@ lumelog filter --file bench.log --include ERROR --include WARN --any --exclude D
 lumelog filter --file ecu.log --time-format clock --since 23:59:59.900 --until 00:00:00.100
 lumelog issues --file ecu.log --group fold --top 20 --exclude DEBUG --out issues.csv
 lumelog issues --file ecu.log --min-level error --time-format clock --since 23:59:50 --until 00:00:20 --top 0
+lumelog fields --file events.jsonl --input jsonl --head 5
+lumelog fields --file events.jsonl --field level --field ecu.rpm --field msg --out events.tsv
+lumelog fields --file bench.log --input logfmt --include WARN --strict --out warnings.jsonl
 lumelog table --file sensors.csv --head 5
 lumelog table --file sensors.csv --where "2:equals:CAN1" --where "4:ge:90" --sort 4 --desc --columns 1,4,5 --line-numbers --out hot.tsv
 lumelog-can decode --log bus.log --format candump --out csv --limit 100 > sample.csv
@@ -149,6 +152,10 @@ lumelog-can decode --log - --format candump --limit 0 < bus.log
 每行只报告首次命中，JSONL 提供相对路径、绝对路径、从 1 开始的行和列、上下文与编码。列和长度按 UTF-16 单元计，`mark` 为预览中从 0 开始、右端不含的高亮范围。默认最多 10,000 行，`truncated` 为真时扫描提前结束。`--max 0` 仅统计全部命中行。最后一条汇总跳过的二进制文件、超限文件和解码异常。读取失败或正则遇到超过 200 MiB 的行时继续搜索其他记录，打印诊断并以状态码 1 退出。字面查找可分块搜索超长行。
 
 `issues` 在本地按关键词查找可能的告警、错误和致命故障，每行最多计一次。JSONL 默认列出最常见的 50 组和一条总计，附首末行、原文样例与时间。`--group message` 忽略常见行首时间戳和首尾空白，`exact` 按原行内容分组，`fold` 额外合并序号、线程、请求和耗时等字段的变化。`--min-level error` 只看错误及以上，`--top 0` 只计数。可复用 `filter` 的包含、排除、时间与行号条件，`--out` 将列出的组写入 CSV。关键词可能误报或漏报，请结合原文核对。单条记录限 200 MiB，超过 16 KiB 的记录或超出 20,000 组、16 MiB 分组键预算的新组会计入 `ungrouped`，总计仍包含这些命中。
+
+`fields` 可逐行识别 JSON 对象、logfmt 键值对和行首带时间或级别的文本，也可用 `--input` 固定格式。默认只列字段和统计，`--head` 加印样例，`--out` 导出全部解析结果并保留原始行号。重复 `--field` 可指定字段和顺序。嵌套 JSON 用点号分层，键名中的点写作 `\.`，反斜杠写作 `\\`。数组保留为单个值，长编号及小数按原文转成字符串。logfmt 支持双引号、JSON 转义及 `@prefix` 前缀。可复用行查询的筛选和时间范围。
+
+CSV 和 TSV 自动发现全文字段，显式选列或导出 JSONL 时只需扫描一遍。CSV 和 TSV 用 UTF-8 BOM，并保护可能被当作公式的文本。JSONL 每行包含 `line` 和 `fields`，缺失的键省略。空行另计，格式和编码异常默认跳过并报告首行，`--strict` 遇错立即停止。单行限 16 MiB、256 个字段，单个字段名或路径限 256 字节。总字段超过 256 个时可选列或导出 JSONL。
 
 `filter` 按行查找。`--include`、`--include-regex` 可以重复，默认要求全部命中，`--any` 改为任一命中。`--exclude`、`--exclude-regex`、从 1 开始的 `--from-line` / `--to-line` 和时间范围也会约束上下文。`--context N` 取前后各 N 行，也可以分别给 `--before` 和 `--after`。重叠只取一次。
 
@@ -339,6 +346,9 @@ lumelog filter --file bench.log --include ERROR --include WARN --any --exclude D
 lumelog filter --file ecu.log --time-format clock --since 23:59:59.900 --until 00:00:00.100
 lumelog issues --file ecu.log --group fold --top 20 --exclude DEBUG --out issues.csv
 lumelog issues --file ecu.log --min-level error --time-format clock --since 23:59:50 --until 00:00:20 --top 0
+lumelog fields --file events.jsonl --input jsonl --head 5
+lumelog fields --file events.jsonl --field level --field ecu.rpm --field msg --out events.tsv
+lumelog fields --file bench.log --input logfmt --include WARN --strict --out warnings.jsonl
 lumelog table --file sensors.csv --head 5
 lumelog table --file sensors.csv --where "2:equals:CAN1" --where "4:ge:90" --sort 4 --desc --columns 1,4,5 --line-numbers --out hot.tsv
 lumelog-can decode --log bus.log --format candump --out csv --limit 100 > sample.csv
@@ -353,6 +363,10 @@ lumelog-can decode --log - --format candump --limit 0 < bus.log
 JSONL reports the first match on each line with both paths, one-based line and column, context and encoding. Columns and lengths use UTF-16 units. `mark` is a zero-based half-open range in the preview. The default cap is 10,000 matching lines. A true `truncated` means scanning stopped early. `--max 0` counts all matching lines. The last object summarizes binary and oversized files and decode errors. Read failures and regex lines over 200 MiB produce diagnostics and exit status 1 after scanning the remaining records. Literal search streams even longer lines.
 
 `issues` checks for warning, error and fatal keywords locally. Each matching line counts once. JSONL lists the 50 most frequent groups by default, followed by totals. `--group message` ignores common leading timestamps and outer whitespace. Use `exact` for literal grouping or `fold` to merge varying sequence, process, request and duration fields as well. `--min-level error` excludes warnings. `--top 0` counts only. The same inclusion, exclusion, line and time filters apply. `--out` exports listed groups as CSV. Check examples against the source because keywords can miss or misclassify a problem. Records are limited to 200 MiB. Hits over 16 KiB or beyond the 20,000-group or 16 MiB key budget still count and appear in `ungrouped`.
+
+`fields` recognises JSON objects, logfmt key-value pairs and log lines beginning with a timestamp or severity. Use `--input` to require one format. The default output lists keys and totals. Add `--head` for previews or `--out` for all parsed rows with source numbers. Repeat `--field` to select columns in order. Nested object names use dots. Escape literal dots as `\.` and backslashes as `\\`. Arrays stay in one cell. Numbers retain their original spelling as strings. Logfmt supports double quotes, JSON escapes and an optional `@prefix`. Line and time filters apply to the original input.
+
+CSV and TSV discover keys across the whole input. Explicit columns and JSONL exports take one pass. CSV and TSV include a UTF-8 BOM and protect formula-like text. JSONL rows have `line` and `fields`, omitting absent keys. Blank lines count separately. Malformed and undecodable lines are skipped with the first error reported. Use `--strict` to stop on error. Limits are 16 MiB and 256 fields per record, with 256 bytes per key or path. For more than 256 distinct keys across the log, select columns or export JSONL.
 
 `filter` combines repeated `--include` or `--include-regex` clauses with AND, or OR with `--any`. Exclusions (`--exclude` or `--exclude-regex`), one-based `--from-line` / `--to-line` and time bounds also apply to context. Use `--context N` for both directions or `--before` and `--after` separately. Overlapping context is emitted once.
 

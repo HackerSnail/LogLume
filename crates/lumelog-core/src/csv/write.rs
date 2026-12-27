@@ -86,6 +86,18 @@ impl Output {
     }
 }
 
+/// Disarm text that a spreadsheet could interpret as a formula. Signed
+/// decimal values remain usable for calculations.
+pub fn spreadsheet_cell(s: &mut String) {
+    let trimmed = s.trim();
+    if s.starts_with(['\t', '\r', '\n'])
+        || (trimmed.starts_with(['=', '+', '-', '@'])
+            && !trimmed.parse::<f64>().is_ok_and(f64::is_finite))
+    {
+        s.insert(0, '\'');
+    }
+}
+
 impl Table {
     /// Write decoded UTF-8 records. Callers stage files and only publish after
     /// success. Cancellation and I/O failures cannot be mistaken for EOF.
