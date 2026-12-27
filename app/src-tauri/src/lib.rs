@@ -12,6 +12,7 @@ mod fif;
 mod gitinfo;
 mod keymap;
 mod launch;
+mod logfind;
 // Native macOS application menu (items forward `menu:` ids to the front end).
 mod menu;
 mod mf4;
@@ -71,6 +72,7 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .manage(state::AppDocs::default())
+        .manage(logfind::Sessions::default())
         .manage(table::Sessions::default())
         .manage(mf4::Mf4Sessions::default())
         .manage(watch::AppWatch::default())
@@ -131,6 +133,9 @@ pub fn run() {
             commands::doc_list,
             commands::search_run,
             commands::search_cancel,
+            logfind::log_find,
+            logfind::log_find_page,
+            logfind::log_find_close,
             commands::dbc_import,
             commands::can_parse,
             commands::can_parse_blf,

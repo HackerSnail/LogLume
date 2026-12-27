@@ -430,6 +430,52 @@ function runWithProgress<R, P extends { requestId: number }>(
   });
 }
 
+export interface LogFindRequest {
+  docId: number;
+  revision: number;
+  encoding: string;
+  pattern: string;
+  regex: boolean;
+  caseSensitive: boolean;
+  word: boolean;
+  rows: [number, number][] | null;
+  startLine: number;
+  backwards: boolean;
+}
+
+export interface LogHit { line: number; column: number; length: number }
+export interface LogPage { first: number; items: LogHit[] }
+export interface LogFindProgress {
+  requestId: number;
+  bytes: number;
+  total: number;
+  matches: number;
+  first: LogHit | null;
+  nearby: { initial: number; items: LogHit[] } | null;
+}
+export interface LogResult {
+  requestId: number;
+  matches: number;
+  initial: number | null;
+  page: LogPage | null;
+}
+
+export function logFind(
+  request: LogFindRequest,
+  onProgress: (progress: LogFindProgress) => void,
+  signal: AbortSignal,
+): Promise<LogResult | null> {
+  return runWithProgress("log_find", { request }, onProgress, signal);
+}
+
+export function logFindPage(docId: number, requestId: number, ordinal: number): Promise<LogPage> {
+  return call("log_find_page", { docId, requestId, ordinal });
+}
+
+export function logFindClose(docId: number, requestId: number): Promise<void> {
+  return call("log_find_close", { docId, requestId });
+}
+
 export interface RecordSelection {
   docId: number;
   revision: number;

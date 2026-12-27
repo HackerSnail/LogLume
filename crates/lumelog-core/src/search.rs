@@ -5,7 +5,9 @@
 //! overlap covers literals and at least 64 KiB of decoded UTF-8 for regexes.
 //! A greedy match reaching an artificial EOF is retried in a larger window.
 
+mod navigation;
 mod offsets;
+pub use navigation::{FindIndex, FindPattern, FindProgress, Position, Positions, PreparedFind};
 use offsets::Offsets;
 use regex::{Regex, RegexBuilder};
 use std::borrow::Cow;

@@ -1,0 +1,70 @@
+.log-find {
+  flex: 0 0 auto;
+  min-width: 0;
+  max-height: 44%;
+  overflow: auto;
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border);
+  color: var(--fg);
+  font: 12px/1.4 var(--font-ui);
+  container: log-find / inline-size;
+}
+.log-find [hidden], .lf-note:empty { display: none; }
+.lf-row, .lf-entry, .lf-scope, .lf-nav, .lf-count {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.lf-row {
+  flex-wrap: wrap;
+  padding: 5px 34px 5px 8px;
+  position: relative;
+}
+.lf-row button {
+  white-space: nowrap;
+  padding: 0 5px;
+  min-width: 25px;
+}
+.lf-row [data-action="close"] {
+  position: absolute;
+  top: 5px;
+  right: 6px;
+  font-size: 17px;
+}
+.lf-entry {
+  min-width: 0;
+  flex: 1 1 170px;
+  gap: 2px;
+}
+.lf-pattern { flex: 1 1 auto; min-width: 4ch; width: 0; font: 13px var(--font-mono); }
+.lf-entry [data-mode="regex"] { font: bold 14px var(--font-mono); }
+.lf-entry button[aria-pressed="true"] {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.lf-scope { white-space: nowrap; margin: 0 4px; }
+.lf-scope input { margin: 0; }
+.lf-nav { margin-left: auto; flex-wrap: wrap; gap: 2px; }
+.lf-count { white-space: nowrap; padding-right: 5px; font-variant-numeric: tabular-nums; }
+.lf-ordinal { text-align: center; min-width: 4ch; padding-inline: 3px; }
+.lf-row [data-action="prev"], .lf-row [data-action="next"] { font-size: 16px; }
+.lf-row [data-action="next"] { color: var(--accent); }
+.lf-note {
+  color: color-mix(in srgb, var(--fg) 78%, var(--bg-panel));
+  padding: 0 9px 4px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  font-variant-numeric: tabular-nums;
+}
+.lf-error, .lf-row [data-action="stop"] { color: var(--danger); }
+.log-find progress { display: block; width: 100%; height: 4px; accent-color: var(--accent); }
+@container log-find (max-width: 460px) {
+  .lf-entry { flex-basis: 100%; }
+  .lf-nav { margin-left: 0; }
+}
+@container log-find (max-width: 275px) {
+  .lf-entry { flex-wrap: wrap; }
+  .lf-pattern { flex-basis: 100%; }
+  .lf-count { flex-wrap: wrap; }
+}

@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-27 — 只读大日志逐处查找、附近预览和序号直达
+
+**Files:** `crates/lumelog-core/src/{search.rs,search/navigation.rs,search/navigation/{capture,nearby,tests}.rs}`、`app/src-tauri/src/{lib,commands,logfind,logfind/tests}.rs`、`app/frontend/src/{main,listview,ipc,ipc-doc.test,logfind,logfind.test}.ts`、`app/frontend/src/logfind.css`、`README.md`、`docs/features.md`、`CHANGELOG.md`。
+**Why:** 之前只读列表按 Ctrl+F 没有查找入口，行查询无法逐个定位同一行内的多个匹配。现在按原始行与 UTF-16 列定位，支持大小写、整词、逐行正则、F3 双向循环、输入序号、进度与停止。先预览起点附近每侧最多 64 处，后台按命中块记数，按需取至多 128 个位置。只看结果时默认限制在可见区间并跳过大段隐藏内容。文件变化、换条件和关闭标签会清理关联任务，防止旧回包覆盖新位置。
+**验证:** `cargo test --locked --workspace` 618 通过、1 个手动基准忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings`、前端 `npm run build`、`npm test` 458 项通过。`search::navigation` 9 组覆盖多编码跨块、密集非重叠、零宽和末尾空行、预览序号、跳过隐藏字节、取消与失效。`logfind::tests`、`logfind.test.ts`、`ipc-doc.test.ts` 验证任务归属、早停、乱序回包与键盘。Windows 独立 WebView2 调试版在 300 万行第 2500001 行查找 batch，首次显示约 11 秒降至 0.05 秒，约 13 秒统计完 300 万处，期间逐处导航并保留位置。筛 8 行耗时约 2.61→0.31 秒（含固定等待 0.24 秒）。另测三主题、最窄 395px、行查询 F3、编辑器独立查找、跨页表情和第 65535 列。未测 macOS/Linux 桌面。正则按行且单行上限 200 MiB，查找词上限 8192 个 UTF-8 字节，限 10 万个可见区间和 1048576 个命中块。
+
 ## 2026-12-27 — 重新打开误关的标签并恢复每份文件的阅读位置
 
 **Files:** `app/src-tauri/src/{commands,menu}.rs`、`app/frontend/src/{main,session,session.test,startpage,startpage.test,keymap,keymap.test,ipc,ipc-doc.test}.ts`、`app/frontend/src/startpage.css`、`README.md`、`docs/features.md`、`CHANGELOG.md`。

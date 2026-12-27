@@ -30,6 +30,7 @@ VS Code 功能全，但启动和内存开销大，打开 GB 级日志容易把�
 ### 功能亮点
 
 * **超大日志**支持超过 4 GiB 的文件。超过 200 MiB 自动进入只读，后台分组建立行索引，边读边显示。虚拟列表只取当前窗口，遇到异常长的记录会标明仅预览行首。滚动条或 `End` 可到达最后一行，滚轮仍按原行高移动。
+* **在只读日志中查找**。按 `Ctrl+F`，输入内容后按 `Enter`。支持区分大小写、整词和逐行正则。`Enter` 或 `F3` 逐处向下，按住 `Shift` 反向。统计期间可先浏览附近的命中，完成后输入序号跳转。过滤后默认只搜可见行。`Esc` 关闭并回到日志。
 * **查看与提取日志行**。点击长行标记、双击行号或选中后按 `Enter` 分页查看，`Ctrl+F` 在本页查找。勾选「整行」后按 `Enter` 可跨页查找，`Shift+Enter` 反向跳转。`Ctrl+G` 在查看器里定位到指定列。`Shift+单击` 扩选，`Ctrl+A` 全选当前视图，`Ctrl+C` 复制，`Ctrl+Shift+C` 附原行号。右键可提取到新文档或按原编码导出完整记录。筛选后只取可见行。
 * **工控编码**：UTF-8 / UTF-16、GBK / GB18030 / Big5 / Shift-JIS、EUC-JP / KR、KOI8-R / U 自动识别与切换，编码和行尾在保存、导出时保持一致。设备与 ECU 导出的老编码日志不用先转码。
 * **CAN 与测量数据**：DBC 导入与信号解码，candump / ASC / 正则 / CAN FD / BLF 报文源，MF4（MDF4）测量数据的表格与波形视图，报文过滤及 CSV / JSONL 导出。
@@ -221,6 +222,7 @@ The full feature list is in [docs/features.md](docs/features.md), design notes i
 ### Highlights
 
 * **Huge logs** can exceed 4 GiB. Files above 200 MiB open read-only with a compact background index and a virtualized view. Unusually long records are marked when the viewer shows only a prefix. The scrollbar and `End` reach the final row even beyond browser layout limits.
+* **Find in a read-only log.** Press `Ctrl+F`, enter a pattern and press `Enter`. Toggle case sensitivity, whole words or line-based regular expressions. Use `Enter` or `F3` to move between occurrences, and hold `Shift` to go back. Browse nearby hits while counting continues or type a match number once the count is ready. In a filtered view, Find starts with visible rows only. Press `Esc` to return to the log.
 * **Inspect and extract records.** Click the long-line badge, double-click a line number or press `Enter` to page through a record. `Ctrl+F` searches the current page. Check 「整行」 and press `Enter` to search across all pages. Use `Shift+Enter` for the previous match and `Ctrl+G` for a specific column. Shift-click extends the selection and `Ctrl+A` selects the current view. Copy with `Ctrl+C` or include source line numbers with `Ctrl+Shift+C`. Right-click to create a draft or stream complete records in the original encoding. Hidden rows stay excluded.
 * **Industrial encodings**: auto-detect and switch between UTF-8 / UTF-16, GBK / GB18030 / Big5 / Shift-JIS, EUC-JP / KR and KOI8-R / U. Encoding and line endings survive save and export, so logs from devices and ECUs need no pre-conversion.
 * **CAN and measurement data**: DBC import and signal decoding; candump / ASC / regex / CAN FD / BLF message sources; MF4 (MDF4) tables and waveform views; message filtering and CSV / JSONL export.

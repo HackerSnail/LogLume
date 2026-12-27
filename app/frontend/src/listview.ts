@@ -52,6 +52,7 @@ export interface ListViewOpts {
   followEnd?: () => boolean;
   onInspectLine?: (line: number) => void;
   onLocationMismatch?: () => void;
+  onSubsetChange?: () => void;
   onCopySelection?: (numbered: boolean) => void;
 }
 
@@ -150,7 +151,7 @@ export class ListView implements TabView {
   private scrollScheduled = false;
   private flashIndex = -1;
   private flashTimer = 0;
-  private point?: RecordPoint & { line: number; scroll: boolean };
+  private point?: RecordPoint & { line: number; scroll: boolean; source: RecordPoint };
 
   // ---- filter/subset view state (M3) ----
   private viewKey: QueryHits | LineHit[] | null = null;
@@ -317,6 +318,26 @@ export class ListView implements TabView {
     return sel !== null && line >= sel.from && line <= sel.to;
   }
 
+  /** Use a visible selection as the starting row, otherwise the viewport. */
+  findStartLine(): number {
+    const top = this.topLine();
+    const selected = this.selHead;
+    if (selected === null || selected < top) return top + 1;
+    const distance = this.hideNon ? this.slotForLine(selected) - this.slotForLine(top) : selected - top;
+    return (distance * ROW_HEIGHT < this.scroll.height ? selected : top) + 1;
+  }
+
+  visibleSubset(): QueryHits["rows"] | undefined {
+    return this.hideNon ? this.hits?.rows : undefined;
+  }
+
+  /** An older search must never erase a newer jump or directory hit. */
+  clearPoint(source: RecordPoint): void {
+    if (this.point?.source !== source) return;
+    this.point = undefined;
+    if (!this.destroyed) this.render(true);
+  }
+
   hasVisibleLines(): boolean {
     return this.viewTotal() > 0;
   }
@@ -365,6 +386,7 @@ export class ListView implements TabView {
     this.seq++;
     const top = this.topLine();
     this.emptyAnchor = top;
+    const subset = this.visibleSubset();
     if (hideNon !== this.hideNon || (hideNon && hits !== this.viewKey)) {
       this.selAnchor = this.selHead = null;
     }
@@ -375,6 +397,7 @@ export class ListView implements TabView {
     this.renderFirst = this.renderLast = -1;
     this.scroll.update(Math.max(this.viewTotal(), 1) * ROW_HEIGHT);
     this.scrollToLine(top);
+    if (this.visibleSubset() !== subset) this.opts.onSubsetChange?.();
   }
 
   /** Current vertical scroll offset (px) — kept across an external reload. */
@@ -447,7 +470,7 @@ export class ListView implements TabView {
    * timer, so a fast scroll never strands the flash class on the wrong row.
    */
   revealLine(index0: number, before = 0, point?: RecordPoint): void {
-    this.point = point && { ...point, line: index0, scroll: true };
+    this.point = point && { ...point, line: index0, scroll: true, source: point };
     this.flashIndex = this.hideNon && this.hits?.rows.length ? this.hits.rows.at(this.slotForLine(index0)) : index0;
     if (before > 0) {
       const slot = this.hideNon ? this.slotForLine(index0) : index0;

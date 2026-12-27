@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { docOpen, recentCatalog, recentPin, recentRemove, recentClear, docLinesAt, fifRun, type FifRequest, filterRun, exportLines, type QueryRequest, type QueryBatch, docSelectionExport, docSelectionText, docLinePage, loadAllText, loadWindow, ocrImage, type ChunkPayload, type OcrProgress } from "./ipc";
+import { logFind, logFindClose, logFindPage, docOpen, recentCatalog, recentPin, recentRemove, recentClear, docLinesAt, fifRun, type FifRequest, filterRun, exportLines, type QueryRequest, type QueryBatch, docSelectionExport, docSelectionText, docLinePage, loadAllText, loadWindow, ocrImage, type ChunkPayload, type OcrProgress } from "./ipc";
 
 const ipc = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({
@@ -66,6 +66,32 @@ describe("OCR job cancellation", () => {
 });
 
 describe("document IPC payloads", () => {
+  it("routes log positions to the right request and remembers stop before the first tick", async () => {
+    const request = {
+      docId: 7, revision: 37, encoding: "UTF-8", pattern: "temp", word: true, caseSensitive: false,
+      regex: false, rows: null, startLine: 1, backwards: false,
+    };
+    const controller = new AbortController();
+    const progress = vi.fn();
+    ipc.invoke.mockImplementation(async (cmd, args) => {
+      if (cmd === "log_find") {
+        controller.abort();
+        args.onProgress.onmessage({ requestId: 0 });
+        return null;
+      }
+    });
+    expect(await logFind(request, progress, controller.signal)).toBeNull();
+    await logFindPage(7, 5, 1024);
+    await logFindClose(7, 5);
+    expect(progress).not.toHaveBeenCalled();
+    expect(ipc.invoke.mock.calls).toEqual([
+      ["log_find", { request, onProgress: expect.anything() }],
+      ["search_cancel", { requestId: 0 }],
+      ["log_find_page", { docId: 7, requestId: 5, ordinal: 1024 }],
+      ["log_find_close", { docId: 7, requestId: 5 }],
+    ]);
+  });
+
   it("forwards the same bounded selection, encoding and revision to all range actions", async () => {
     const selection = { docId: 5, revision: 13, encoding: "UTF-16LE", ranges: [[4, 4]] as [number, number][] };
     const controller = new AbortController();

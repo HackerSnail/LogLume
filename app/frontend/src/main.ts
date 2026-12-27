@@ -294,6 +294,7 @@ const tabs = new TabStrip(tabsEl, {
     const changed = modifiedDocs.get(id);
     if (changed) showExtBar(id, changed);
     queries?.activate(id);
+    for (const [owner, bar] of logFindBars) bar.activate(owner === id);
     resumeSourceLine(id);
     if (parserOwner !== null && id !== parserOwner) clearParser("文档已切换，请重新解析");
     tables?.activate(id);
@@ -1203,6 +1204,7 @@ function openListContextMenu(e: MouseEvent, list: ListView, docId: number): void
       items: aiMenuItems(logDoc, !!sel),
     },
     "sep",
+    { label: selectedText ? "在日志中查找所选文字…" : "在当前日志中查找…", hint: "Ctrl+F", icon: "i-search", run: () => openDocumentFind(singleLineSelection(selectedText)) },
     { label: "在文件中查找…", hint: keymapState.bindings.fif, run: () => openFindInFiles(singleLineSelection(selectedText)) },
     { label: singleLineSelection(selectedText) ? "用选中文字查询整行" : "打开行查询", icon: "i-search", run: () => openQueryPanel(singleLineSelection(selectedText)) },
     {
@@ -1793,10 +1795,11 @@ function closeMf4(): void {
 }
 
 let tables: import("./tableview").TableWorkspace | undefined;
-const pendingSourceLines = new Map<number, { line: number; point?: RecordPoint; restore?: boolean }>();
+const pendingSourceLines = new Map<number, { line: number; point?: RecordPoint; restore?: boolean; current?: () => boolean }>();
 
 function invalidateDocumentTools(id: number, afterEdit = false): void {
   pendingSourceLines.delete(id);
+  logFindBars.get(id)?.invalidate();
   queries?.invalidate(id, afterEdit);
   tables?.invalidate(id);
   if (parserOwner === id) clearParser("文档已变化，请重新解析");
@@ -1811,15 +1814,16 @@ function resumeSourceLine(id: number): void {
     if (pending.restore) {
       pendingSourceLines.delete(id);
       lists.get(id)?.scrollToLine(pending.line - 1);
-    } else locateRecord(id, pending.line, pending.point);
+    } else locateRecord(id, pending.line, pending.point, pending.current);
   });
 }
 
-function locateRecord(id: number, line: number, point?: RecordPoint): void {
+function locateRecord(id: number, line: number, point?: RecordPoint, current?: () => boolean): void {
+  if (current && !current()) return;
   if (tabs.active()?.info.docId !== id || !Number.isSafeInteger(line) || line < 1) return;
   // The final indexed row can still be incomplete until the next newline.
   if (indexing.has(id) && (indexed.get(id) ?? 0) <= line) {
-    pendingSourceLines.set(id, { line, point });
+    pendingSourceLines.set(id, { line, point, current });
     toastMsg(`原文第 ${line} 行仍在索引，完成后将自动定位`);
     return;
   }
@@ -1837,7 +1841,7 @@ function locateRecord(id: number, line: number, point?: RecordPoint): void {
     if (point && paged) {
       const job = recordSnapshot(id, [[line - 1, line - 1]], 1);
       if (job) void import("./recordview").then(({ showRecord }) => {
-        if (tabs.active()?.info.docId === id && lists.get(id) === list &&
+        if ((!current || current()) && tabs.active()?.info.docId === id && lists.get(id) === list &&
             docStates.get(id)?.revision === job.selection.revision && !document.querySelector("dialog[open]")) {
           showRecord(job.selection, job.name, point);
         }
@@ -3978,6 +3982,7 @@ async function reloadDocFromDisk(docId: number, path: string, discard?: EditorSn
         editors.delete(docId);
         mountList(info, path);
       } else {
+        dropLogFind(docId);
         await mountDoc(info, path);
         lists.delete(docId);
       }
@@ -4147,6 +4152,7 @@ function mountList(info: DocInfo, path: string): void {
         updateInspector(info.docId);
       }
     },
+    onSubsetChange: () => logFindBars.get(info.docId)?.scopeChanged(),
     onLocationMismatch: () => toastMsg("此行内容与查找结果不同，请重新查找"),
     onInspectLine: (line) => void recordAction(recordSnapshot(info.docId, [[line, line]], 1), "inspect"),
     onCopySelection: (numbered) => void recordAction(listSnapshot(list), numbered ? "numbered" : "copy"),
@@ -4547,6 +4553,7 @@ function removeDocument(docId: number): void {
   indexing.delete(docId);
   pendingTail.delete(docId);
   if (followResumeOwner === docId) hideFollowResume();
+  dropLogFind(docId);
   tabs.remove(docId);
   docStates.delete(docId);
   editors.delete(docId);
@@ -4702,6 +4709,54 @@ async function handleReadonlyAppend(docId: number, path: string): Promise<void> 
     if (docId === tabs.active()?.info.docId) status.setFollow(false);
     if (followResumeOwner === docId) hideFollowResume();
   }
+}
+
+const logFindBars = new Map<number, import("./logfind").LogFindBar>();
+
+function dropLogFind(id: number): void {
+  logFindBars.get(id)?.destroy();
+  logFindBars.delete(id);
+}
+
+function openDocumentFind(initial?: string): void {
+  const id = tabs.active()?.info.docId;
+  if (id === undefined) { toastMsg("请先打开一个文档"); return; }
+  const list = lists.get(id);
+  if (!list) { editors.get(id)?.openSearch(); return; }
+  const sel = window.getSelection();
+  const text = initial ?? (sel && list.root.contains(sel.anchorNode) && list.root.contains(sel.focusNode)
+    ? singleLineSelection(sel.toString()) : undefined);
+  void import("./logfind").then(({ LogFindBar }) => {
+    if (tabs.active()?.info.docId !== id || lists.get(id) !== list) return;
+    let bar = logFindBars.get(id);
+    if (!bar) {
+      bar = new LogFindBar({
+        id, doc: () => docStates.get(id), startLine: () => list.findStartLine(),
+        subset: () => list.visibleSubset(), focus: () => list.focus(),
+        reveal: hit => locateRecord(id, hit.line, hit, () => !!bar?.owns(hit)),
+        clear: hit => {
+          if (pendingSourceLines.get(id)?.point === hit) pendingSourceLines.delete(id);
+          list.clearPoint(hit);
+        },
+      });
+      logFindBars.set(id, bar);
+      tabsEl.querySelector(".tabbar")!.after(bar.root);
+    }
+    bar.open(text);
+  }).catch(reportError);
+}
+
+function handleLogFind(e: KeyboardEvent, accel: string | null): boolean {
+  const id = tabs.active()?.info.docId;
+  if (id === undefined || !lists.has(id) || document.querySelector(".palette-overlay")) return false;
+  const bar = logFindBars.get(id);
+  const target = e.target instanceof Element ? e.target : undefined;
+  if (!target?.closest(".log-find") && target?.closest("input,textarea,select,[contenteditable=true],.line-query")) return false;
+  if (accel === "Ctrl+F") openDocumentFind();
+  else if (bar && !bar.root.hidden && (accel === "F3" || accel === "Shift+F3")) bar.step(e.shiftKey ? -1 : 1);
+  else if (bar && !bar.root.hidden && accel === "Escape" && target?.closest(".listview")) bar.close();
+  else return false;
+  return true;
 }
 
 // Load the line-query controls and editor marks on first use.
@@ -5347,6 +5402,7 @@ function buildCommands(): Command[] {
     { id: "fmt-json-min", title: "JSON：压缩", run: () => applyFormatter("json-min") },
     { id: "fmt-xml", title: "XML：格式化", run: () => applyFormatter("xml") },
     { id: "fmt-sql", title: "SQL：排版", run: () => applyFormatter("sql") },
+    { id: "find-current", title: "在当前文档中查找…", hint: "Ctrl+F", run: () => openDocumentFind() },
     { id: "replace-preview", title: "查找并替换（预览）…", run: () => openReplacePreview() },
     { id: "bookmark-toggle", title: "书签：切换当前行", run: () => activeEditor()?.toggleBookmark() },
     { id: "bookmark-next", title: "书签：下一条", run: () => activeEditor()?.nextBookmark() },
@@ -5667,6 +5723,11 @@ function registerShortcuts(): void {
     if (keymapModalOpen || scriptModalOpen || aiModalOpen || ocrReview || document.querySelector(".modal-3way, dialog[open]") || isIMEEvent(e)) return;
     const accel = eventToAccel(e);
     const action = accel ? keymapState.accelToAction[accel] : undefined;
+    if (handleLogFind(e, accel)) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
     if (action === "jump") openJumpPrompt();
     else if (action === "query") openQueryPanel();
     else if (action === "quick-open") void quickOpen();

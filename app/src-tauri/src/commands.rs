@@ -707,6 +707,7 @@ pub fn doc_close(
         }
     }
     if state.remove(doc_id) {
+        app.state::<crate::logfind::Sessions>().remove(doc_id, None);
         app.state::<crate::table::Sessions>().remove_doc(doc_id);
         Ok(())
     } else {
