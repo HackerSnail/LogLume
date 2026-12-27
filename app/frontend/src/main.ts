@@ -50,6 +50,7 @@ import {
   scriptWrite,
   scriptDelete,
   scriptRun,
+  scriptPreview,
   scriptCancel,
   mf4Open,
   mf4Close,
@@ -1799,6 +1800,7 @@ let tables: import("./tableview").TableWorkspace | undefined;
 const pendingSourceLines = new Map<number, { line: number; point?: RecordPoint; restore?: boolean; current?: () => boolean }>();
 
 function invalidateDocumentTools(id: number, afterEdit = false): void {
+  scriptModal?.invalidateSource(id);
   pendingSourceLines.delete(id);
   invalidateCan(id);
   logFindBars.get(id)?.invalidate();
@@ -4606,6 +4608,7 @@ function removeDocument(docId: number): void {
   if (where) closedFiles.remember(where, tabs.list().findIndex(t => t.docId === docId));
   cancelRecovery(docId);
   if (parserOwner === docId) clearParser("文档已关闭");
+  scriptModal?.invalidateSource(docId);
   clearExternalWarning(docId);
   watchPending.delete(docId);
   followStates.delete(docId);
@@ -5361,14 +5364,30 @@ function openScriptManager(): void {
   const id = tabs.active()?.info.docId;
   const source = () => id === undefined ? undefined : docStates.get(id);
   scriptModalOpen = true;
-  void import("./script-ui").then(({ openScriptModal }) => {
+  void import("./script-ui").then(({ openScriptModal, scriptSample }) => {
     scriptModal = openScriptModal({
+      owner: id,
       hasDocument: () => !!source(),
       defaultOutputBase: () => basenameOf(source()?.path ?? "script"),
       list: scriptList,
       read: scriptRead,
       write: scriptWrite,
       remove: scriptDelete,
+      selected: id !== undefined && (!!editors.get(id)?.view.state.selection.ranges.some(s => !s.empty)
+        || !!lists.get(id)?.selectedLines()),
+      preview: (code, selected, count, done) => {
+        const ds = source();
+        if (id === undefined || !ds) throw new Error("预览文档已关闭");
+        const sample = scriptSample(editors.get(id)?.view.state, lists.get(id), selected, count);
+        return scriptPreview({ docId: id, revision: ds.revision, encoding: ds.encoding, code, sample }, done);
+      },
+      copy: (text) => navigator.clipboard.writeText(text),
+      extract: (text) => newDraft(text, `${basenameOf(source()?.path ?? "script")}-预览.txt`),
+      reveal: (line) => {
+        if (id === undefined || !source()) return;
+        tabs.activate(id);
+        locateRecord(id, line, { column: 1, length: 0 });
+      },
       chooseTarget: async (base) => {
         const picked = await save({
           defaultPath: `${base}.out.txt`,

@@ -115,6 +115,7 @@ pub fn run() {
             commands::script_write,
             commands::script_delete,
             commands::script_run,
+            script::preview::script_preview,
             commands::script_cancel,
             plugins::syntax_plugins_list,
             plugins::parser_plugins_list,

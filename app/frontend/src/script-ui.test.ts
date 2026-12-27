@@ -15,6 +15,11 @@ beforeEach(() => {
 
 function baseOpts(over: Partial<ScriptModalOpts> = {}): ScriptModalOpts {
   return {
+    selected: false,
+    preview: vi.fn().mockResolvedValue(18),
+    copy: vi.fn().mockResolvedValue(undefined),
+    extract: vi.fn().mockResolvedValue(true),
+    reveal: vi.fn(),
     hasDocument: () => true,
     defaultOutputBase: () => "doc",
     list: vi.fn().mockResolvedValue([
@@ -273,5 +278,35 @@ describe("script library guardrails", () => {
     callbacks.onDone(done);
     resolve(18);
     expect(await modal.requestClose()).toBe(true);
+  });
+});
+
+describe("script preview lifecycle", () => {
+  it("trials never open a save picker and ignore results for a changed source", async () => {
+    const opts = baseOpts({ owner: 33, selected: true });
+    const modal = openScriptModal(opts);
+    await wait();
+    shortcut("Enter", true);
+    await flush();
+    expect(opts.chooseTarget).not.toHaveBeenCalled();
+    const preview = vi.mocked(opts.preview);
+    expect(preview).toHaveBeenCalledWith(SCRIPT_TEMPLATE, true, 20, expect.any(Function));
+    const value = {
+      rows: [{ line: 86, input: "x", output: "y" }], console: [], failedLine: null,
+      stats: { scanned: 1, written: 1, dropped: 0, error: null, cancelled: false, truncatedConsole: false },
+    };
+    modal.invalidateSource(33);
+    preview.mock.calls[0][3](value);
+    expect(q(".script-status").textContent).toContain("文档已变化");
+    expect(document.querySelector(".script-comparison")).toBeNull();
+    shortcut("Enter", true);
+    await wait();
+    preview.mock.calls[1][3](value);
+    modal.invalidateSource(34);
+    expect(q(".script-locate").textContent).toBe("86");
+    change("update");
+    expect(document.querySelector(".script-comparison")).toBeNull();
+    change(SCRIPT_TEMPLATE);
+    await closeModal();
   });
 });

@@ -19,6 +19,7 @@ use lumelog_core::doc::DocFile;
 use rquickjs::function::Func;
 use rquickjs::{Context, FromJs, Function, Object, Runtime, Value};
 use serde::Serialize;
+pub(crate) mod preview;
 mod store;
 pub(crate) use store::*;
 
@@ -175,20 +176,76 @@ pub fn run_script(
             return stats;
         }
     };
-    let writer = &mut output.writer;
-    let source_path = source.to_string_lossy().into_owned();
-
-    let rt = match Runtime::new() {
-        Ok(rt) => rt,
-        Err(e) => {
-            stats.error = Some(format!("创建 JS 运行时失败：{e}"));
-            return stats;
+    let mut emit = |_: u64, _: &str, result: Option<&str>| {
+        if let Some(s) = result {
+            output
+                .writer
+                .write_all(s.as_bytes())
+                .and_then(|_| output.writer.write_all(b"\n"))
+                .map_err(|e| RunStop::Io(format!("写入输出文件失败：{e}")))?;
         }
+        Ok(())
     };
+    let host = ScriptHost {
+        on_console,
+        on_progress,
+        emit: &mut emit,
+        cancel,
+        seconds: MAX_SECONDS,
+    };
+    let run = execute(lines.by_ref(), &source, code, &mut stats, host);
+    stats.cancelled |= lines.cancelled();
+    if let Err(e) = run {
+        stats.error = Some(e);
+        return stats;
+    }
+    if let Err(e) = lines.finish().and_then(|_| check_target()) {
+        stats.error = Some(format!("{}，未保存脚本结果", e.message));
+        return stats;
+    }
+    match output.finish(stats.cancelled || stats.error.is_some()) {
+        Ok(message) => stats.output_message = message,
+        Err(e) => stats.error = Some(e.message),
+    }
+    stats
+}
+
+type Emit<'a> = dyn FnMut(u64, &str, Option<&str>) -> Result<(), RunStop> + 'a;
+struct ScriptHost<'a> {
+    on_console: &'a mut dyn FnMut(ScriptConsole),
+    on_progress: &'a mut dyn FnMut(ScriptProgress),
+    emit: &'a mut Emit<'a>,
+    cancel: Arc<dyn Fn() -> bool + Send + Sync>,
+    seconds: u64,
+}
+
+/// The preview and file writer see exactly the same callbacks, including
+/// dropped records. A host error aborts publication. A JS failure has stats
+/// and a completed prefix that the caller can offer separately.
+fn execute(
+    lines: impl Iterator<Item = (u64, String)>,
+    source: &Path,
+    code: &str,
+    stats: &mut ScriptStats,
+    host: ScriptHost<'_>,
+) -> Result<(), String> {
+    let ScriptHost {
+        on_console,
+        on_progress,
+        emit,
+        cancel,
+        seconds,
+    } = host;
+    if cancel() {
+        stats.cancelled = true;
+        return Ok(());
+    }
+    let source_path = source.to_string_lossy().into_owned();
+    let rt = Runtime::new().map_err(|e| format!("创建 JS 运行时失败：{e}"))?;
     rt.set_memory_limit(MEMORY_LIMIT);
     rt.set_max_stack_size(STACK_LIMIT);
     let start = Instant::now();
-    let deadline = Duration::from_secs(MAX_SECONDS);
+    let deadline = Duration::from_secs(seconds);
     {
         let cancel = cancel.clone();
         rt.set_interrupt_handler(Some(Box::new(move || {
@@ -198,16 +255,7 @@ pub fn run_script(
 
     let console_pending: Rc<RefCell<Vec<ScriptConsole>>> = Rc::new(RefCell::new(Vec::new()));
     let console_buf = Rc::new(RefCell::new(ConsoleBuf::new()));
-    let mut cancelled = false;
-    let mut script_error: Option<String> = None;
-
-    let ctx = match Context::full(&rt) {
-        Ok(c) => c,
-        Err(e) => {
-            stats.error = Some(format!("创建 JS 上下文失败：{e}"));
-            return stats;
-        }
-    };
+    let ctx = Context::full(&rt).map_err(|e| format!("创建 JS 上下文失败：{e}"))?;
 
     let result = ctx.with(|ctx| -> Result<(), RunStop> {
         let globals = ctx.globals();
@@ -242,14 +290,12 @@ pub fn run_script(
         };
 
         let mut out_bytes: u64 = 0;
-        for (line_number, text) in lines.by_ref() {
+        for (line_number, text) in lines {
             if cancel() {
-                cancelled = true;
-                break;
+                return Err(RunStop::Cancelled);
             }
             if start.elapsed() > deadline {
-                script_error = Some(format!("脚本超时（{MAX_SECONDS}s）"));
-                break;
+                return Err(RunStop::Js(format!("脚本超时（{seconds}s）")));
             }
             stats.scanned += 1;
             let ctx_obj =
@@ -263,16 +309,17 @@ pub fn run_script(
             ctx_obj
                 .set("path", source_path.as_str())
                 .map_err(|e| RunStop::Js(format!("设置 ctx.path 失败：{e}")))?;
-            let value: Value = on_line.call((text, ctx_obj)).map_err(|e| {
+            let value: Value = on_line.call((text.as_str(), ctx_obj)).map_err(|e| {
                 if cancel() {
                     RunStop::Cancelled
                 } else if start.elapsed() > deadline {
-                    RunStop::Js(format!("脚本超时（{MAX_SECONDS}s）"))
+                    RunStop::Js(format!("脚本超时（{seconds}s）"))
                 } else {
                     RunStop::Js(format!("第 {line_number} 行：{}", catch_message(&ctx, e)))
                 }
             })?;
             if value.is_null() || value.is_undefined() {
+                emit(line_number, &text, None)?;
                 stats.dropped += 1;
             } else if value.is_string() {
                 let s = rquickjs::String::from_js(&ctx, value)
@@ -282,16 +329,9 @@ pub fn run_script(
                     .map_err(|e| RunStop::Js(format!("第 {line_number} 行：{e}")))?;
                 let bytes = s.len() as u64 + 1;
                 if out_bytes + bytes > MAX_OUTPUT_BYTES {
-                    script_error = Some("输出超过 4 GiB 上限".into());
-                    break;
+                    return Err(RunStop::Js("输出超过 4 GiB 上限".into()));
                 }
-                if writer
-                    .write_all(s.as_bytes())
-                    .and_then(|_| writer.write_all(b"\n"))
-                    .is_err()
-                {
-                    return Err(RunStop::Io("写入输出文件失败".into()));
-                }
+                emit(line_number, &text, Some(&s))?;
                 out_bytes += bytes;
                 stats.written += 1;
             } else {
@@ -304,7 +344,7 @@ pub fn run_script(
             for m in msgs {
                 on_console(m);
             }
-            if stats.scanned % PROGRESS_EVERY == 0 {
+            if stats.scanned.is_multiple_of(PROGRESS_EVERY) {
                 on_progress(ScriptProgress {
                     scanned: stats.scanned,
                     written: stats.written,
@@ -325,29 +365,17 @@ pub fn run_script(
         written: stats.written,
     });
 
-    if let Err(stop) = result {
-        match stop {
-            RunStop::Js(msg) => script_error = Some(msg),
-            RunStop::Cancelled => cancelled = true,
-            RunStop::Io(msg) => {
-                stats.cancelled = cancelled;
-                stats.error = Some(msg);
-                return stats;
-            }
+    match result {
+        Err(RunStop::Io(msg)) => return Err(msg),
+        Err(RunStop::Cancelled) => stats.cancelled = true,
+        Err(RunStop::Js(_)) if cancel() => stats.cancelled = true,
+        Err(RunStop::Js(_)) if start.elapsed() > deadline => {
+            stats.error = Some(format!("脚本超时（{seconds}s）"))
         }
+        Err(RunStop::Js(msg)) => stats.error = Some(msg),
+        Ok(()) => stats.cancelled = cancel(),
     }
-    cancelled |= lines.cancelled();
-    stats.cancelled = cancelled;
-    if let Err(e) = lines.finish().and_then(|_| check_target()) {
-        stats.error = Some(format!("{}，未保存脚本结果", e.message));
-        return stats;
-    }
-    stats.error = script_error;
-    match output.finish(cancelled || stats.error.is_some()) {
-        Ok(message) => stats.output_message = message,
-        Err(e) => stats.error = Some(e.message),
-    }
-    stats
+    Ok(())
 }
 
 #[cfg(test)]

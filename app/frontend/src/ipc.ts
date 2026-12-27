@@ -1520,6 +1520,26 @@ export function scriptDelete(name: string, expected: string): Promise<void> {
   return call<void>("script_delete", { name, expected });
 }
 
+export type ScriptSample =
+  | { kind: "head"; count: number }
+  | { kind: "editor"; rows: [number, string][] }
+  | { kind: "selection"; indices: number[] };
+export interface ScriptPreview {
+  rows: { line: number; input: string; output: string | null }[];
+  stats: ScriptStats;
+  console: ScriptConsole[];
+  failedLine: number | null;
+}
+
+export function scriptPreview(
+  request: { docId: number; revision: number; encoding: string; code: string; sample: ScriptSample },
+  done: (result: ScriptPreview) => void,
+): Promise<number> {
+  const onDone = new Channel<ScriptPreview>();
+  onDone.onmessage = done;
+  return call<number>("script_preview", { request, onDone });
+}
+
 /** Run `code` over a document's lines; cancel via `scriptCancel`. */
 export function scriptRun(args: {
   docId: number;

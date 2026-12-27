@@ -1,10 +1,13 @@
 import type { ScriptEntry, ScriptSource, ScriptConsole, ScriptProgress, ScriptStats } from "./ipc";
+import { scriptResults, type TrialOps } from "./script-preview";
+export { scriptSample } from "./script-preview";
 import { StreamJob } from "./lineinput";
 import { el, errorText, scriptPrompt, SCRIPT_TEMPLATE } from "./script-library";
 import "./script-ui.css";
 
 export { SCRIPT_TEMPLATE };
-export interface ScriptModalOpts {
+export interface ScriptModalOpts extends TrialOps {
+  owner?: number;
   hasDocument: () => boolean;
   defaultOutputBase: () => string;
   list: () => Promise<ScriptEntry[]>;
@@ -22,7 +25,10 @@ export interface ScriptModalOpts {
   cancel: (reqId: number) => Promise<void>;
   onClose: () => void;
 }
-export interface ScriptModal { requestClose(): Promise<boolean> }
+export interface ScriptModal {
+  requestClose(): Promise<boolean>;
+  invalidateSource(id: number): void;
+}
 
 export function openScriptModal(opts: ScriptModalOpts): ScriptModal {
   let scripts: ScriptEntry[] = [];
@@ -31,6 +37,7 @@ export function openScriptModal(opts: ScriptModalOpts): ScriptModal {
   let busy = false;
   let job: StreamJob | null = null;
   let refreshId = 0;
+  let sourceVersion = 0;
   const appRoot = document.getElementById("app");
   const previous = document.activeElement;
   const overlay = el("div", "script-modal");
@@ -67,10 +74,29 @@ export function openScriptModal(opts: ScriptModalOpts): ScriptModal {
   copyBtn.title = "另存为 UTF-8 副本 (Ctrl+Shift+S)";
   const reloadBtn = el("button", "script-reload", "重新加载");
   const delBtn = el("button", "script-delete", "删除");
-  const runBtn = el("button", "script-run btn btn-primary", "运行并导出…");
+  const runBtn = el("button", "script-run btn btn-primary", "导出全文…");
   runBtn.title = "在当前文档上运行编辑中的代码 (Ctrl+Enter)";
   const cancelBtn = el("button", "script-cancel", "停止");
-  toolbar.append(saveBtn, copyBtn, reloadBtn, delBtn, runBtn, cancelBtn);
+  const scope = el("select", "script-scope");
+  scope.setAttribute("aria-label", "预览范围");
+  scope.add(new Option("文件开头", "head"));
+  const selection = new Option("选中行", "selection");
+  selection.disabled = !opts.selected;
+  scope.add(selection);
+  scope.value = opts.selected ? "selection" : "head";
+  scope.title = "试跑只处理样本，选中行保留原行号，运行并导出始终处理全文";
+  const limit = el("input", "script-limit");
+  limit.type = "number";
+  limit.min = "1";
+  limit.max = "200";
+  limit.value = "20";
+  limit.title = "最多预览行数 (1–200)";
+  limit.setAttribute("aria-label", limit.title);
+  const trial = el("button", "script-trial", "预览");
+  trial.title = "试跑样本，查看原文和输出 (Ctrl+Shift+Enter)";
+  const sample = el("div", "script-sample");
+  sample.append(scope, limit, el("span", "", "行"), trial);
+  toolbar.append(saveBtn, copyBtn, reloadBtn, delBtn, sample, runBtn, cancelBtn);
   const editor = el("textarea", "script-editor");
   editor.value = saved;
   editor.spellcheck = false;
@@ -78,18 +104,11 @@ export function openScriptModal(opts: ScriptModalOpts): ScriptModal {
   editor.autocomplete = "off";
   editor.setAttribute("aria-label", "QuickJS 脚本代码");
   const hint = el("div", "script-hint", "onLine(line, ctx)  返回字符串写出，返回 null 跳过。ctx.lineNumber 从 1 开始。");
-  const outputBar = el("div", "script-output-bar");
-  const clear = el("button", "script-clear", "清空");
-  const source = el("span", "script-source", opts.hasDocument() ? `输入  ${opts.defaultOutputBase()}` : "未打开文档");
-  source.title = source.textContent ?? "";
-  outputBar.append(el("strong", "", "控制台"), source, clear);
-  const consoleEl = el("div", "script-console");
-  consoleEl.setAttribute("role", "log");
-  consoleEl.setAttribute("aria-label", "脚本控制台");
-  consoleEl.tabIndex = 0;
+  const results = scriptResults(opts, opts.hasDocument() ? opts.defaultOutputBase() : "未打开文档", notice, requestClose);
+  const appendConsole = results.append;
   const status = el("div", "script-status");
   status.setAttribute("role", "status");
-  main.append(toolbar, editor, hint, outputBar, consoleEl, status);
+  main.append(toolbar, editor, hint, results.root, status);
   body.append(side, main);
   box.append(head, body);
   overlay.append(box);
@@ -98,11 +117,6 @@ export function openScriptModal(opts: ScriptModalOpts): ScriptModal {
     status.textContent = message;
     status.classList.toggle("script-error", error);
     status.title = message;
-  }
-
-  function appendConsole(m: ScriptConsole): void {
-    consoleEl.append(el("div", `script-line script-${m.level}`, m.text));
-    consoleEl.scrollTop = consoleEl.scrollHeight;
   }
 
   function dirty(): boolean { return editor.value !== saved; }
@@ -117,12 +131,16 @@ export function openScriptModal(opts: ScriptModalOpts): ScriptModal {
     editor.readOnly = locked;
     saveBtn.disabled = copyBtn.disabled = newBtn.disabled = refreshBtn.disabled = locked;
     reloadBtn.disabled = delBtn.disabled = locked || !current;
-    runBtn.disabled = locked;
+    trial.disabled = scope.disabled = limit.disabled = runBtn.disabled = locked;
     runBtn.hidden = !!job;
     cancelBtn.hidden = !job;
     cancelBtn.disabled = !!job?.stopped;
     list.inert = locked;
     updateTitle();
+    if (overlay.isConnected && !box.inert && document.activeElement === document.body) {
+      if (job && !job.stopped) cancelBtn.focus();
+      else if (!locked) editor.focus();
+    }
   }
 
   // Serialize all transitions, including the OS file picker. A read response can
@@ -192,7 +210,7 @@ export function openScriptModal(opts: ScriptModalOpts): ScriptModal {
     saved = editor.value;
     editor.setSelectionRange(0, 0);
     editor.scrollTop = editor.scrollLeft = 0;
-    consoleEl.replaceChildren();
+    results.reset();
     editor.focus();
     updateTitle();
   }
@@ -262,19 +280,25 @@ export function openScriptModal(opts: ScriptModalOpts): ScriptModal {
     });
   }
 
-  async function run(): Promise<void> {
+  async function run(preview = false): Promise<void> {
     if (!opts.hasDocument()) {
       notice("请先打开一个文档再运行脚本", true);
       return;
     }
     checkSize(editor.value);
-    const target = await opts.chooseTarget(opts.defaultOutputBase());
-    if (!target) return;
-    consoleEl.replaceChildren();
-    const active = new StreamJob(0, opts.cancel);
+    const count = limit.valueAsNumber;
+    if (preview && (!Number.isInteger(count) || count < 1 || count > 200)) {
+      limit.focus();
+      throw new Error("预览行数需在 1–200 之间");
+    }
+    const target = preview ? null : await opts.chooseTarget(opts.defaultOutputBase());
+    if (!preview && !target) return;
+    results.reset();
+    const version = sourceVersion;
+    const active = new StreamJob(opts.owner ?? 0, opts.cancel);
     job = active;
     controls();
-    notice("运行中…");
+    notice(preview ? "正在预览…" : "运行中…");
     const finish = () => {
       active.finish();
       if (job === active) job = null;
@@ -283,7 +307,22 @@ export function openScriptModal(opts: ScriptModalOpts): ScriptModal {
     // Release the picker lock immediately. A Stop before invoke has returned
     // its id must still reach this task and cannot affect a later run.
     try {
-      const result = opts.run({
+      const result = target === null ? opts.preview(editor.value, scope.value === "selection", count, (value) => {
+        if (job !== active) return;
+        finish();
+        if (version !== sourceVersion) {
+          notice("文档已变化，请重新预览", true);
+          return;
+        }
+        results.show(value);
+        const s = value.stats;
+        const info = [`试跑 ${s.scanned} 行`, `写出 ${s.written}`, `跳过 ${s.dropped}`];
+        if (scope.value === "selection") info.push("仅运行选中行");
+        if (s.cancelled) info.push("已取消");
+        if (s.truncatedConsole) info.push("控制台已截断");
+        if (s.error) info.push(s.error);
+        notice(info.join(" · "), !!s.error);
+      }) : opts.run({
         code: editor.value, targetPath: target,
         onConsole: (m) => { if (job === active) appendConsole(m); },
         onProgress: (p) => {
@@ -359,18 +398,25 @@ export function openScriptModal(opts: ScriptModalOpts): ScriptModal {
     await refresh();
   });
   runBtn.onclick = () => void action(run);
+  trial.onclick = () => void action(() => run(true));
   cancelBtn.onclick = () => {
     job?.stop();
     controls();
     notice("停止中…");
   };
-  clear.onclick = () => consoleEl.replaceChildren();
-  editor.oninput = updateTitle;
+  function invalidate(): void {
+    if (!results.hasPreview()) return;
+    results.reset();
+    notice("代码或范围已变更，请重新预览");
+  }
+  scope.onchange = limit.oninput = invalidate;
+  editor.oninput = () => { updateTitle(); invalidate(); };
   editor.onkeydown = (e) => {
     if (e.key === "Tab" && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey && !editor.readOnly) {
       e.preventDefault();
       editor.setRangeText("  ", editor.selectionStart, editor.selectionEnd, "end");
       updateTitle();
+      invalidate();
     }
   };
   overlay.onkeydown = (e) => {
@@ -386,7 +432,7 @@ export function openScriptModal(opts: ScriptModalOpts): ScriptModal {
       if (e.repeat) return;
       if (key === "s") (e.shiftKey ? copyBtn : saveBtn).click();
       if (key === "n") newBtn.click();
-      if (key === "enter") runBtn.click();
+      if (key === "enter") (e.shiftKey ? trial : runBtn).click();
     }
   };
   closeBtn.onclick = () => void requestClose();
@@ -394,8 +440,18 @@ export function openScriptModal(opts: ScriptModalOpts): ScriptModal {
   document.body.append(overlay);
   appRoot?.setAttribute("inert", "");
   controls();
-  notice("Ctrl+S 保存 · Ctrl+Shift+S 另存为 · Ctrl+Enter 运行");
+  notice("Ctrl+S 保存 · Ctrl+Shift+Enter 预览 · Ctrl+Enter 导出全文");
   editor.focus();
   void refresh();
-  return { requestClose };
+  return {
+    requestClose,
+    invalidateSource(id) {
+      if (id !== opts.owner) return;
+      sourceVersion++;
+      if (results.hasPreview()) {
+        results.reset();
+        notice("文档已变化，请重新预览");
+      }
+    },
+  };
 }

@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-27 — QuickJS 文件开头和选中行试跑、原文与输出对照
+
+**Files:** `app/src-tauri/src/{lib,script,script/preview,script/preview/tests}.rs`、`app/frontend/src/{ipc,main,script-ui,script-ui.test,script-preview,script-preview.test}.ts`、`app/frontend/src/script-ui.css`、`README.md`、`docs/features.md`、`CHANGELOG.md`。
+**Why:** 原本要选目标并跑全文才能发现脚本把哪些行写错。预览与导出共用执行器，不创建目标或临时输出。可按原行号试跑文档开头、编辑器多选区或只读列表可见选区，对照改写、空行、跳过、报错行，跳回原文、复制或提取结果。编辑、换范围或源文档变化清除预览，停止及失败不允许提取前缀，停止后恢复键盘焦点。
+**验证:** `script::preview::tests`、`script-preview.test.ts`、`script-ui.test.ts` 覆盖预览与导出一致性、UTF-16 不连续选区、空行、超长记录和取消。独立 Windows WebView2 实测未保存中文及表情的选区、复制与新草稿、脚本异常行、三主题和 640×400 通过。3000001 条日志末 6 条试跑约 30–50 ms，点行号回到最后一行。顶层死循环约 60 ms 停止或约 5 秒超时。`cargo test --locked --workspace` 633 通过、1 个手动基准忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings`、前端 `npm run build` 和 `npm test` 478 项通过。未在 macOS/Linux 实机验证。每次试跑独立初始化，限 200 行、输入输出各 2 MiB，选区试跑不累积之前的脚本状态。
+
 ## 2026-12-27 — 脚本库防覆盖、未命名保存、模板和退出保护
 
 **Files:** `app/src-tauri/src/{commands,script,script/store}.rs`、`app/frontend/src/{main,ipc,script-library,script-ui,script-ui.test}.ts`、`app/frontend/src/{script-ui,styles}.css`、`README.md`、`docs/features.md`、`CHANGELOG.md`。
