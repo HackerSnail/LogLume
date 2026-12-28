@@ -60,7 +60,8 @@ describe("read-only document updates", () => {
     view.revealLine(2_500_000);
     await Promise.resolve();
     expect(view.topLine()).toBe(2_500_000);
-    expect(view.root.querySelector(".list-flash .list-text")?.textContent).toBe("L2500000");
+    // The initial read and jump share a single in-flight slot.
+    await vi.waitFor(() => expect(view.root.querySelector(".list-flash .list-text")?.textContent).toBe("L2500000"));
     total++;
     view.refreshTail(total - 1);
     expect(view.topLine()).toBe(2_500_000);
@@ -74,7 +75,7 @@ describe("read-only document updates", () => {
     view.revealLine(1_500_001);
     await Promise.resolve();
     expect(view.topLine()).toBe(1_503_000);
-    expect(view.root.querySelector(".list-flash .list-text")?.textContent).toBe("L1503000");
+    await vi.waitFor(() => expect(view.root.querySelector(".list-flash .list-text")?.textContent).toBe("L1503000"));
     view.scrollToHit(24);
     await Promise.resolve();
     expect(view.topLine()).toBe(72_000);
@@ -84,6 +85,97 @@ describe("read-only document updates", () => {
     expect(view.hasVisibleLines()).toBe(false);
     view.setView(null, false, false);
     expect(view.topLine()).toBe(63_000);
+    view.destroy();
+  });
+
+  it("keeps a small live DOM and reuses the same rows on consecutive scroll steps", async () => {
+    const { view, loadWindow } = list(Array.from({ length: 5000 }, (_, i) => String(i)));
+    Object.defineProperty(view.root, "clientHeight", { value: 400 });
+    view.refresh();
+    await Promise.resolve();
+    const first = view.root.querySelector(".list-row");
+    const down = () => view.root.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", cancelable: true }));
+    for (let i = 0; i < 27; i++) down();
+    expect(view.topLine()).toBe(8);
+    expect(view.root.querySelector(".list-row")).toBe(first);
+    for (let i = 0; i < 100; i++) down();
+    expect(view.root.querySelector(".list-head .list-text")?.textContent).toBe("127");
+    expect(view.root.querySelectorAll(".list-row").length).toBeLessThan(70);
+    expect(loadWindow).toHaveBeenCalledOnce();
+    view.destroy();
+  });
+
+  it("coalesces distant scrolls, immediately paints source numbers and drops an obsolete failure", async () => {
+    let fail!: (error: Error) => void;
+    const stale = new Promise<never>((_, reject) => { fail = reject; });
+    const loadWindow = vi.fn((first: number, count: number) => first === 0 ? stale : Promise.resolve({
+      first, lines: Array.from({ length: count }, (_, i) => "L" + (first + i)), invalidCount: 0,
+    }));
+    const view = new ListView({
+      docId: 4, totalLines: () => 1_000_000, indexedLines: () => 1_000_000, loadWindow,
+    });
+    Object.defineProperty(view.root, "clientHeight", { value: 200 });
+    view.refresh();
+    for (let n = 1000; n <= 4000; n += 1000) view.scrollToLine(n);
+    expect(loadWindow).toHaveBeenCalledOnce();
+    const active = () => view.root.querySelector("[data-line='4000']")!;
+    expect(active().querySelector(".list-loading")).not.toBeNull();
+    expect(active().querySelector(".list-gutter")?.textContent).toBe("4001");
+    expect(view.root.querySelector("[aria-busy=true]")).not.toBeNull();
+    fail(new Error("old read"));
+    await stale.catch(() => {});
+    await vi.waitFor(() => expect(active().querySelector(".list-text")?.textContent).toBe("L4000"));
+    expect(view.root.querySelector("[aria-busy=true]")).toBeNull();
+    expect(view.root.querySelector(".list-retry:not([hidden])")).toBeNull();
+    expect(loadWindow).toHaveBeenCalledTimes(2);
+    view.destroy();
+  });
+
+  it("expires a jump flash without replacing a native selection or triggering an unwanted retry", async () => {
+    vi.useFakeTimers();
+    const { view } = list(["abc", "def"]);
+    try {
+      await Promise.resolve();
+      view.revealLine(1);
+      const row = view.root.querySelector(".list-flash");
+      expect(row?.querySelector(".list-text")?.textContent).toBe("def");
+      vi.advanceTimersByTime(750);
+      expect(view.root.querySelector(".list-flash")).toBeNull();
+      expect(view.root.querySelector("[data-line='1']")).toBe(row);
+    } finally {
+      view.destroy();
+      vi.useRealTimers();
+    }
+  });
+
+  it("offers a focused retry for missing records without silently treating them as empty", async () => {
+    const loadWindow = vi.fn().mockResolvedValueOnce({ first: 0, lines: ["wrong"], invalidCount: 0 })
+      .mockResolvedValueOnce({ first: 0, lines: ["first", "second"], invalidCount: 0 });
+    const view = new ListView({ docId: 8, totalLines: () => 2, indexedLines: () => 2, loadWindow });
+    document.body.append(view.root);
+    await vi.waitFor(() => expect(view.root.querySelector(".list-retry:not([hidden])")?.textContent).toContain("行数"));
+    expect(view.root.querySelector(".list-text")?.textContent).toContain("读取失败");
+    view.root.querySelector<HTMLButtonElement>(".list-retry button")!.click();
+    expect(document.activeElement).toBe(view.root);
+    await vi.waitFor(() => expect(view.root.querySelector(".list-text")?.textContent).toBe("first"));
+    expect(view.root.querySelector(".list-retry:not([hidden])")).toBeNull();
+    view.destroy();
+  });
+
+  it("retries failed sparse reads on the same original lines and never mixes hidden rows in", async () => {
+    const loadLines = vi.fn().mockRejectedValueOnce(Object.assign(new Error("os error"), { zh: "本地读取错误" }))
+      .mockResolvedValueOnce({ lines: [{ index: 7, text: "yes" }, { index: 90, text: "ok" }], invalidCount: 0 });
+    const view = new ListView({
+      docId: 9, totalLines: () => 100, indexedLines: () => 100,
+      loadWindow: async () => ({ first: 0, lines: Array(100).fill("no"), invalidCount: 0 }), loadLines,
+    });
+    view.setView([7, 90].map(line => ({ line, ranges: [] })), true, true);
+    view.selectLine(90);
+    await vi.waitFor(() => expect(view.root.querySelector(".list-retry:not([hidden])")?.textContent).toContain("本地读取错误"));
+    view.root.querySelector<HTMLButtonElement>(".list-retry button")!.click();
+    await vi.waitFor(() => expect(view.root.querySelector(".list-head .list-text")?.textContent).toBe("ok"));
+    expect(loadLines.mock.calls).toEqual([[[7, 90]], [[7, 90]]]);
+    expect(view.root.querySelectorAll(".list-row")).toHaveLength(2);
     view.destroy();
   });
 

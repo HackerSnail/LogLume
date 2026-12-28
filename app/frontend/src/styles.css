@@ -2688,7 +2688,31 @@ html[data-tauri-platform="mac"] .win-btns {
   text-decoration: underline;
   outline: 1px solid var(--accent);
 }
-.list-pending {
+.list-retry {
+  position: sticky;
+  left: 0;
+  top: 0;
+  z-index: 3;
+  height: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  justify-content: center;
+  font: 12px var(--font-ui);
+}
+.list-retry[hidden] { display: none; }
+.list-retry > span {
+  background: var(--bg);
+  color: var(--danger);
+  box-shadow: var(--shadow-2);
+  padding: 4px 8px;
+  max-width: 70%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.list-retry > button { background: var(--bg); color: var(--accent); }
+.list-loading, .list-pending {
   color: var(--muted);
   font-style: italic;
 }

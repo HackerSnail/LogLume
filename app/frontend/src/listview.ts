@@ -1,5 +1,5 @@
 //! Read-only virtual list for large files (spec §4.3, >200 MB path). Renders a
-//! fixed-row-height window (visible ± `OVERSCAN` lines) with bounded prefetch.
+//! fixed-row-height window with separate DOM and prefetch margins.
 //! A scaled scrollbar allows exact jumps past the browser's layout limit.
 //!
 //! Two view modes (M3 spec §4.2):
@@ -28,6 +28,8 @@ import type { Cu16Range, IndexedText, LineHit } from "./ipc";
 export const ROW_HEIGHT = 20;
 /** Lines kept above/below the viewport before a refetch (plan: ±200). */
 export const OVERSCAN = 200;
+/** Extra live rows on each side, independent of the decoded text cache. */
+const PAINT_MARGIN = 16;
 
 export interface ListViewOpts {
   docId: number;
@@ -146,9 +148,9 @@ export class ListView implements TabView {
 
   /** Cache of original line index → text; shared by both view modes. */
   private cache = new Map<number, IndexedText>();
-  /** Contiguous-mode cached span `[cacheStart, cacheEnd)`. */
-  private cacheStart = -1;
-  private cacheEnd = -1;
+  private pending?: number;
+  private readonly retryBox = document.createElement("div");
+  private readonly retryMessage = document.createElement("span");
   /** Last `[first, last)` slots actually rendered — skip work when unmoved. */
   private renderFirst = -1;
   private renderLast = -1;
@@ -197,7 +199,18 @@ export class ListView implements TabView {
     this.rows.style.left = "0";
     this.rows.style.right = "0";
     this.spacer.append(this.rows);
-    this.root.append(this.spacer);
+    this.retryBox.className = "list-retry";
+    this.retryBox.hidden = true;
+    this.retryMessage.setAttribute("role", "status");
+    const retry = document.createElement("button");
+    retry.type = "button";
+    retry.textContent = "重试";
+    retry.addEventListener("click", () => {
+      this.root.focus({ preventScroll: true });
+      this.render(true);
+    });
+    this.retryBox.append(this.retryMessage, retry);
+    this.root.append(this.retryBox, this.spacer);
 
     this.scroll = new VirtualScroll(this.root, this.spacer, ROW_HEIGHT, (moved) => this.onScroll(moved), undefined, opts.followEnd);
     this.rows.addEventListener("mousedown", (e) => this.onRowMouseDown(e));
@@ -495,8 +508,6 @@ export class ListView implements TabView {
     this.point = undefined;
     this.seq++;
     this.cache.clear();
-    this.cacheStart = -1;
-    this.cacheEnd = -1;
     if (render) this.render(true);
   }
 
@@ -506,7 +517,6 @@ export class ListView implements TabView {
     this.seq++;
     const first = Math.max(0, previousLines - 1);
     this.cache.delete(first);
-    this.cacheEnd = Math.min(this.cacheEnd, first);
     this.refresh();
   }
 
@@ -616,7 +626,9 @@ export class ListView implements TabView {
     window.clearTimeout(this.flashTimer);
     this.flashTimer = window.setTimeout(() => {
       this.flashIndex = -1;
-      if (!this.destroyed) this.render(true);
+      // Preserve native text selections and leave failed pages for an
+      // explicit retry instead of rebuilding everything on this timer.
+      this.rows.querySelector(".list-flash")?.classList.remove("list-flash");
     }, 700);
   }
 
@@ -653,124 +665,106 @@ export class ListView implements TabView {
     });
   }
 
-  /**
-   * Render the visible window of slots. `force` re-renders even when the range
-   * is unchanged (after a height/encoding/mode change). Subset mode fetches per
-   * sparse window via `loadLines`; contiguous mode via a windowed `loadWindow`.
-   */
+  /** Reuse the painted rows while scrolling inside them. IPC reads have
+   * a separate, much larger margin so one wheel step never needs 400 nodes.
+   * Force is used for text, highlight, index or geometry changes. */
   private render(force: boolean): void {
-    const subset = this.hits !== null && this.hideNon;
     const total = this.viewTotal();
-    const { first, last } = visibleWindow(this.scroll.top, this.scroll.height, total);
-    if (!force && first === this.renderFirst && last === this.renderLast) {
-      this.positionRows(first);
+    const top = this.scroll.top;
+    const height = this.scroll.height;
+    const visible = visibleWindow(top, height, total, ROW_HEIGHT, 0);
+    if (!force && this.renderFirst >= 0 && this.renderFirst <= visible.first && this.renderLast >= visible.last) {
+      this.positionRows(this.renderFirst);
       return;
     }
-    // Returning to an already cached range must also supersede an unfinished
-    // read for a distant window. No new IPC is issued in that case.
-    this.seq++;
+    const { first, last } = visibleWindow(top, height, total, ROW_HEIGHT, PAINT_MARGIN);
     this.renderFirst = first;
     this.renderLast = last;
-
-    if (subset) {
-      const hits = this.hits as QueryHits;
-      const need: number[] = [];
-      for (let k = first; k < last; k++) {
-        const line = hits.rows.at(k);
-        if (line < this.opts.indexedLines() && !this.cache.has(line)) need.push(line);
-      }
-      if (need.length && this.opts.loadLines) {
-        void this.fetchSubsetAndRender(need);
-        return;
-      }
-      this.paintSubset(first, last, hits);
-      return;
-    }
-
-    const indexed = Math.min(this.opts.indexedLines(), total);
-    const needEnd = Math.min(last, indexed);
-    if (needEnd > first && (first < this.cacheStart || needEnd > this.cacheEnd)) {
-      // Read past both edges, so a short wheel movement can reuse this page.
-      void this.fetchAndRender(Math.max(0, first - OVERSCAN), Math.min(indexed, needEnd + OVERSCAN));
-      return;
+    const indexed = this.opts.indexedLines();
+    const indexEnd = this.visibleSubset()?.lowerBound(indexed) ?? Math.min(indexed, total);
+    const end = Math.min(last, indexEnd);
+    let missing = false;
+    for (let k = first; k < end; k++) {
+      if (!this.cache.has(this.lineAtSlot(k))) { missing = true; break; }
     }
     this.paint(first, last, indexed);
-  }
-
-  private async fetchSubsetAndRender(indices: number[]): Promise<void> {
-    const mySeq = this.seq;
-    const load = this.opts.loadLines;
-    if (!load) return;
-    let res: { lines: IndexedText[]; invalidCount: number };
-    try {
-      res = await load(indices);
-    } catch {
-      if (this.destroyed || mySeq !== this.seq) return;
-      this.renderFirst = -1;
-      this.renderLast = -1;
+    if (!missing) {
+      // A jump back into the cache supersedes a slow, unrelated read.
+      if (this.pending === this.seq) this.seq++;
+      this.rows.removeAttribute("aria-busy");
+      this.retryBox.hidden = true;
       return;
     }
-    if (this.destroyed || mySeq !== this.seq) return;
-    this.opts.onInvalidCount?.(res.invalidCount); // spec §5.4 persistent ⚠ in filtered view
-    for (const it of res.lines) this.cache.set(it.index, it);
-    const total = this.viewTotal();
-    const w = visibleWindow(this.scroll.top, this.scroll.height, total);
-    // A sparse scan can cover millions of hits. Only retain this page and
-    // invalidate the old contiguous cache bounds when evicting those entries.
-    if (this.cache.size > Math.max(1024, 3 * (w.last - w.first))) {
-      const page = new Map<number, IndexedText>();
-      if (this.hits) {
-        for (let i = w.first; i < w.last; i++) {
-          const line = this.hits.rows.at(i);
-          const text = this.cache.get(line);
-          if (text !== undefined) page.set(line, text);
+    this.rows.setAttribute("aria-busy", "true");
+    this.retryBox.hidden = true;
+    // Keep one request per view revision in flight. Rapid scrolling records
+    // only the last wanted window, checked again when that request settles.
+    if (this.pending !== this.seq) {
+      const range = visibleWindow(top, height, total);
+      void this.readPage(range.first, Math.min(indexEnd, range.last));
+    }
+  }
+
+  private async readPage(first: number, last: number): Promise<void> {
+    const seq = this.pending = this.seq;
+    const subset = this.visibleSubset();
+    const current = () => !this.destroyed && this.seq === seq;
+    const covers = () => {
+      const indexed = this.opts.indexedLines();
+      const end = subset?.lowerBound(indexed) ?? indexed;
+      return this.renderFirst >= first && Math.min(this.renderLast, end) <= last;
+    };
+    const page = new Map<number, IndexedText>();
+    let invalid: number;
+    try {
+      if (subset) {
+        const indices: number[] = [];
+        for (let k = first; k < last; k++) {
+          const line = subset.at(k);
+          const cached = this.cache.get(line);
+          if (cached) page.set(line, cached);
+          else indices.push(line);
         }
+        if (!this.opts.loadLines) throw new Error("无法读取筛选行");
+        const res = await this.opts.loadLines(indices);
+        if (!current()) return;
+        if (res.lines.length !== indices.length || res.lines.some((line, i) => line.index !== indices[i])) {
+          throw new Error("筛选行已变化，请重新查询");
+        }
+        for (const line of res.lines) page.set(line.index, line);
+        invalid = res.invalidCount;
+      } else {
+        const res = await this.opts.loadWindow(first, last - first);
+        if (!current()) return;
+        if (res.first !== first || res.lines.length !== last - first) throw new Error("行数已变化，请重新加载文件");
+        const clipped = new Map(res.clipped);
+        for (let i = 0; i < res.lines.length; i++) {
+          const index = first + i;
+          page.set(index, { index, text: res.lines[i], sourceBytes: clipped.get(index) });
+        }
+        invalid = res.invalidCount;
       }
+    } catch (error) {
+      if (!current()) return;
+      this.pending = undefined;
+      if (!covers()) return this.render(true);
+      this.rows.removeAttribute("aria-busy");
+      const reason = error instanceof Error && "zh" in error ? String(error.zh)
+        : error instanceof Error ? error.message : String(error);
+      this.retryMessage.textContent = "读取失败 · " + reason.slice(0, 200);
+      this.retryMessage.title = reason;
+      this.retryBox.hidden = false;
+      for (const el of this.rows.querySelectorAll(".list-loading")) el.textContent = "（读取失败）";
+      return;
+    }
+    this.pending = undefined;
+    if (covers()) {
       this.cache = page;
-      this.cacheStart = this.cacheEnd = -1;
+      this.opts.onInvalidCount?.(invalid);
     }
-    // Native scrolling can happen before the queued animation frame.
-    if (w.first !== this.renderFirst || w.last !== this.renderLast) {
-      this.render(true);
-      return;
-    }
-    if (this.hits && this.hideNon) this.paintSubset(w.first, w.last, this.hits);
-  }
-
-  private async fetchAndRender(first: number, needEnd: number): Promise<void> {
-    const mySeq = this.seq;
-    let res: { first: number; lines: string[]; invalidCount: number; clipped?: [number, number][] };
-    try {
-      res = await this.opts.loadWindow(first, needEnd - first);
-    } catch {
-      if (this.destroyed || mySeq !== this.seq) return;
-      // A failed fetch must not leave `renderFirst/renderLast` claiming the
-      // window is painted: the next scroll into the same range would hit the
-      // `!force && first===renderFirst && last===renderLast` short-circuit and
-      // the view would stay stuck on stale content forever (final-review N-4).
-      this.renderFirst = -1;
-      this.renderLast = -1;
-      return;
-    }
-    if (this.destroyed || mySeq !== this.seq) return; // superseded by a newer scroll
-    this.opts.onInvalidCount?.(res.invalidCount); // spec §5.4 persistent ⚠
-    this.cache = new Map();
-    const clipped = new Map(res.clipped);
-    for (let i = 0; i < res.lines.length; i++) {
-      const index = res.first + i;
-      this.cache.set(index, { index, text: res.lines[i], sourceBytes: clipped.get(index) });
-    }
-    const gotEnd = res.first + res.lines.length;
-    this.cacheStart = res.first;
-    this.cacheEnd = gotEnd;
-    const total = this.viewTotal();
-    const w = visibleWindow(this.scroll.top, this.scroll.height, total);
-    // Native scrolling can happen before the queued animation frame.
-    if (w.first !== this.renderFirst || w.last !== this.renderLast) {
-      this.render(true);
-      return;
-    }
-    this.paint(w.first, w.last, Math.min(this.opts.indexedLines(), total));
+    // Also handles native scroll before the queued animation frame and a
+    // scroll to another distant page before this request completed.
+    this.render(true);
   }
 
   /** Build a `.list-text` span's children, honouring highlight ranges when set. */
@@ -826,10 +820,13 @@ export class ListView implements TabView {
     if (line >= indexed) {
       text.className += " list-pending";
       text.textContent = "（待索引…）";
+    } else if (!this.cache.has(line)) {
+      text.className += " list-loading";
+      text.textContent = "（读取中…）";
     } else {
-      const value = this.cache.get(line)?.text ?? "";
+      const value = this.cache.get(line)!.text;
       const ranges = this.hitMap?.get(line) ?? null;
-      if (this.point?.line !== line || !this.cache.has(line)) {
+      if (this.point?.line !== line) {
         this.renderText(text, value, ranges);
         return;
       }
@@ -865,13 +862,13 @@ export class ListView implements TabView {
     }
   }
 
-  /** Build the DOM rows for slots `[first, last)` in subset mode. */
-  private paintSubset(first: number, last: number, hits: QueryHits): void {
+  /** Paint source or filtered rows immediately, including unloaded slots. */
+  private paint(first: number, last: number, indexed: number): void {
     this.positionRows(first);
     this.rows.textContent = "";
     const frag = document.createDocumentFragment();
     for (let k = first; k < last; k++) {
-      const line = hits.rows.at(k);
+      const line = this.lineAtSlot(k);
       const row = document.createElement("div");
       row.className = "list-row";
       if (line === this.flashIndex) row.className += " list-flash";
@@ -884,33 +881,6 @@ export class ListView implements TabView {
       const gutter = document.createElement("span");
       gutter.className = "list-gutter";
       gutter.textContent = String(line + 1); // original 1-based line number
-      const text = document.createElement("span");
-      text.className = "list-text";
-      this.paintRowText(text, line, this.opts.indexedLines());
-      this.appendLine(row, gutter, text, line);
-      frag.append(row);
-    }
-    this.rows.append(frag);
-  }
-
-  /** Build the DOM rows for `[first, last)` in contiguous mode. */
-  private paint(first: number, last: number, indexed: number): void {
-    this.positionRows(first);
-    this.rows.textContent = "";
-    const frag = document.createDocumentFragment();
-    for (let line = first; line < last; line++) {
-      const row = document.createElement("div");
-      row.className = "list-row";
-      if (line === this.flashIndex) row.className += " list-flash";
-      if (this.inSelection(line)) row.className += " list-sel";
-      row.dataset.line = String(line);
-      row.style.position = "absolute";
-      row.style.top = `${(line - first) * ROW_HEIGHT}px`;
-      row.style.height = `${ROW_HEIGHT}px`;
-      row.style.whiteSpace = "pre";
-      const gutter = document.createElement("span");
-      gutter.className = "list-gutter";
-      gutter.textContent = String(line + 1); // raw 1-based line number
       const text = document.createElement("span");
       text.className = "list-text";
       this.paintRowText(text, line, indexed);

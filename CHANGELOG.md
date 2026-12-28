@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-28 — 减少只读日志滚动重绘，合并连续读取并支持原位置重试
+
+**Files:** `app/frontend/src/{listview,listview-dom.test}.ts`、`app/frontend/src/styles.css`、`docs/features.md`。
+**Why:** 过去每移动一行都会重建数百行，读失败可能留下空白。现在缓存向两侧预读 200 行，绘制时只向外多取 16 行，短距离滚动复用现有节点。普通和筛选模式共用绘制逻辑。同一视图连续滚动只保留一个在途请求与最新目标，丢弃过期结果，核对回传行数。先显示目标行号和读取状态，失败显示原因和重试按钮。跳转闪烁结束不再重建选中文字。
+**验证:** `npm --prefix app/frontend run build`、`vitest run --maxWorkers=3 --minWorkers=1` 89 文件 724 项通过。新增节点复用、慢读跳转合并、原位重试、稀疏结果重试与闪烁结束不替换节点。隔离 Windows WebView2 在 1,000,187 行日志从 500,000 行连续下移 85 次并逐次读取布局，单次本机对照新增节点从 27,495 降至 165，用时 1,651.5 → 57.9 ms，落点一致。注入单次失败重试恢复第 87,000 行，延迟读期间连续 4 次跳转仅发起首尾 2 次读取，加载中复制与加载完成后均为第 55,123 行。
+
 ## 2026-12-28 — 只读日志键盘选行、原始位置与编辑器多选区统计
 
 **Files:** `app/frontend/src/{listview,listview-dom.test,main,statusbar,statusbar.test,virtualscroll}.ts`、`app/frontend/src/styles.css`、`README.md`、`docs/features.md`。
