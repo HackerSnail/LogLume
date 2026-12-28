@@ -12,6 +12,7 @@ pub mod error;
 pub mod frame;
 pub mod source;
 pub mod tests_common;
+pub mod timing;
 
 pub use blf::BlfSource;
 

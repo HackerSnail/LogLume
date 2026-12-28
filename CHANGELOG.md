@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-28 — 命令行 CAN 周期检查、异常行号和批处理退出码
+
+**Files:** `crates/lumelog-can/src/{lib,timing,bin/lumelog-can,bin/timing/mod}.rs`、`crates/lumelog-can/tests/{cli_can,timing}.rs`、`README.md`、`docs/features.md`。
+**Why:** 台架日志需要流式检查不同通道和帧组的超时、过密、回退与缺失时间戳。`lumelog-can timing` 复用四种报文源与标准输入，按微秒计算，保留最长最短间隔两端行号、零间隔和 DLC 变化。支持 ID、通道、帧类型和格式筛选，输出 JSONL / CSV 汇总或异常明细。限制明细不会提前结束扫描，`--check` 有异常或没有可测间隔时返回 3，读取失败不输出成功汇总。
+**验证:** `cargo test --locked --workspace` 764 项通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings` 通过。`timing.rs` 7 项覆盖交错分组、epoch 边界、溢出、异常、上下限与 CLI 输出，`cli_can.rs` 补充完整及截断 BLF。`cargo build --locked --release -p lumelog-can --bin lumelog-can` 后在 Windows 合成 120 万帧、4 组、41,116,436 字节，独立核对 1,199,645 个有效间隔和 864 项异常，CSV 与 JSONL 各字段相符。两次约 0.41 至 0.57 秒，进程采样峰值工作集约 4 至 4.4 MiB。关闭下游管道时检查返回 1，普通预览返回 0。
+
 ## 2026-12-28 — CAN 精确原始值、枚举与信号有无筛选，支持右键同组排查
 
 **Files:** `app/frontend/src/{canfields,canfilter,canfilter.test,canpanel,canpanel.test,main}.ts`、`app/frontend/src/styles.css`、`app/src-tauri/src/{can_export,dto}.rs`、`README.md`、`docs/features.md`。

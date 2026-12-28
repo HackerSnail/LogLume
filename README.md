@@ -158,6 +158,9 @@ lumelog table --file sensors.csv --where "2:equals:CAN1" --where "4:ge:90" --sor
 lumelog-can decode --log bus.log --format candump --out csv --limit 100 > sample.csv
 lumelog-can decode --log bench.blf --format blf --dbc bench.dbc --out jsonl > frames.jsonl
 lumelog-can decode --log - --format candump --limit 0 < bus.log
+lumelog-can timing --log bus.log --format candump --id 0x123 --channel 0 --min-us 9000 --max-us 11000 --events 10 --check
+lumelog-can timing --log bench.blf --format blf --out csv > periods.csv
+lumelog-can timing --log bus.asc --format asc --max-us 11000 --events all --out csv > gaps.csv
 ```
 
 `diff` 按行比较两份文本，`--encoding` 和 `--against-encoding` 可分别指定编码。两侧范围从 1 开始，含结束行，`20:` 表示从第 20 行到末尾，`20` 只取一行。默认输出 JSON 统计，`--head N` 在统计前列出前 N 处的起始行和行数。行数为 0 时，行号指插入位置。`--check` 在存在差异时以 3 退出。
@@ -191,6 +194,10 @@ CSV 和 TSV 自动发现全文字段，使用正则、显式选列或导出 JSON
 `--where "列号:操作:值"` 可重复，所有条件须同时满足。列号从 1 开始，`*` 表示任意列。支持 `contains`、`excludes`、`equals`、`regex`、`not-regex`、`empty`、`nonempty`，以及数值比较 `lt/le/gt/ge/eq`。空值判断省略末尾的值。自动排序保留长整数精度，同值按原始行号排列，空值置后。用 `--text-sort` 按文本排序。`--columns 3,1` 可选列并重排，`--out` 导出所有匹配记录，按扩展名选择 CSV 或 TSV，可用 `--format` 指定。输出为 UTF-8 和 CRLF，`--no-bom` 去掉 BOM。已有文件需另加 `--overwrite`。单条记录限 16 MiB、4,096 列，排序键预算为 256 MiB。
 
 `--tail` 按文件编码读取最后几行，保留实际空行。CAN 命令逐行读取 UTF-8 文件或标准输入，默认预览 20 帧。指定 `--out jsonl` 或 `--out csv` 后默认输出全部帧，也可以用 `--limit` 限制输出。设为 0 时只做统计，CSV 仍保留表头。统计始终覆盖整份输入，写在 JSONL 最后一行或 CSV 的标准错误流中。
+
+`lumelog-can timing` 按通道、ID、标准 / 扩展和帧类型单遍统计。可用 `--id`（十进制或 `0x`）、`--channel`、`--id-format standard|extended` 和 `--kind classic|fd|remote|error` 限定范围。时间戳先四舍五入到微秒。只计算同组相邻且时间不倒退的有效间隔，列出最小、最大间隔的前后行号。没有时间戳会打断相邻关系。
+
+`--min-us` 和 `--max-us` 含边界。缺时间戳、时间倒退和越界均计为异常。`--events N` 预览前 N 条异常，`--events all` 输出全部，均扫描完整输入。默认 JSONL 在明细后输出分组与总计。`--out csv` 默认只输出分组，带 `--events` 时只输出异常明细，总计写到标准错误。批处理加 `--check`，存在异常或所选范围没有任何有效间隔时退出码为 3。零间隔和 DLC 变化单独统计，零间隔仅在下限大于 0 时算过短。
 
 桌面报文面板的“更多筛选”可按物理值、原始整数（如 `0xFFFFFFFFFFFFFFFF`）、枚举文本或信号有无筛选。也可展开帧后右键信号，直接查看同组中原始值或枚举相同的帧。
 
@@ -399,6 +406,9 @@ lumelog table --file sensors.csv --where "2:equals:CAN1" --where "4:ge:90" --sor
 lumelog-can decode --log bus.log --format candump --out csv --limit 100 > sample.csv
 lumelog-can decode --log bench.blf --format blf --dbc bench.dbc --out jsonl > frames.jsonl
 lumelog-can decode --log - --format candump --limit 0 < bus.log
+lumelog-can timing --log bus.log --format candump --id 0x123 --channel 0 --min-us 9000 --max-us 11000 --events 10 --check
+lumelog-can timing --log bench.blf --format blf --out csv > periods.csv
+lumelog-can timing --log bus.asc --format asc --max-us 11000 --events all --out csv > gaps.csv
 ```
 
 `diff` compares two decoded files. Force the encodings separately with `--encoding` and `--against-encoding`. Ranges are one-based and inclusive. Use `20:` for the rest of a file or `20` for a single line. `--head N` lists the first N change ranges before the JSON totals. A zero count marks an insertion point. `--check` exits with 3 on differences.
@@ -432,6 +442,10 @@ By default the command prints JSON counts. `matched` counts direct hits and `sel
 Repeat `--where "column:operator:value"` to require all conditions. Use a one-based column or `*` for any cell. Operators include `contains`, `excludes`, `equals`, `regex`, `not-regex`, `empty`, `nonempty` and numeric `lt/le/gt/ge/eq`. Omit the value for empty checks. Sorting preserves long integer precision and original order for ties, with blanks last. Use `--text-sort` for lexical order. `--columns 3,1` selects and reorders fields. `--out` exports all matches as CSV or TSV by extension or `--format`. Output uses UTF-8 and CRLF. Add `--no-bom` to omit the BOM and `--overwrite` to replace an existing output. Each record can contain up to 4,096 fields and 16 MiB of source bytes. Sort keys are limited to 256 MiB.
 
 `--tail` preserves blank records and uses the file's encoding. The CAN decoder streams UTF-8 files or stdin and previews 20 frames by default. With `--out jsonl` or `--out csv`, it prints all frames unless you set `--limit`. A zero limit skips frame output and keeps the CSV header. Totals cover the entire input and appear on the final JSONL line or on stderr for CSV.
+
+`lumelog-can timing` groups frames by channel, ID, standard or extended format, and frame kind. Narrow a check with `--id` (decimal or `0x`), `--channel`, `--id-format standard|extended` or `--kind classic|fd|remote|error`. Timestamps round to microseconds before subtraction. The shortest and longest periods include both source line numbers. Missing timestamps break the chain, and clock reversals start a new one.
+
+Use inclusive `--min-us` and `--max-us` bounds. Missing timestamps, reversals and out-of-range periods count as issues. `--events N` previews the first N issues and `--events all` prints all of them. Both scan the entire input. JSONL ends with group summaries and totals. `--out csv` prints group summaries by default, or just the events with `--events`. CSV totals go to stderr. `--check` exits with code 3 on any issue or if there are no measurable intervals in the selection. DLC changes and zero intervals are counted separately. A zero interval only fails a positive minimum.
 
 In the desktop CAN panel, expand the filters to match physical measurements, exact integer values such as `0xFFFFFFFFFFFFFFFF`, enum labels or signal presence. Right-click a decoded signal to find matching frames on the same channel with the same ID, format and frame type.
 

@@ -1,13 +1,17 @@
 //! lumelog-can decode CLI (spec §7.5 / §12 M2 engine acceptance).
 //!
 //! Hand-rolled `std::env::args` parsing — no clap, no serde (JSON/CSV via
-//! `format!`). Two subcommands:
+//! `format!`). Subcommands:
 //!
 //!   lumelog-can dbc    --file PATH [--lenient]
 //!   lumelog-can decode --log PATH --format candump|asc|regex|blf
 //!                      [--regex STR] [--dbc PATH] [--limit N] [--out jsonl|csv]
 //!
-//! Exit codes: 2 = usage error, 1 = file/parse error.
+//!   lumelog-can timing --log PATH --format candump|asc|regex|blf [--min-us N] [--max-us N]
+//!
+//! Exit codes: 2 = usage error, 1 = file/parse error, 3 = failed timing check.
+
+mod timing;
 
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Write};
@@ -23,10 +27,20 @@ const USAGE: &str = "usage:
   lumelog-can dbc    --file PATH [--lenient]
   lumelog-can decode --log PATH|- --format candump|asc|regex|blf [--regex STR] [--dbc PATH] [--limit N] [--out jsonl|csv]
 
-Use --log - for UTF-8 lines from stdin. BLF requires a file. Default preview: 20 frames.
+  lumelog-can timing --log PATH|- --format candump|asc|regex|blf [--regex STR]
+                     [--id DEC|0xHEX] [--id-format standard|extended] [--channel N]
+                     [--kind classic|fd|remote|error]
+                     [--min-us N] [--max-us N] [--events N|all] [--out jsonl|csv] [--check]
+
+Use --log - for UTF-8 lines from stdin. BLF requires a file.
+decode: default preview is 20 frames.
 --out prints all frames unless --limit is given. --limit 0 prints no frames.
 Totals always cover the whole input (stderr for CSV, last line for JSON).
-exit codes: 2 = usage error, 1 = file/parse error";
+timing: per-channel/ID/format/kind periods in microseconds. Bounds are inclusive.
+--events shows missing timestamps, clock reversals and out-of-range intervals.
+JSONL includes summaries. CSV prints summaries or, with --events, only the events.
+--check exits 3 on an anomaly or no measurable intervals.
+exit codes: 2 = usage error, 1 = file/parse error, 3 = failed timing check";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -42,6 +56,7 @@ fn run(args: &[String]) -> u8 {
     let allowed: &[&str] = match sub.as_str() {
         "dbc" => &["--file", "--lenient"],
         "decode" => &["--log", "--format", "--regex", "--dbc", "--limit", "--out"],
+        "timing" => timing::OPTIONS,
         "help" | "-h" | "--help" => {
             println!("{USAGE}");
             return 0;
@@ -61,15 +76,19 @@ fn run(args: &[String]) -> u8 {
             eprintln!("{sub}: unknown option '{key}'\n{USAGE}");
             return 2;
         }
-        if key != "--lenient" && iter.next().is_none_or(|v| v.starts_with("--")) {
+        if sub == "timing" && options.iter().filter(|v| *v == key).count() > 1 {
+            eprintln!("timing: repeated option '{key}'");
+            return 2;
+        }
+        if !matches!(key.as_str(), "--lenient" | "--check") && iter.next().is_none_or(|v| v.starts_with("--")) {
             eprintln!("{sub}: {key} requires a value\n{USAGE}");
             return 2;
         }
     }
-    if sub == "dbc" {
-        cmd_dbc(options)
-    } else {
-        cmd_decode(options)
+    match sub.as_str() {
+        "dbc" => cmd_dbc(options),
+        "timing" => timing::run(options),
+        _ => cmd_decode(options),
     }
 }
 
@@ -117,14 +136,6 @@ fn cmd_dbc(args: &[String]) -> u8 {
 }
 
 fn cmd_decode(args: &[String]) -> u8 {
-    let Some(log) = flag(args, "--log") else {
-        eprintln!("decode: --log PATH is required\n{USAGE}");
-        return 2;
-    };
-    let Some(format) = flag(args, "--format") else {
-        eprintln!("decode: --format candump|asc|regex|blf is required\n{USAGE}");
-        return 2;
-    };
     if let Some(bad) = flag(args, "--out").filter(|o| !matches!(*o, "jsonl" | "csv")) {
         eprintln!("decode: --out must be jsonl or csv (got {bad})");
         return 2;
@@ -150,24 +161,47 @@ fn cmd_decode(args: &[String]) -> u8 {
     };
     let mut writer = io::stdout().lock();
     let csv = out == Some("csv");
+    match with_source("decode", args, |source| {
+        write_frames(&mut writer, source, dbc.as_ref(), csv, limit)
+    }) {
+        Ok((result, stats)) => finish_output(&mut writer, csv, result, stats),
+        Err(code) => code,
+    }
+}
+
+/// Report completion only after the source confirms a clean end of stream.
+/// Both commands share line numbers, stdin handling and deferred BLF errors.
+fn with_source<R>(
+    command: &str,
+    args: &[String],
+    consume: impl FnOnce(&mut dyn FrameSource) -> R,
+) -> Result<(R, SourceStats), u8> {
+    let Some(log) = flag(args, "--log") else {
+        eprintln!("{command}: --log PATH is required\n{USAGE}");
+        return Err(2);
+    };
+    let Some(format) = flag(args, "--format") else {
+        eprintln!("{command}: --format candump|asc|regex|blf is required\n{USAGE}");
+        return Err(2);
+    };
     if format == "blf" {
         if log == "-" {
-            eprintln!("decode: BLF requires a file path");
-            return 2;
+            eprintln!("{command}: BLF requires a file path");
+            return Err(2);
         }
         let mut source = match BlfSource::open(std::path::Path::new(log)) {
             Ok(s) => s,
             Err(e) => {
                 eprintln!("cannot read {log}: {e}");
-                return 1;
+                return Err(1);
             }
         };
-        let result = write_frames(&mut writer, &mut source, dbc.as_ref(), csv, limit);
+        let result = consume(&mut source);
         if let Some(e) = source.take_error() {
             eprintln!("cannot read {log}: {e}");
-            return 1;
+            return Err(1);
         }
-        return finish_output(&mut writer, csv, result, source.stats());
+        return Ok((result, source.stats()));
     }
     let input: Box<dyn BufRead> = if log == "-" {
         Box::new(io::stdin().lock())
@@ -176,7 +210,7 @@ fn cmd_decode(args: &[String]) -> u8 {
             Ok(file) => Box::new(BufReader::new(file)),
             Err(e) => {
                 eprintln!("cannot read {log}: {e}");
-                return 1;
+                return Err(1);
             }
         }
     };
@@ -195,31 +229,31 @@ fn cmd_decode(args: &[String]) -> u8 {
         "asc" => Box::new(AscSource::new(lines)),
         "regex" => {
             let Some(pat) = flag(args, "--regex") else {
-                eprintln!("decode: --format regex requires --regex STR");
-                return 2;
+                eprintln!("{command}: --format regex requires --regex STR");
+                return Err(2);
             };
             match RegexSource::new(lines, pat) {
                 Ok(s) => Box::new(s),
                 Err(e) => {
-                    eprintln!("decode: {e}");
-                    return 2;
+                    eprintln!("{command}: {e}");
+                    return Err(2);
                 }
             }
         }
         other => {
-            eprintln!("decode: --format must be candump|asc|regex|blf (got {other})\n{USAGE}");
-            return 2;
+            eprintln!("{command}: --format must be candump|asc|regex|blf (got {other})\n{USAGE}");
+            return Err(2);
         }
     };
 
-    let result = write_frames(&mut writer, &mut *src, dbc.as_ref(), csv, limit);
+    let result = consume(&mut *src);
     let st = src.stats();
     drop(src);
     if let Some((line, error)) = read_error {
         eprintln!("cannot read {log} at line {line}: {error}");
-        return 1;
+        return Err(1);
     }
-    finish_output(&mut writer, csv, result, st)
+    Ok((result, st))
 }
 
 fn finish_output(writer: &mut impl Write, csv: bool, result: io::Result<()>, st: SourceStats) -> u8 {
@@ -230,8 +264,12 @@ fn finish_output(writer: &mut impl Write, csv: bool, result: io::Result<()>, st:
             writeln!(writer, "{{\"decoded\":{},\"skipped\":{}}}", st.decoded, st.skipped)
         }
     });
+    output_status(result, 0)
+}
+
+fn output_status(result: io::Result<()>, success: u8) -> u8 {
     match result {
-        Ok(()) => 0,
+        Ok(()) => success,
         Err(e) if e.kind() == io::ErrorKind::BrokenPipe => 0,
         Err(e) => {
             eprintln!("cannot write output: {e}");

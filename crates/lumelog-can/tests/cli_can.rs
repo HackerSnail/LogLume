@@ -159,6 +159,11 @@ fn blf_decodes_real_objects_and_surfaces_a_truncated_tail() {
     let path = std::env::temp_dir().join(format!("lumelog-cli-{}.blf", std::process::id()));
     let decode = || cli(&["decode", "--log", &path.to_string_lossy(), "--format", "blf"]);
     std::fs::write(&path, &bytes).unwrap();
+    let timing = || cli(&["timing", "--log", &path.to_string_lossy(), "--format", "blf"]);
+    let timed = timing();
+    assert!(timed.status.success());
+    assert!(stdout(&timed).contains(r#""id":"0x123","extended":false,"kind":"classic""#));
+    assert!(stdout(&timed).contains(r#""frames":1,"intervals":0,"mean_us":null"#));
     let ok = decode();
     assert!(ok.status.success(), "{}", String::from_utf8_lossy(&ok.stderr));
     assert!(stdout(&ok).contains("\"id\":\"0x123\",\"dlc\":2,\"data\":\"ABCD\""));
@@ -166,6 +171,9 @@ fn blf_decodes_real_objects_and_surfaces_a_truncated_tail() {
     bytes.extend_from_slice(b"LOBJ");
     std::fs::write(&path, bytes).unwrap();
     let bad = decode();
+    let partial = timing();
+    assert_eq!(partial.status.code(), Some(1));
+    assert!(partial.stdout.is_empty(), "a truncated BLF must not emit timing summaries");
     std::fs::remove_file(path).unwrap();
     assert_eq!(bad.status.code(), Some(1));
     assert!(!stdout(&bad).contains("\"decoded\""));
