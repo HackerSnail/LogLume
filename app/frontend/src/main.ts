@@ -2668,7 +2668,13 @@ function toggleCanDock(): void {
 function ensurePanel(): void {
   if (canPanel || !canHostEl) return;
   canPanel = new CanPanel(canHostEl, {
-    isBinary: () => !!blfView,
+    traceFile: () => {
+      if (blfView) return { name: basenameOf(blfView.path), source: { kind: "blf", path: blfView.path } };
+      const docId = tabs.active()?.info.docId;
+      if (docId === undefined) return;
+      const ds = docStates.get(docId);
+      if (ds) return { name: basenameOf(ds.path), source: { kind: "document", docId, revision: ds.revision } };
+    },
     onRowActivate: (lineNumber, fromTrace) => {
       if (blfView) return;
       if (fromTrace && canDockEl?.classList.contains("is-large")) {

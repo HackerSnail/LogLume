@@ -101,6 +101,16 @@ export async function collectGroup(source: TraceSource, abort: AbortSignal): Pro
   return { source, rows, cursor, channels, timeIssue: issues.join("，") || undefined };
 }
 
+/** In the ordinary ns-aligned range, subtract integer ns before converting
+ * back to ms. Fall back to doubles for finer inputs and long epoch stamps. */
+export function timeDelta(now?: number, before?: number): number {
+  if (now === undefined || before === undefined) return NaN;
+  const a = Math.round(now * 1e6), b = Math.round(before * 1e6);
+  if (Number.isSafeInteger(a) && Number.isSafeInteger(b) && Number.isSafeInteger(a - b) &&
+      a / 1e6 === now && b / 1e6 === before) return (a - b) / 1e6;
+  return now - before;
+}
+
 export function valueAt(group: Group, field: Channel, i: number): number {
   const f = frameAt(group, i);
   if (field.signal !== undefined) return signalAt(f, field.signal)?.physical ?? NaN;
@@ -110,7 +120,8 @@ export function valueAt(group: Group, field: Channel, i: number): number {
   }
   if (field.key === "dlc") return f.dlc;
   const before = i ? frameAt(group, i - 1).timestampMs : undefined;
-  return before !== undefined && f.timestampMs !== undefined && before <= f.timestampMs ? f.timestampMs - before : NaN;
+  const dt = timeDelta(f.timestampMs, before);
+  return dt >= 0 ? dt : NaN;
 }
 
 export async function readValues(group: Group, field: Channel, abort: AbortSignal): Promise<Float64Array> {

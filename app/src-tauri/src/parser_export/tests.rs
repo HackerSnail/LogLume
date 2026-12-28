@@ -1,5 +1,4 @@
 use super::*;
-use lumelog_core::doc::DocFile;
 use std::fs;
 use tempfile::TempDir;
 
@@ -33,8 +32,11 @@ impl Fixture {
     }
     fn req(&self, format: Format) -> Request {
         Request {
-            doc_id: self.id,
-            revision: self.rev,
+            source: Source::Document {
+                doc_id: self.id,
+                revision: self.rev,
+            },
+            trace: false,
             count: 2,
             format,
             target: self.dest.clone(),
@@ -181,4 +183,85 @@ fn checks_open_aliases_config_revision_and_concurrent_edits_on_commit() {
         .replace(fx.id, fx.rev, DocFile::draft("later", 1024).unwrap()));
     assert!(job.finish(&fx.docs, &fx.cfg).is_err());
     assert_eq!(fs::read(&fx.dest).unwrap(), b"changed");
+}
+
+#[test]
+fn blf_chart_checks_aliases_source_rotation_and_uses_frame_headers() {
+    let fx = Fixture::new();
+    let path = fx.dest.with_extension("blf");
+    fs::write(&path, b"source").unwrap();
+    let trace = || {
+        let mut req = fx.req(Format::Tsv);
+        req.trace = true;
+        req.source = Source::Blf { path: path.clone() };
+        req
+    };
+    let mut same = trace();
+    same.target = path.clone();
+    assert!(Export::begin(&fx.docs, &fx.cfg, same).is_err());
+    let mut alias = trace();
+    alias.target = path.with_extension("alias");
+    fs::hard_link(&path, &alias.target).unwrap();
+    assert!(Export::begin(&fx.docs, &fx.cfg, alias).is_err());
+    let mut writer = Export::begin(&fx.docs, &fx.cfg, trace()).unwrap();
+    writer.push(0, rows()).unwrap();
+    fs::write(&path, b"new contents").unwrap();
+    assert!(writer.finish(&fx.docs, &fx.cfg).is_err());
+    assert_eq!(fs::read(&fx.dest).unwrap(), b"original");
+    let mut writer = Export::begin(&fx.docs, &fx.cfg, trace()).unwrap();
+    writer.push(0, rows()).unwrap();
+    writer.finish(&fx.docs, &fx.cfg).unwrap();
+    let result = fs::read_to_string(&fx.dest).unwrap();
+    assert!(result.starts_with("\u{feff}原始帧号\t'=序号\t说明\r\n8\t-2.75e+2\t"));
+    assert_eq!(fs::read(&path).unwrap(), b"new contents");
+}
+
+#[test]
+fn newer_chart_export_does_not_supersede_a_plugin_export() {
+    let fx = Fixture::new();
+    let sessions = Session::default();
+    let parser = sessions.start(fx.begin(Format::Csv)).unwrap();
+    let chart = || {
+        let mut req = fx.req(Format::Csv);
+        req.trace = true;
+        req.target = fx.dest.with_extension("chart.csv");
+        Export::begin(&fx.docs, &fx.cfg, req).unwrap()
+    };
+    let old = sessions.start(chart()).unwrap();
+    let current = sessions.start(chart()).unwrap();
+    assert!(sessions.take(old).is_err());
+    assert!(sessions.push(current, 1, rows()).is_err());
+    assert!(sessions.take(current).is_err());
+    assert_eq!(sessions.push(parser, 0, rows()).unwrap(), 2);
+    assert_eq!(
+        sessions
+            .take(parser)
+            .unwrap()
+            .finish(&fx.docs, &fx.cfg)
+            .unwrap(),
+        2
+    );
+    assert!(!fx.dest.with_extension("chart.csv").exists());
+}
+
+#[test]
+fn desktop_export_sources_have_unambiguous_identity() {
+    let from_ui = |source: serde_json::Value| {
+        serde_json::from_value::<Request>(serde_json::json!({
+            "source": source, "format": "csv", "count": 9,
+            "target": "x.csv", "columns": [{"key":"value","label":"值"}]
+        }))
+    };
+    let doc = from_ui(serde_json::json!({"kind":"document","docId":1,"revision":5})).unwrap();
+    assert!(matches!(
+        doc.source,
+        Source::Document {
+            doc_id: 1,
+            revision: 5
+        }
+    ));
+    assert!(!doc.trace);
+    assert!(from_ui(serde_json::json!({"kind":"document","docId":1})).is_err());
+    let blf = from_ui(serde_json::json!({"kind":"blf","path":"x.blf"})).unwrap();
+    assert!(matches!(blf.source, Source::Blf { .. }));
 }

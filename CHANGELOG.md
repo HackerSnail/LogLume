@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-28 — CAN 趋势图逐帧导出区间并修正毫秒筛选边界
+
+**Files:** `app/frontend/src/{can-trace,can-trace-data,can-trace-export,parser-export,canpanel,canseries,main}.ts`、`can-trace.css`、`{can-trace-export,parser-export}.test.ts`、`app/src-tauri/src/{dto,can_export,parser_export,parser_export/tests}.rs`、`README.md`、`docs/features.md`。
+**Why:** 工程复核需要完整区间和缺值证据。趋势图的 CSV / TSV 从筛选后的组内序号逐帧取值，保留信号原始值、浮点位、枚举、缺失原因及参考差值。复用分批写入和原子发布，检查文档版本、BLF 快照、硬链接、目标变动，停止时丢弃暂存。实测 1.001 秒曾变成 1000.9999999999999 毫秒，现对齐相差不超过一步的纳秒精度小数，保留更细读数。
+**验证:** `cargo test --locked --workspace` 801 通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings`、`npm --prefix app/frontend run build` 通过。`vitest run --maxWorkers=3 --minWorkers=1` 97 文件 767 通过。Windows WebView2 逐行核对 5 万帧扭矩 CSV 和 5 万帧计数器 TSV，含 25 个缺值。验证放大后选区、参考点在区间外、2,000 帧 BLF、取消保留已有文件、阻止覆盖源及硬链接。等值 1001 ms 在面板、图和 JSONL 均选第 2 行。插件本批 CSV、TSV、JSONL 各 6 行复测换行及公式处理。
+
 ## 2026-12-28 — 按筛选组查看 CAN 趋势图、比较参考帧并跳回原文
 
 **Files:** `app/frontend/src/{can-trace,can-trace-plot,can-trace-data,canpanel,canseries,main,ipc}.ts`、`can-trace.css`、`styles.css`、`{can-trace,can-trace-data,canpanel}.test.ts`、`app/src-tauri/src/{dto,can_export}.rs`、`README.md`、`docs/features.md`。

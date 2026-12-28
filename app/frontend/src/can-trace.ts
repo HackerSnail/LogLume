@@ -1,6 +1,8 @@
 import { kindLabel } from "./canseries";
 import { clipboardLine } from "./parser-results";
-import { collectGroup, compactNumber, frameAt, fullSpan, readValues, slideSpan, valueText, zoomSpan,
+import { IpcError } from "./ipc";
+import { exportTrace, type TraceFile } from "./can-trace-export";
+import { collectGroup, compactNumber, frameAt, fullSpan, readValues, slideSpan, timeDelta, valueText, zoomSpan,
   type Channel, type Group, type Span, type TraceSource } from "./can-trace-data";
 import { plotTrace, type TracePlot } from "./can-trace-plot";
 import "./can-trace.css";
@@ -8,6 +10,7 @@ import "./can-trace.css";
 export interface TraceHost extends TraceSource {
   field?: string;
   binary: boolean;
+  file?: TraceFile;
   current(): boolean;
   reveal(row: number): void;
   closed(): void;
@@ -60,7 +63,12 @@ const template = `
     </fieldset>
   </section>
   <footer>
-    <small class="tr-tip">单击选帧，拖动选区放大，方向键逐帧移动</small>
+    <small class="tr-tip" role="status">单击选帧，拖动选区放大，方向键逐帧移动</small>
+    <div class="tr-output" hidden>
+      <select name="format" aria-label="区间导出格式"><option value="csv">CSV</option><option value="tsv">TSV</option></select>
+      <button data-do="export" title="逐帧导出当前可见区间，保留缺值行与参考帧差值">导出区间…</button>
+    </div>
+    <button data-do="stop" hidden>停止导出</button>
     <button data-do="copy" hidden>复制读数</button>
     <button data-do="reveal" hidden></button>
   </footer>`;
@@ -85,6 +93,8 @@ export class TraceView {
   private pin?: number;
   private chart?: TracePlot;
   private dragging?: { at: number; x: number; pointerId: number };
+  private writing?: AbortController;
+  private committing = false;
   private done = false;
 
   constructor(private readonly host: TraceHost) {
@@ -117,6 +127,13 @@ export class TraceView {
     this.action("reset", () => this.setSpan(fullSpan(host.count)));
     this.action("reveal", () => this.reveal());
     this.action("copy", () => void this.copy());
+    this.action("export", () => void this.exportRange());
+    this.action("stop", () => {
+      if (!this.writing || this.committing) return;
+      this.writing.abort();
+      this.button("stop").disabled = true;
+      this.get(".tr-tip").textContent = "正在停止导出…";
+    });
     this.action("pin", () => this.togglePin());
     this.input.onchange = () => this.jump();
     this.plot.onkeydown = event => this.key(event);
@@ -127,7 +144,7 @@ export class TraceView {
       this.plot.focus();
     };
     this.pointer();
-    this.root.oncancel = e => { e.preventDefault(); this.close(); };
+    this.root.oncancel = e => { e.preventDefault(); if (!this.committing) this.close(); };
     this.root.onclose = () => this.close();
     document.body.append(this.root);
     if (this.root.showModal) this.root.showModal();
@@ -138,6 +155,7 @@ export class TraceView {
   close(): void {
     if (this.done) return;
     this.done = true;
+    if (!this.committing) this.writing?.abort();
     this.job.abort();
     cancelAnimationFrame(this.pending);
     this.resize?.disconnect();
@@ -151,7 +169,7 @@ export class TraceView {
   }
   private button(name: string) { return this.get<HTMLButtonElement>(`[data-do="${name}"]`); }
   private action(name: string, fn: () => void) { this.button(name).onclick = fn; }
-  private get active() { return !this.done && !!this.chart && this.host.current(); }
+  private get active() { return !this.done && !this.writing && !!this.chart && this.host.current(); }
 
   private feedback(text: string): void {
     const status = this.get(".tr-wait");
@@ -204,7 +222,7 @@ export class TraceView {
     this.chart = undefined;
     this.get(".tr-tip").textContent = "单击选帧，拖动选区放大，方向键逐帧移动";
     this.scope.disabled = this.scope.hidden = true;
-    this.button("reveal").hidden = this.button("copy").hidden = true;
+    this.get(".tr-output").hidden = this.button("reveal").hidden = this.button("copy").hidden = true;
     this.root.setAttribute("aria-busy", "true");
     try {
       const field = this.group.channels.find(c => c.key === this.select.value)!;
@@ -215,6 +233,7 @@ export class TraceView {
       this.field = field;
       this.values = values;
       this.scope.hidden = this.scope.disabled = false;
+      this.get(".tr-output").hidden = !this.host.file;
       this.button("copy").hidden = this.button("reveal").hidden = false;
       this.feedback("");
       this.draw();
@@ -286,7 +305,7 @@ export class TraceView {
       ref.textContent = "设置参考帧后可测量时间差和读数变化";
     } else {
       const before = frameAt(this.group, this.pin).timestampMs;
-      const ms = ts === undefined || before === undefined ? NaN : ts - before;
+      const ms = timeDelta(ts, before);
       const delta = this.values[i] - this.values[this.pin];
       ref.textContent = `参考组内第 ${this.pin + 1} 帧 · Δt ${compactNumber(ms, 10)} ms · Δ值 ${compactNumber(delta, 10)} ${this.field.unit}`;
     }
@@ -337,6 +356,47 @@ export class TraceView {
     const row = this.group.rows[this.cursor];
     this.close();
     this.host.reveal(row);
+  }
+
+  private async exportRange(): Promise<void> {
+    const file = this.host.file;
+    if (!file || !this.active) return;
+    const range = { group: this.group, field: this.field, values: this.values, span: this.span, pin: this.pin };
+    const count = (range.span.hi - range.span.lo + 1).toLocaleString();
+    const format = this.get<HTMLSelectElement>("[name=format]").value === "tsv" ? "tsv" : "csv";
+    const job = this.writing = new AbortController();
+    const section = this.get("section");
+    const tip = this.get(".tr-tip"), stop = this.button("stop");
+    const controls = this.get(".tr-output");
+    section.inert = true;
+    controls.hidden = this.button("copy").hidden = this.button("reveal").hidden = true;
+    stop.disabled = stop.hidden = false;
+    stop.focus({ preventScroll: true });
+    tip.textContent = `选择保存位置，导出区间内全部 ${count} 帧…`;
+    try {
+      const written = await exportTrace(file, range, format, job.signal, (n, committing) => {
+        if (!this.host.current()) { job.abort(); return; }
+        this.committing = committing;
+        this.button("close").disabled = committing;
+        stop.hidden = committing;
+        tip.textContent = committing ? "正在保存导出文件…" : `正在导出 ${n.toLocaleString()} / ${count} 帧`;
+      });
+      tip.textContent = written === null ? "已取消导出" : `已导出 ${written.toLocaleString()} 帧 ${format.toUpperCase()}`;
+    } catch (e) {
+      tip.textContent = job.signal.aborted ? "已停止导出，未保存文件" :
+        e instanceof IpcError ? e.zh : e instanceof Error ? e.message : String(e);
+    } finally {
+      this.writing = undefined;
+      this.committing = false;
+      if (!this.done) {
+        section.inert = false;
+        stop.hidden = true;
+        this.button("close").disabled = false;
+        controls.hidden = this.button("copy").hidden = this.button("reveal").hidden = false;
+        this.button("export").focus({ preventScroll: true });
+        this.repaint();
+      }
+    }
   }
 
   private async copy(): Promise<void> {

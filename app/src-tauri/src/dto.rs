@@ -643,6 +643,18 @@ fn signal_value_json((position, (dbc_index, s)): (usize, (usize, SignalValue))) 
     }
 }
 
+/// Suppress a single rounding step at six decimal places (ns for ms values).
+/// A scaled timestamp such as 1.001 * 1000 must match an inclusive 1001 ms
+/// filter. Keep sub-nanosecond data and large values with coarser spacing.
+pub(crate) fn tidy_can_decimal(v: f64) -> f64 {
+    let rounded = (v * 1e6).round() / 1e6;
+    if rounded != 0.0 && v.abs() < 1e9 && v.to_bits().abs_diff(rounded.to_bits()) <= 1 {
+        rounded
+    } else {
+        v
+    }
+}
+
 /// Build the wire frame: hex id, ms timestamp, uppercase payload hex, and — when
 /// a DBC message matches by id — its decoded signals. Never panics; a frame with
 /// no matching message just carries its raw hex (`signals: []`, `msg_name: None`).
@@ -661,7 +673,7 @@ pub fn frame_json_with_message(f: &Frame, matched: Option<&Message>) -> FrameJso
     };
     FrameJson {
         line_number: f.line_number,
-        timestamp_ms: f.timestamp.map(|s| s * 1000.0).filter(|ms| ms.is_finite()),
+        timestamp_ms: f.timestamp.map(|s| tidy_can_decimal(s * 1000.0)).filter(|ms| ms.is_finite()),
         channel: f.channel,
         can_id: f.can_id,
         can_id_hex: format!("0x{:X}", f.can_id),
@@ -750,6 +762,18 @@ mod can_tests {
         assert_eq!(j.timestamp_ms, Some(1500.0));
         assert!(j.signals.is_empty());
         assert_eq!(j.msg_name, None);
+    }
+
+    #[test]
+    fn wire_time_preserves_inclusive_ms_limits_without_erasing_small_measurements() {
+        let at = |s| frame_json(&frame(1, [0; 64], 0, Some(s), FrameFlags::default()), None);
+        for i in -50_000..=50_000 {
+            let ms = f64::from(i);
+            assert_eq!(at(ms / 1000.0).timestamp_ms, Some(ms));
+        }
+        for s in [1e-15, -5.02e-10, 0.0010000000001, 1_738_964_104.123_456] {
+            assert_eq!(at(s).timestamp_ms, Some(s * 1000.0));
+        }
     }
 
     #[test]

@@ -1,5 +1,5 @@
 import { frameKind, frameMatches, type CanFilter, type FrameKind } from "./canfilter";
-import type { FrameJson } from "./ipc";
+import type { FrameJson, SignalValueJson } from "./ipc";
 
 export const KIND_LABELS: Record<FrameKind, string> = {
   classic: "CAN", fd: "FD", remote: "RTR", error: "错误",
@@ -7,6 +7,12 @@ export const KIND_LABELS: Record<FrameKind, string> = {
 
 export function kindLabel(f: FrameJson): string {
   return (f.isExtended ? "扩展 " : "") + KIND_LABELS[frameKind(f)];
+}
+
+export function floatBits(signal?: SignalValueJson): string {
+  if (!signal?.floatType) return "";
+  return "0x" + BigInt(signal.rawExact ?? signal.raw).toString(16).toUpperCase()
+    .padStart(signal.floatType === "f32" ? 8 : 16, "0");
 }
 
 export interface CanSeries {

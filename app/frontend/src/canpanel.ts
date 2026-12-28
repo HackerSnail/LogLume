@@ -5,7 +5,7 @@ import type { CtxMenuItem } from "./contextmenu";
 import { VirtualScroll } from "./virtualscroll";
 import { groupFilter, sameCanFilter, type CanFilter } from "./canfilter";
 import {
-  CanViewIndex, DETAIL_HEIGHT, FRAME_HEIGHT, frameTop, frameWindow, kindLabel,
+  CanViewIndex, DETAIL_HEIGHT, floatBits, FRAME_HEIGHT, frameTop, frameWindow, kindLabel,
   seriesCells, seriesTsv, summaryHeaders,
 } from "./canseries";
 
@@ -48,7 +48,7 @@ export class FrameStore {
 
 export interface CanPanelOpts {
   onRowActivate(lineNumber: number, fromTrace?: boolean): void;
-  isBinary?(): boolean;
+  traceFile?(): import("./can-trace-export").TraceFile | undefined;
   onError(e: string): void;
   onFilterChange?(filter: CanFilter): void;
   onCopy?(text: string, message: string): void;
@@ -88,6 +88,7 @@ export class CanPanel {
   private generation = -1;
   private expanded: number[] = [];
   private selected = -1;
+  private binary = false;
   private hex = true;
   private relative = false;
   private micros = false;
@@ -159,6 +160,7 @@ export class CanPanel {
   attachStore(store: FrameStore): void {
     if (this.store === store && this.generation === store.generation) return;
     this.store = store;
+    this.binary = this.opts.traceFile?.()?.source.kind === "blf";
     this.summary = false;
     this.resetIndex({});
   }
@@ -209,13 +211,14 @@ export class CanPanel {
     const series = frame && index.groupFor(frame);
     if (!series) return;
     const { count, lastIndex } = series;
-    const binary = this.opts.isBinary?.() ?? false;
+    const file = this.opts.traceFile?.();
+    const binary = file?.source.kind === "blf";
     this.tracing = true;
     try {
       const { TraceView } = await import("./can-trace");
       if (!current() || document.querySelector("dialog[open]")) return;
       this.trace = new TraceView({
-        index, count, lastIndex, selected, binary, field, current,
+        index, count, lastIndex, selected, binary, file, field, current,
         closed: () => { this.trace = undefined; },
         reveal: (at) => {
           if (!current()) return;
@@ -333,7 +336,7 @@ export class CanPanel {
       this.timeButton.hidden = this.summary;
       this.thead.replaceChildren();
       cells(this.thead, this.summary ? summaryHeaders(this.micros) : [
-        "行号", this.micros ? "时间 (µs)" : "时间 (ms)", "通道", "ID", "帧类型", "DLC", "原始数据", "消息", "信号",
+        this.binary ? "帧号" : "行号", this.micros ? "时间 (µs)" : "时间 (ms)", "通道", "ID", "帧类型", "DLC", "原始数据", "消息", "信号",
       ], true);
     }
     if (changed || this.dirty) {
@@ -457,7 +460,7 @@ export class CanPanel {
     const before = this.index.rows[this.index.previous[i]];
     const box = div("can-signals");
     const data = div("can-bytes");
-    let note = before ? `上一帧在第 ${before.lineNumber} 行` : "组内首帧";
+    let note = before ? `上一帧在第 ${before.lineNumber} ${this.binary ? "帧" : "行"}` : "组内首帧";
     if (before?.timestampMs !== undefined && f.timestampMs !== undefined) {
       const dt = f.timestampMs - before.timestampMs;
       note += ` · ${dt < 0 ? "时间倒退" : "间隔"} ${this.duration(Math.abs(dt))} ${this.micros ? "µs" : "ms"}`;
@@ -502,10 +505,7 @@ export class CanPanel {
       this.signalRows.set(row, { index: this.index, frame: f, signal: s, row: i });
       const raw = s.rawExact ?? s.raw;
       const values = [s.name, s.rawFloat ?? raw, s.physical ?? "—", s.enumText ?? "—", s.unit || "—"];
-      if (hasFloat) {
-        const bits = s.floatType ? "0x" + BigInt(raw).toString(16).toUpperCase().padStart(s.floatType === "f32" ? 8 : 16, "0") : "—";
-        values.push(s.floatType ?? "整数", bits);
-      }
+      if (hasFloat) values.push(s.floatType ?? "整数", floatBits(s) || "—");
       for (const value of values) row.insertCell().textContent = String(value);
       if (s.physical == null) {
         row.cells[2].title = "非有限值或物理值溢出，可用「物理值无效」筛选";

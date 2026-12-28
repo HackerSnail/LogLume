@@ -109,6 +109,8 @@ Windows 需要 10 及以上，这是 Tauri v2 与 WebView2 运行时的最低要
 
 拖动选区或滚轮缩放，`0` 回到全组。点最高、最低或缺值定位读数。单击图后用方向键逐帧查看，按住 `Shift` 每次移动 10 帧，空格设置或清除参考帧。「复制读数」可将参考和当前帧一起粘贴到表格。双击或按 `Enter` 定位原文，BLF 在报文面板选中对应帧。
 
+「导出区间」逐帧保存当前横轴范围内的读数，选择 CSV 或 TSV。图上挤在同一像素的帧都会写入。缺值行的「值」留空，「状态」说明原因。DBC 信号另附定义序号、原始值、浮点原始位和枚举。设置参考帧后，即使参考点在区间外，也会写出相对它的时间差和读数差。停止导出不覆盖已有文件。
+
 **从源码运行**：需要 Rust 1.89+ 与 Node.js 20+（开发环境实测 Node 24 / npm 11）。
 
 ```bash
@@ -387,6 +389,8 @@ For frame-by-frame inspection, open ID statistics (「ID 统计」) after decodi
 **Plot CAN data** with `T` or 「趋势图」 in the frame grid or ID summary. You can also right-click a signal or click a payload byte. The chart captures the currently filtered frames of that group. Choose a DBC physical value, a byte, DLC or the interval between visible frames. Missing, reversed or constant timestamps switch the horizontal axis to frame numbers. Gaps break the line.
 
 Drag across the chart or use the mouse wheel to zoom. Press `0` to reset. Click the min, max or gap count to inspect the corresponding frame. With focus on the plot, use arrow keys to step by one frame or hold `Shift` for ten. Space toggles a reference for measuring differences. Copy includes the reference and current reading. Double-click or press `Enter` to reveal the source line or select the BLF frame in the grid.
+
+Choose CSV or TSV and 「导出区间」 to export every frame in the displayed range, including frames sharing a screen pixel. Missing values get a blank cell and an explanation. Signal exports include the one-based DBC definition number, raw reading, IEEE bits and enum label. Pin a reference to include time and value differences even when it lies outside the chosen window. Stopping an export leaves an existing file intact.
 
 **Run from source**: Rust 1.89+ and Node.js 20+ (developed on Node 24 / npm 11).
 

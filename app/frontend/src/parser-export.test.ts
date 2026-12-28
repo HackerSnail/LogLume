@@ -43,7 +43,7 @@ describe("streaming parser export", () => {
     const progress = vi.fn();
     await expect(exportParser(rows,source,"csv",controller.signal,progress)).resolves.toEqual(4500);
     expect(send.mock.calls[0]).toEqual(["parser_export_begin", { request: {
-      docId: 7, revision: 42, target: "metrics.csv", count: 4500, format: "csv", columns: rows.columns,
+      source: { kind: "document", docId: 7, revision: 42 }, target: "metrics.csv", count: 4500, format: "csv", columns: rows.columns,
     } }]);
     expect(send.mock.calls[3]).toEqual(["parser_export_rows",{ id:400,offset:4096,rows:rows.rows.slice(4096) }]);
     expect(send.mock.calls[4]).toEqual(["parser_export_finish",{ id: 400 }]);

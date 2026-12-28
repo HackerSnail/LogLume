@@ -15,7 +15,7 @@ use lumelog_core::doc::DocFile;
 
 use crate::commands::build_frame_source;
 use crate::input::DocLines;
-use crate::dto::{frame_json_with_message, CanFilterJson, FrameJson, SignalOp};
+use crate::dto::{frame_json_with_message, tidy_can_decimal, CanFilterJson, FrameJson, SignalOp};
 
 /// Keep the seven metadata columns ahead of DBC signals in declaration order.
 const CSV_META: [&str; 7] = [
@@ -119,12 +119,7 @@ fn fmt_physical(v: f64) -> String {
     if !v.is_finite() {
         return String::new();
     }
-    let rounded = (v * 1e6).round() / 1e6;
-    if rounded != 0.0 && v.abs() < 1e9 && v.to_bits().abs_diff(rounded.to_bits()) <= 1 {
-        rounded.to_string()
-    } else {
-        v.to_string()
-    }
+    tidy_can_decimal(v).to_string()
 }
 
 /// One JSONL line: the frame serialized exactly like `can_parse` sends it.

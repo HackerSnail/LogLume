@@ -1,10 +1,11 @@
-//! Export precisely the sorted/checked plugin rows the user reviewed. Running
-//! the plugin again could give a different answer, even for identical input.
+//! Export the reviewed rows, including chart windows from a filtered CAN group.
+//! Re-running a plugin or decoder would not reproduce this view reliably.
 use crate::dto::IpcError;
 use crate::export_file::{reject_open_target, same_path, ExportFile};
 use crate::plugins::{ParserColumnJson, ParserRowJson, MAX_COLUMNS};
 use crate::state::AppDocs;
 use lumelog_core::csv::{spreadsheet_cell, Output};
+use lumelog_core::doc::{DocFile, ReadSnapshot};
 use serde::ser::{SerializeMap, SerializeStruct};
 use serde::{Deserialize, Serialize, Serializer};
 use std::collections::HashSet;
@@ -26,10 +27,22 @@ pub enum Format {
 }
 
 #[derive(Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+enum Source {
+    Document { doc_id: u64, revision: u64 },
+    Blf { path: PathBuf },
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Request {
-    doc_id: u64,
-    revision: u64,
+    source: Source,
+    #[serde(default)]
+    trace: bool,
     target: PathBuf,
     columns: Vec<ParserColumnJson>,
     format: Format,
@@ -38,6 +51,7 @@ pub struct Request {
 
 struct Export {
     request: Request,
+    blf: Option<ReadSnapshot>,
     output: ExportFile,
     csv: Option<Output>,
     written: usize,
@@ -56,10 +70,19 @@ fn check_destination(docs: &AppDocs, config: &Path, request: &Request) -> Result
         return Err(invalid("不能覆盖应用配置，请另选路径"));
     }
     reject_open_target(docs, u64::MAX, &request.target)?;
-    let changed = || invalid("文档已关闭或发生变化，未保存解析结果");
-    let doc = docs.get(request.doc_id).ok_or_else(changed)?;
-    if doc.lock().map_err(|_| changed())?.revision() != request.revision {
-        return Err(changed());
+    match &request.source {
+        Source::Document { doc_id, revision } => {
+            let changed = || invalid("文档已关闭或发生变化，未保存解析结果");
+            let doc = docs.get(*doc_id).ok_or_else(changed)?;
+            if doc.lock().map_err(|_| changed())?.revision() != *revision {
+                return Err(changed());
+            }
+        }
+        Source::Blf { path } => {
+            if !request.trace || same_path(path, &request.target) {
+                return Err(invalid("请选择与 BLF 源文件不同的导出路径"));
+            }
+        }
     }
     Ok(())
 }
@@ -85,13 +108,21 @@ impl Export {
             if !lumelog_core::fields::valid_key(&col.key)
                 || !lumelog_core::fields::valid_key(&col.label)
             {
-                return Err(invalid("列名无效，请重载插件"));
+                return Err(invalid("导出列名无效"));
             }
             if request.format == Format::Jsonl && !names.insert(&col.key) {
                 return Err(invalid("插件列键重复，无法生成 JSONL，请选择 CSV 或 TSV"));
             }
         }
         check_destination(docs, config, &request)?;
+        let blf = match &request.source {
+            Source::Blf { path } => Some(
+                DocFile::open_deferred(path, u64::MAX)
+                    .and_then(|doc| doc.read_snapshot())
+                    .map_err(IpcError::from_core)?,
+            ),
+            Source::Document { .. } => None,
+        };
         let mut output = ExportFile::create(config, &request.target)?;
         let csv = if request.format == Format::Jsonl {
             None
@@ -105,7 +136,7 @@ impl Export {
                 line_numbers: true,
                 ..Default::default()
             };
-            let headers: Vec<_> = request
+            let mut headers: Vec<_> = request
                 .columns
                 .iter()
                 .map(|c| {
@@ -115,12 +146,23 @@ impl Export {
                 })
                 .collect();
             output.writer.write_all(b"\xef\xbb\xbf").map_err(io_error)?;
-            csv.record(&mut output.writer, &headers, None)
+            if blf.is_some() {
+                headers.insert(0, "原始帧号".to_owned());
+                Output {
+                    line_numbers: false,
+                    ..csv.clone()
+                }
+                .record(&mut output.writer, &headers, None)
                 .map_err(io_error)?;
+            } else {
+                csv.record(&mut output.writer, &headers, None)
+                    .map_err(io_error)?;
+            }
             Some(csv)
         };
         Ok(Self {
             request,
+            blf,
             output,
             csv,
             written: 0,
@@ -138,13 +180,11 @@ impl Export {
         let mut bytes = 0;
         for mut row in rows {
             if row.line == 0 || row.cells.len() != self.request.columns.len() {
-                return Err(invalid(
-                    "行号或插件列数不一致，未导出，请重载插件后重新解析",
-                ));
+                return Err(invalid("行号或列数不一致，未导出，请重新解析"));
             }
             bytes += row.cells.iter().map(String::len).sum::<usize>();
             if bytes > MAX_BYTES {
-                return Err(invalid("单批解析数据过大，请缩小插件输出"));
+                return Err(invalid("单批数据过大，请缩小输出"));
             }
             if let Some(csv) = &self.csv {
                 row.cells.iter_mut().for_each(spreadsheet_cell);
@@ -167,22 +207,27 @@ impl Export {
         Ok(self.written)
     }
 
-    fn finish(self, docs: &AppDocs, config: &Path) -> Result<usize, IpcError> {
+    fn finish(mut self, docs: &AppDocs, config: &Path) -> Result<usize, IpcError> {
         if self.written != self.request.count {
             return Err(invalid("导出数据不完整，未保存文件"));
         }
         check_destination(docs, config, &self.request)?;
+        if let Some(snapshot) = self.blf.as_mut() {
+            snapshot
+                .verify()
+                .map_err(|_| invalid("导出期间 BLF 源文件发生变化，未保存结果"))?;
+        }
         self.output.finish(false)?;
         Ok(self.written)
     }
 }
 
-// The desktop has one plugin dock. Opening another export releases a staging
-// file left by a webview reload. An old callback cannot touch the next job.
+// A hidden parser dock may still be exporting when a chart opens. Keep one
+// staged job per surface. A reload only replaces the same surface's stale job.
 #[derive(Default)]
 pub struct Session {
     next: AtomicU64,
-    active: Mutex<Option<(u64, Export)>>,
+    active: Mutex<Vec<(u64, Export)>>,
 }
 
 fn expired() -> IpcError {
@@ -193,29 +238,31 @@ impl Session {
     fn start(&self, export: Export) -> Result<u64, IpcError> {
         let mut guard = self.active.lock().map_err(|_| expired())?;
         let id = self.next.fetch_add(1, Ordering::Relaxed);
-        *guard = Some((id, export));
+        guard.retain(|(_, job)| job.request.trace != export.request.trace);
+        guard.push((id, export));
         Ok(id)
     }
 
     fn push(&self, id: u64, offset: usize, rows: Vec<ParserRowJson>) -> Result<usize, IpcError> {
         let mut guard = self.active.lock().map_err(|_| expired())?;
-        let (_, export) = guard
-            .as_mut()
-            .filter(|(key, _)| *key == id)
+        let index = guard
+            .iter()
+            .position(|(key, _)| *key == id)
             .ok_or_else(expired)?;
-        let result = export.push(offset, rows);
+        let result = guard[index].1.push(offset, rows);
         if result.is_err() {
-            guard.take();
+            guard.swap_remove(index);
         }
         result
     }
 
     fn take(&self, id: u64) -> Result<Export, IpcError> {
         let mut guard = self.active.lock().map_err(|_| expired())?;
-        guard
-            .take_if(|(key, _)| *key == id)
-            .map(|(_, job)| job)
-            .ok_or_else(expired)
+        let index = guard
+            .iter()
+            .position(|(key, _)| *key == id)
+            .ok_or_else(expired)?;
+        Ok(guard.swap_remove(index).1)
     }
 }
 
