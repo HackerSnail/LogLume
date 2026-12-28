@@ -1403,13 +1403,24 @@ export interface ParserRow {
 }
 
 export interface FieldOptions {
-  builtin: "auto" | "jsonl" | "logfmt" | "text";
+  builtin: "auto" | "jsonl" | "logfmt" | "text" | "regex";
+  pattern?: string;
+  ignoreCase?: boolean;
   keys: string[];
   prior?: string[];
   from: number;
   to: number | null;
   contains: string;
   errorsOnly: boolean;
+}
+
+export interface PatternTrial {
+  keys: string[];
+  rows: { cells: string[]; reason: string | null }[];
+}
+
+export function parserRegexPreview(pattern: string, ignoreCase: boolean, lines: string[]): Promise<PatternTrial> {
+  return call("parser_regex_preview", { pattern, ignoreCase, lines });
 }
 
 export interface FieldReport {

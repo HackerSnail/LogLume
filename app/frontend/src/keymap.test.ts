@@ -82,6 +82,7 @@ describe("mergeBindings", () => {
     expect(merged.accelToAction["Ctrl+Shift+Backspace"]).toBe("nav-edit");
     expect(merged.accelToAction["Alt+ArrowLeft"]).toBeUndefined();
     expect(mergeBindings({ "nav-list": "F7" }).accelToAction.F7).toBe("nav-list");
+    expect(mergeBindings({ "regex-table": "Ctrl+8" }).accelToAction["Ctrl+8"]).toBe("regex-table");
     expect(merged.accelToAction.F4).toBe("fif-next");
     expect(merged.accelToAction["Shift+F4"]).toBe("fif-prev");
     expect(merged.conflicts).toEqual([]);

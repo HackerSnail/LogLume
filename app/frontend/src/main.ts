@@ -89,7 +89,7 @@ import {
   ocrImage,
 } from "./ipc";
 import { ParserPanel, RowStore } from "./parserpanel";
-import { CSV_PARSER, ParserFields, parserChoices } from "./parser-fields";
+import { CSV_PARSER, REGEX_PARSER, ParserFields, parserChoices } from "./parser-fields";
 import { PdfView, clampPage, stepZoom } from "./pdfview";
 import { Debouncer, formatSavedAt, humanSize, RecoveryQueue } from "./recovery";
 import { confirmUnsaved, documentTitle, draftKey, isDraft, nextDraftName } from "./drafts";
@@ -632,9 +632,10 @@ function industrialRows(): MenuRow[] {
     { label: "分隔符表格…", hint: "CSV / TSV", run: () => void openTable() },
     { label: "离线错误汇总…", hint: "告警 / 错误", run: () => void openIssues() },
     {
-      label: parserDockVisible ? "隐藏解析面板" : "日志和插件解析为表格…", hint: "JSONL / 键值对",
+      label: parserDockVisible ? "隐藏解析面板" : "日志和插件解析为表格…", hint: "JSONL / 正则",
       run: () => toggleParserDock(),
     },
+    { label: "自定义正则解析为表格…", hint: "试跑 / 规则", run: openRegexParser },
     { label: "重载解析插件", run: () => void loadParserPlugins(true) },
     { label: "图片转文字…", hint: "本地 OCR", run: () => void openImageOcr() },
     "sep",
@@ -1856,7 +1857,7 @@ function buildParserDock(): HTMLElement {
     parserInteracted = true;
     applyParserColumns();
   });
-  parserFields = new ParserFields(() => void onParserRunClick());
+  parserFields = new ParserFields(() => void onParserRunClick(), editFieldPattern);
   parserRunBtn = mkBtn("解析", "用选中的格式解析当前文档", () => void onParserRunClick());
   parserReloadBtn = mkBtn("重载插件", "重新扫描 plugins 目录", () => void loadParserPlugins(true));
   const clearBtn = mkBtn("清空", "清空解析结果", () => clearParser("已清空"));
@@ -1980,6 +1981,44 @@ function applyParserColumns(): void {
   parserPanel?.render();
 }
 
+function editFieldPattern(initial: import("./ipc").FieldOptions, apply: import("./pattern-dialog").ApplyPattern): void {
+  const id = tabs.active()?.info.docId;
+  const state = id === undefined ? undefined : docStates.get(id);
+  if (id === undefined || !state) { toastMsg("请先打开一个文档"); return; }
+  parserInteracted = true;
+  const editor = editors.get(id)?.view.state;
+  const list = lists.get(id);
+  const { revision, encoding, path } = state;
+  const cursor = editor ? editor.doc.lineAt(editor.selection.main.head).number : list?.findStartLine() ?? 1;
+  const current = () => {
+    const now = docStates.get(id);
+    return parserDockVisible && parserSel?.value === REGEX_PARSER && tabs.active()?.info.docId === id &&
+      now?.revision === revision && now.encoding === encoding && now.path === path &&
+      editors.get(id)?.view.state.doc === editor?.doc && lists.get(id) === list;
+  };
+  void import("./pattern-dialog").then(({ openPatternDialog }) => {
+    if (!current() || document.querySelector("dialog[open]")) return;
+    openPatternDialog({ id, current, cursor, name: basenameOf(path), doc: editor?.doc,
+      available: () => ({ lines: editor?.doc.lines ?? indexed.get(id) ?? state.totalLines,
+        indexing: indexing.has(id) }),
+    }, initial, apply);
+  }).catch(reportError);
+}
+
+function openRegexParser(): void {
+  const id = tabs.active()?.info.docId;
+  if (id === undefined || !docStates.has(id)) { toastMsg("请先打开一个文档"); return; }
+  if (parserJob) { toastMsg("请先停止当前解析"); return; }
+  if (!parserDockVisible) toggleParserDock();
+  if (!parserSel) return;
+  parserInteracted = true;
+  if (parserSel.value !== REGEX_PARSER) {
+    parserSel.value = REGEX_PARSER;
+    applyParserColumns();
+  }
+  parserFields?.openPattern();
+}
+
 async function onParserRunClick(): Promise<void> {
   if (parserJob) { stopParserRun(); return; }
   const pluginId = parserSel?.value;
@@ -1988,6 +2027,7 @@ async function onParserRunClick(): Promise<void> {
   if (!a) { toastMsg("请先打开一个文档"); return; }
   const plugin = parserFields?.request ?? parserList.find(p => p.id === pluginId);
   if (!plugin) { toastMsg("没有可用的解析插件"); return; }
+  if ("builtin" in plugin && plugin.builtin === "regex" && !plugin.pattern) { parserFields?.openPattern(); return; }
   parserInteracted = true;
   clearParser("解析中…", true);
   if ("builtin" in plugin) parserPanel?.setColumns([]);
@@ -5133,7 +5173,8 @@ const ACTION_DEFS: ActionDef[] = [
   { id: "sidebar", title: "显示 / 隐藏侧栏", run: () => toggleSidebar() },
   { id: "inspector", title: "显示 / 隐藏文档信息栏", run: () => toggleInspector() },
   { id: "can-panel", title: "报文面板：显示 / 隐藏", run: () => toggleCanDock() },
-  { id: "parser-panel", title: "日志和插件解析为表格：JSONL / 键值对 / 时间与级别", run: () => toggleParserDock() },
+  { id: "parser-panel", title: "日志和插件解析为表格：JSONL / 键值对 / 时间与级别 / 正则", run: () => toggleParserDock() },
+  { id: "regex-table", title: "自定义正则解析为表格：试跑与保存规则", run: openRegexParser },
   { id: "can-import", title: "导入 DBC…", run: () => void importDbc() },
   { id: "can-parse", title: "解析当前文档为报文", run: () => void parseActive() },
   { id: "can-snippet", title: "识别选中为报文", run: () => void decodeSelection() },

@@ -1,0 +1,101 @@
+.pattern-dialog {
+  width: min(828px, 94vw);
+  max-height: 92vh;
+  box-sizing: border-box;
+  padding: 0;
+  overflow: auto;
+  color: var(--fg);
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 16px 56px #0003;
+  font: var(--fs-13)/1.5 var(--font-ui);
+}
+.pattern-dialog::backdrop { background: #0005; }
+.pattern-dialog form { padding: 18px 20px 0; display: grid; gap: 13px; grid-template-columns: minmax(0, 1fr); }
+.pattern-dialog [hidden], .pattern-dialog :is(output, .rx-notice):empty { display: none; }
+.pattern-dialog h2 { margin: 0; font: 600 16px/1.5 var(--font-ui); }
+.pattern-dialog :is(header, footer, .rx-rules, label) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.pattern-dialog header { margin-bottom: 5px; }
+.pattern-dialog h2, .pattern-dialog strong { flex: none; }
+.pattern-dialog .rx-file {
+  margin-left: auto;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--muted);
+}
+.pattern-dialog :is(input:not([type=checkbox]), textarea, select, button) {
+  min-width: 0;
+  padding: 5px 9px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg);
+  color: inherit;
+  font: inherit;
+  box-sizing: border-box;
+}
+.pattern-dialog button { flex: none; cursor: pointer; }
+.pattern-dialog button:disabled { cursor: default; opacity: .5; }
+.pattern-dialog button:not(:disabled):hover { border-color: var(--accent); color: var(--accent); }
+.pattern-dialog button.primary { color: var(--accent); background: var(--accent-soft); border-color: var(--accent); font-weight: 600; }
+.pattern-dialog :is(:focus-visible, textarea:focus) { outline: 1px solid var(--accent); outline-offset: -1px; }
+.pattern-dialog .rx-rules > :is(select, input) { flex: 1; }
+.pattern-dialog :is(.rx-state, header label:last-child) { margin-left: auto; }
+.pattern-dialog :is(small, .rx-state) { color: var(--muted); font-size: var(--fs-12); }
+.pattern-dialog form textarea {
+  width: 100%;
+  display: block;
+  margin-bottom: 5px;
+  resize: vertical;
+  font: var(--fs-13)/1.55 var(--font-mono);
+  overflow-wrap: anywhere;
+}
+.pattern-dialog .rx-table {
+  height: clamp(140px, 28vh, 272px);
+  overflow: auto;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--muted);
+}
+.pattern-dialog .rx-table:not(:has(table)) { padding: 10px; box-sizing: border-box; }
+.pattern-dialog table { width: 100%; border-spacing: 0; font: var(--fs-12)/1.5 var(--font-mono); color: var(--fg); }
+.pattern-dialog :is(td, th) {
+  text-align: left;
+  vertical-align: top;
+  white-space: pre;
+  padding: 4px 9px;
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border-bottom: 1px solid var(--border-soft);
+}
+.pattern-dialog :is(td, th):first-child { width: 1%; text-align: right; color: var(--muted); }
+.pattern-dialog td:nth-child(2) { max-width: min(300px, 36vw); }
+.pattern-dialog th { position: sticky; top: 0; background: var(--bg-panel); font-family: var(--font-ui); }
+.pattern-dialog tr:hover { background: var(--hover); }
+.pattern-dialog .rx-miss td:last-child { color: var(--muted); font-family: var(--font-ui); }
+.pattern-dialog output { color: var(--danger, #c94440); overflow-wrap: anywhere; }
+.pattern-dialog .rx-notice { color: var(--accent); overflow-wrap: anywhere; }
+.pattern-dialog footer {
+  padding: 10px 0 14px;
+  position: sticky;
+  bottom: 0;
+  background: var(--bg-panel);
+  border-top: 1px solid var(--border-soft);
+}
+.pattern-dialog .rx-range { margin-right: auto; }
+@media (max-width: 610px) {
+  .pattern-dialog form { padding: 10px 12px 0; gap: 9px; }
+  .pattern-dialog :is(.rx-rules, .rx-preview header, footer) { flex-wrap: wrap; gap: 5px; }
+  .pattern-dialog .rx-rules select { flex-basis: 100%; }
+  .pattern-dialog .rx-range { flex-basis: 100%; }
+  .pattern-dialog footer { justify-content: flex-end; }
+  .pattern-dialog .rx-state { max-width: 100%; }
+}

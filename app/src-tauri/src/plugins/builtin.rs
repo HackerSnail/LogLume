@@ -1,10 +1,12 @@
 //! Built-in log formats share the plugin result grid. Columns can grow when
 //! a sparse key first appears. An earlier row always keeps its original prefix.
+pub mod preview;
+
 use super::{
     ParserBatches, ParserColumnJson, ParserEntry, ParserRowJson, ParserStats, MAX_COLUMNS,
 };
 use crate::input::DocLines;
-use lumelog_core::fields::{valid_key, Format, MAX_FIELDS};
+use lumelog_core::fields::{valid_key, Format, Parser, MAX_FIELDS};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -37,12 +39,16 @@ enum Kind {
     Jsonl,
     Logfmt,
     Text,
+    Regex,
 }
 
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Options {
     builtin: Kind,
+    pattern: Option<String>,
+    #[serde(default)]
+    ignore_case: bool,
     keys: Vec<String>,
     #[serde(default)]
     prior: Vec<String>,
@@ -146,22 +152,32 @@ impl Options {
         if self.from == 0 || self.to.is_some_and(|n| n < self.from) || self.contains.len() > 4096 {
             return Err("请检查起止行和原文筛选条件".into());
         }
-        let format = match self.builtin {
-            Kind::Auto => Format::Auto,
-            Kind::Jsonl => Format::Jsonl,
-            Kind::Logfmt => Format::Logfmt,
-            Kind::Text => Format::Text,
+        if !matches!(self.builtin, Kind::Regex) && (self.pattern.is_some() || self.ignore_case) {
+            return Err("仅自定义正则格式可设置表达式和忽略大小写".into());
+        }
+        let mut parser = match self.builtin {
+            Kind::Auto => Parser::Builtin(Format::Auto),
+            Kind::Jsonl => Parser::Builtin(Format::Jsonl),
+            Kind::Logfmt => Parser::Builtin(Format::Logfmt),
+            Kind::Text => Parser::Builtin(Format::Text),
+            Kind::Regex => Parser::regex(self.pattern.as_deref().unwrap_or(""), self.ignore_case)?,
         };
+        let fixed = parser.fixed_keys();
         let mut index = HashMap::new();
-        let initial = if self.keys.is_empty() {
-            &self.prior
-        } else {
+        let initial: &[String] = if !self.keys.is_empty() {
             &self.keys
+        } else if let Some(keys) = &fixed {
+            &keys[..keys.len().min(MAX_COLUMNS)]
+        } else {
+            &self.prior
         };
         if initial.len() > MAX_COLUMNS {
             return Err("最多选择 32 列".into());
         }
         for key in initial {
+            if fixed.as_ref().is_some_and(|keys| !keys.contains(key)) {
+                return Err(format!("未找到命名组「{key}」，请重新选列"));
+            }
             if !valid_key(key) || index.insert(key.clone(), index.len()).is_some() {
                 return Err("字段名无效或重复".into());
             }
@@ -180,7 +196,10 @@ impl Options {
         } else {
             initial.iter().map(|key| column(key)).collect()
         };
-        if self.keys.is_empty() {
+        let dynamic = fixed.is_none();
+        if let Some(keys) = fixed {
+            report.keys = keys;
+        } else if self.keys.is_empty() {
             report.keys.clone_from(&self.prior);
         }
         let mut discovered: std::collections::HashSet<_> = report.keys.iter().cloned().collect();
@@ -202,26 +221,31 @@ impl Options {
             let result = if row.invalid {
                 Err("记录包含无效编码")
             } else {
-                format.parse(body)
+                parser.parse(body)
             };
             let old_keys = report.keys.len();
             let old_schema = sink.schema.len();
             let more = report.more_keys;
             let cells = match result {
                 Ok(fields) => {
-                    for (key, _) in &fields {
-                        if discovered.contains(key) {
-                            continue;
-                        }
-                        if discovered.len() == MAX_FIELDS {
-                            report.more_keys = true;
-                            break;
-                        }
-                        discovered.insert(key.clone());
-                        report.keys.push(key.clone());
-                        if !self.errors_only && self.keys.is_empty() && index.len() < MAX_COLUMNS {
-                            index.insert(key.clone(), index.len());
-                            sink.schema.push(column(key));
+                    if dynamic {
+                        for (key, _) in &fields {
+                            if discovered.contains(key) {
+                                continue;
+                            }
+                            if discovered.len() == MAX_FIELDS {
+                                report.more_keys = true;
+                                break;
+                            }
+                            discovered.insert(key.clone());
+                            report.keys.push(key.clone());
+                            if !self.errors_only
+                                && self.keys.is_empty()
+                                && index.len() < MAX_COLUMNS
+                            {
+                                index.insert(key.clone(), index.len());
+                                sink.schema.push(column(key));
+                            }
                         }
                     }
                     if self.errors_only {

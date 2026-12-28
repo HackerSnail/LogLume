@@ -125,6 +125,7 @@ pub fn run() {
             commands::script_cancel,
             plugins::syntax_plugins_list,
             plugins::parser_plugins_list,
+            plugins::builtin::preview::parser_regex_preview,
             commands::parser_run,
             commands::parser_cancel,
             parser_export::parser_export_begin,

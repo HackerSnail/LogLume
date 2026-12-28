@@ -87,4 +87,45 @@ describe("built-in log parsers", () => {
     expect(run).toHaveBeenCalledOnce();
     expect(state.request?.keys).toEqual([]);
   });
+
+  it("limits error inspection to its page and restores previous/next navigation", () => {
+    const { state, errors, next, prev, warn } = setup();
+    next.click();
+    state.complete({ ...stats, lines: 12, fields: { ...stats.fields!, from: 7, nextLine: 13 } }, warn);
+    errors.click();
+    expect(state.request).toMatchObject({ from: 7, to: 12, errorsOnly: true });
+    expect(prev.hidden).toBe(true);
+    state.complete({ ...stats, lines: 12, fields: { ...stats.fields!, from: 7, nextLine: null } }, warn);
+    errors.click();
+    expect(state.request).toMatchObject({ from: 7, to: null, errorsOnly: false });
+    expect(prev.hidden).toBe(false);
+    prev.click();
+    expect(state.request?.from).toBe(1);
+  });
+
+  it("applies only the active custom rule and checks column names before parsing", () => {
+    const edit = vi.fn(), run = vi.fn();
+    const state = new ParserFields(run,edit);
+    state.select("builtin:regex");
+    state.openPattern();
+    expect(edit).toHaveBeenCalledOnce();
+    const pattern = "(?<x>.*)";
+    edit.mock.calls[0][1](pattern,true,["x"],true,() => true);
+    const form = document.querySelector("form")!;
+    form.querySelector("textarea")!.value = "unknown";
+    form.requestSubmit();
+    expect(form.querySelector("output")?.textContent).toContain("未找到命名组");
+    expect(run).not.toHaveBeenCalled();
+    form.querySelector("textarea")!.value = "x";
+    form.requestSubmit();
+    expect(state.request).toMatchObject({ builtin: "regex", keys: ["x"], pattern, ignoreCase: true });
+    expect(run).toHaveBeenCalledOnce();
+    state.openPattern();
+    state.select("builtin:jsonl");
+    edit.mock.calls[1][1]("(?<other>.)",false,["other"],false,() => true);
+    expect(run).toHaveBeenCalledOnce();
+    expect(state.request?.pattern).toBeUndefined();
+    state.select("builtin:regex");
+    expect(state.request).toMatchObject({ keys: [], pattern, ignoreCase: true });
+  });
 });

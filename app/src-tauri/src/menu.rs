@@ -143,6 +143,7 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         .item(&mi(app, "menu:table-panel", "分隔符表格…", None)?)
         .item(&mi(app, "menu:issue-panel", "离线错误汇总…", None)?)
         .item(&mi(app, "menu:parser-panel", "日志和插件解析为表格…", None)?)
+        .item(&mi(app, "menu:regex-table", "自定义正则解析为表格…", None)?)
         .item(&mi(app, "menu:script", "脚本管理器…", None)?)
         .build()?;
 

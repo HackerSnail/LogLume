@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-28 — 桌面自定义正则拆列、同引擎试跑、本机规则与本批异常回查
+
+**Files:** `app/src-tauri/src/{lib,menu,plugins/builtin,plugins/builtin/preview,plugins/builtin/tests}.rs`、`app/frontend/src/{ipc,keymap,keymap.test,main,parser-fields,parser-fields.test,pattern-rules,pattern-rules.test,pattern-dialog,pattern-dialog.test}.ts`、`pattern-dialog.css`、`README.md`、`docs/features.md`。
+**Why:** 通过工控工具、命令面板或自定义按键即可试跑设备私有格式。与 CLI 共用 Rust 命名组解析器，按当前行、文档开头、手填样本或四种示例取样，不用安装插件。规则显式保存至本机，不保存样本。按原始行范围、命名组顺序和原文条件解析，可停止、核对未识别行及导出。修复“未识别”数量对应本批但复查时扫到后续批次、返回后丢失翻页历史的问题。
+**验证:** `cargo test --locked --workspace` 735 通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings`、`npm --prefix app/frontend run build` 通过，`npm --prefix app/frontend test` 85 个文件、670 项通过。首轮构建发现缺少快捷键动作登记，已补齐。隔离 Windows WebView2 验证未保存编辑、205 MiB 只读日志第 500001 行取样和原文跳转、规则重开与覆盖删除、439×585 窄窗、四种示例、取消选列保留手填样本、120 万行分批解析及停止。第二批 201 条异常按本批范围回查并恢复上一批。未在 macOS 真机测试菜单。
+
 ## 2026-12-28 — 按自定义正则命名组逐行拆列及单遍导出
 
 **Files:** `crates/lumelog-core/src/{fields.rs,fields/pattern.rs,bin/lumelog.rs,bin/lumelog/fields.rs}`、`crates/lumelog-core/tests/cli_fields.rs`、`README.md`、`docs/features.md`。

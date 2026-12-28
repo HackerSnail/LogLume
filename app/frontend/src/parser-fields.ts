@@ -1,11 +1,15 @@
 import type { FieldOptions, FieldReport, ParserPluginInfo, ParserStats } from "./ipc";
 
+import type { ApplyPattern } from "./pattern-dialog";
+
+export const REGEX_PARSER = "builtin:regex";
 export const CSV_PARSER = "builtin:csv";
 const builtins = [
   ["auto", "自动识别日志", "逐行识别 JSON 对象、键值对和带时间或级别的日志"],
   ["jsonl", "JSON Lines", "每行一个 JSON 对象，嵌套字段按点号展开"],
   ["logfmt", "键值对（logfmt）", '支持 key=value 和 msg="含空格的值"'],
   ["text", "时间与级别", "按行首时间、级别、来源和消息拆列"],
+  ["regex", "自定义正则", "点击「正则规则」用命名组试跑样本或载入本机规则"],
 ] as const;
 export function parserChoices(sel: HTMLSelectElement, plugins: ParserPluginInfo[], ext: string, keep?: string) {
   sel.replaceChildren(...builtins.map(([key, label]) => new Option(label, "builtin:" + key)),
@@ -96,11 +100,14 @@ function configure(initial: FieldOptions, known: string[], apply: (next: FieldOp
     const start = Number(from.value || "1");
     const end = to.value ? Number(to.value) : null;
     const fields = selected();
+    const unknown = initial.builtin === "regex" && known.length ? fields.find(key => !known.includes(key)) : undefined;
     const encoder = new TextEncoder();
     if (!Number.isSafeInteger(start) || start < 1 || (end !== null && (!Number.isSafeInteger(end) || end < start))) {
       error.textContent = "结束行不能小于起始行，请使用正整数";
     } else if (encoder.encode(contains.value).length > 4096) {
       error.textContent = "原文筛选条件最多 4096 字节";
+    } else if (!errors.checked && unknown !== undefined) {
+      error.textContent = `未找到命名组「${unknown}」，请重新选列`;
     } else if (!errors.checked && (fields.length > 32 || new Set(fields).size !== fields.length ||
         fields.some(k => !k.trim() || encoder.encode(k).length > 256 || /\p{Cc}/u.test(k)))) {
       error.textContent = "请填写最多 32 个不重复的有效字段名，每个不超过 256 字节";
@@ -130,21 +137,36 @@ export class ParserFields {
   private report?: FieldReport;
   private starts: number[] = [];
   private known: string[] = [];
+  private beforeErrors?: { options: FieldOptions; starts: number[] };
   private revision = 0;
   private busy = false;
+  private lastRule?: Pick<FieldOptions, "pattern" | "ignoreCase">;
+  private rule = button("正则规则…", "按命名组拆列，试跑并保存本机规则", () => this.openPattern());
   private settings = button("选列与范围…", "选择字段、查看未识别行或限制原文与行号", () => {
     const revision = this.revision;
+    if (this.options?.builtin === "regex" && !this.options.pattern) { this.openPattern(); return; }
     if (this.options) configure(this.options, this.known, next => {
       if (revision !== this.revision) return;
+      this.beforeErrors = undefined;
       this.options = { ...next, prior: [] };
       this.starts = [];
       this.run();
     });
   });
-  private failed = button("未识别", "显示未识别行及原因，再按一次返回解析结果", () => {
-    if (!this.options) return;
-    this.options = { ...this.options, errorsOnly: !this.options.errorsOnly };
-    this.starts = [];
+  private failed = button("未识别", "仅显示本批未识别行及原因，再按一次返回解析结果", () => {
+    const o = this.options;
+    if (!o) return;
+    if (o.errorsOnly) {
+      this.options = this.beforeErrors?.options ?? { ...o, from: this.starts[0] ?? o.from, errorsOnly: false };
+      this.starts = this.beforeErrors?.starts ?? [];
+      this.beforeErrors = undefined;
+    } else {
+      // The displayed count is for this page. Do not scan later pages
+      // or discard the return path when inspecting a sparse set of errors.
+      this.beforeErrors = { options: o, starts: this.starts };
+      this.options = { ...o, errorsOnly: true, to: this.report?.nextLine ? this.report.nextLine - 1 : o.to };
+      this.starts = [];
+    }
     this.update();
     this.run();
   });
@@ -162,14 +184,45 @@ export class ParserFields {
       this.run();
     }
   });
-  readonly controls = [this.settings, this.failed, this.previous, this.next];
+  readonly controls = [this.settings, this.failed, this.previous, this.next, this.rule];
 
-  constructor(private run: () => void) { this.update(); }
+  constructor(private run: () => void, private edit?: (initial: FieldOptions, apply: ApplyPattern) => void) {
+    this.update();
+  }
+
+  openPattern(): void {
+    if (this.busy || this.options?.builtin !== "regex") return;
+    const previous = this.options;
+    const revision = this.revision;
+    const initial = { ...previous, from: this.starts[0] ?? previous.from };
+    this.edit?.(initial, (pattern, ignoreCase, known, choose, finish) => {
+      if (this.revision !== revision || this.options !== previous || this.busy) return;
+      const changed = pattern !== initial.pattern;
+      const updated = {
+        ...initial, pattern, ignoreCase, prior: [],
+        keys: changed ? initial.keys.filter(k => known.includes(k)) : initial.keys,
+      };
+      const commit = (next: FieldOptions) => {
+        if (this.revision !== revision || this.options !== previous || this.busy) return;
+        if (!finish()) return;
+        this.beforeErrors = undefined;
+        this.options = next;
+        this.lastRule = { pattern, ignoreCase };
+        this.known = known;
+        this.starts = [];
+        this.run();
+      };
+      if (choose) configure(updated, known, commit);
+      else commit(updated);
+    });
+  }
   get request() { return this.options; }
 
   select(id: string) {
     const builtin = builtins.find(([key]) => id === "builtin:" + key);
     this.options = builtin ? { builtin: builtin[0], from: 1, to: null, contains: "", errorsOnly: false, keys: [] } : undefined;
+    if (this.options?.builtin === "regex" && this.lastRule) Object.assign(this.options, this.lastRule);
+    this.beforeErrors = undefined;
     this.report = undefined;
     this.starts = [];
     this.known = [];
@@ -187,7 +240,10 @@ export class ParserFields {
   private update() {
     const o = this.options;
     const s = this.report;
-    this.settings.hidden = !o;
+    this.rule.hidden = o?.builtin !== "regex";
+    this.failed.title = o?.errorsOnly ? "返回解析结果" : "仅显示本批未识别行及原因";
+    this.rule.title = o?.pattern ?? "按命名组拆列，试跑并保存本机规则";
+    this.settings.hidden = !o || (o.builtin === "regex" && !o.pattern);
     this.settings.textContent = o?.keys.length ? `${o.keys.length} 列与范围…` : "选列与范围…";
     this.settings.classList.toggle("has-filter", !!o && (!!o.keys.length || !!o.contains || o.from !== 1 || o.to !== null));
     this.failed.hidden = !o || (!o.errorsOnly && !s?.malformed);

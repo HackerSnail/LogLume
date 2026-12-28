@@ -193,3 +193,106 @@ fn next_page_keeps_column_order_without_leaking_omitted_fields() {
     );
     assert_eq!(stats.fields.unwrap().keys, ["id", "msg", "late"]);
 }
+
+#[test]
+fn custom_regex_assigns_stable_columns_even_across_pages_and_mismatches() {
+    let mut opts = Options {
+        builtin: Kind::Regex,
+        pattern: Some(r"^id=(?<id>\d+)(?: (?<msg>.*))?$".into()),
+        ignore_case: true,
+        ..auto()
+    };
+    let text = "ID=001\nignored\nid=002  value  \ninvalid\n";
+    let mut out = vec![];
+    let mut receive = |frame| {
+        let Frame::Fields { rows, columns } = frame else {
+            panic!()
+        };
+        assert_eq!(columns[0].key, "id");
+        assert_eq!(columns[1].key, "msg");
+        out.extend(rows);
+    };
+    let stats = opts.run(input(text), &mut receive, 1, MAX_TEXT);
+    assert_eq!(stats.rows, 1);
+    let report = stats.fields.unwrap();
+    assert_eq!(report.keys, ["id", "msg"]);
+    assert_eq!(report.first_error, Some(2));
+    assert_eq!(report.next_line, Some(3));
+    opts.from = 3;
+    let next = opts.run(input(text), &mut receive, 1, MAX_TEXT);
+    assert_eq!(next.rows, 1);
+    assert_eq!(out[0].cells, ["001", ""]);
+    assert_eq!(out[1].cells, ["002", " value  "]);
+    opts.keys = vec!["msg".into(), "id".into()];
+    opts.run(
+        input(text),
+        &mut |frame| {
+            let Frame::Fields { rows, columns } = frame else {
+                panic!()
+            };
+            assert_eq!(columns[0].key, "msg");
+            assert_eq!(rows[0].cells, [" value  ", "002"]);
+        },
+        MAX_ROWS,
+        MAX_TEXT,
+    );
+    opts.from = 1;
+    opts.errors_only = true;
+    let stats = opts.run(
+        input(text),
+        &mut |frame| {
+            let Frame::Fields { rows, columns } = frame else {
+                panic!()
+            };
+            assert_eq!(columns[0].key, "reason");
+            assert_eq!(rows[0].line, 2);
+            assert_eq!(rows[1].line, 4);
+            assert_eq!(rows[1].cells[1], "invalid");
+        },
+        MAX_ROWS,
+        MAX_TEXT,
+    );
+    assert_eq!(stats.rows, 2);
+    assert_eq!(stats.fields.unwrap().keys, ["id", "msg"]);
+}
+
+#[test]
+fn validates_custom_regex_requests_and_caps_visible_columns() {
+    let text = "0123456789".repeat(4);
+    let mut opts = Options {
+        builtin: Kind::Regex,
+        ..auto()
+    };
+    for pattern in [None, Some("a".into()), Some("(?<x>".into())] {
+        opts.pattern = pattern;
+        assert!(opts
+            .run(input(&text), &mut |_| panic!(), MAX_ROWS, MAX_TEXT)
+            .error
+            .is_some());
+    }
+    opts.pattern = Some((0..40).map(|n| format!("(?<k{n}>.)")).collect());
+    let stats = opts.run(
+        input(&text),
+        &mut |frame| {
+            let Frame::Fields { rows, columns } = frame else {
+                panic!()
+            };
+            assert_eq!(columns.len(), 32);
+            assert_eq!(rows[0].cells.len(), 32);
+        },
+        MAX_ROWS,
+        MAX_TEXT,
+    );
+    assert_eq!(stats.rows, 1);
+    assert_eq!(stats.fields.unwrap().keys.len(), 40);
+    opts.keys = vec!["absent".into()];
+    assert!(opts
+        .run(input(&text), &mut |_| panic!(), MAX_ROWS, MAX_TEXT)
+        .error
+        .is_some());
+    opts.builtin = Kind::Auto;
+    assert!(opts
+        .run(input(&text), &mut |_| panic!(), MAX_ROWS, MAX_TEXT)
+        .error
+        .is_some());
+}
