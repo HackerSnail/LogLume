@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-28 — 编辑器虚拟查找结果列表、勾选提取与批量书签
+
+**Files:** `app/frontend/src/{editor-find,editor-find.test,find-list,find-output,find-output.test,main}.ts`、`app/frontend/src/find-list.css`、`README.md`、`docs/features.md`。
+**Why:** 大量匹配逐个跳转和多光标处理不便。`Alt+Enter` 在查找栏展开结果列表，复用位置索引，按区间记录勾选，直接跳回原文。支持完整匹配、按原行号去重的所在行、附位置的 TSV，可复制、提取新文档、保护式导出和添加书签。文档变化清空旧结果，准备输出时可停止，跨行匹配不漏后续行，书签超限不部分写入。
+**验证:** `npm --prefix app/frontend run build` 通过，`npm --prefix app/frontend test` 87 个文件、687 项通过。`editor-find`、`find-index`、`find-output` 共 22 项通过，覆盖随机勾选区间、跨行去重、Unicode 列号、取消和文档变化。隔离 Windows WebView2 在 100 万次命中间首尾跳转及直达第 643212 处，实际渲染 9 至 13 项，切换标签恢复位置。另实测 455×578 窄窗、Shift 连选、TSV、另存、提取草稿、停止和重开保留第 2、4 行书签。文件选择和剪贴板使用隔离测试回调。
+
 ## 2026-12-28 — 桌面内置日志跨批次全量导出与未识别行另存
 
 **Files:** `crates/lumelog-core/src/doc/records.rs`、`app/src-tauri/src/{input,lib,plugins/builtin,plugins/builtin/export,plugins/builtin/export/tests}.rs`、`app/frontend/src/{field-export,field-export.test,ipc,main,parser-fields,parser-fields.test,parser-tools}.ts`、`app/frontend/src/field-export.css`、`README.md`、`docs/features.md`。

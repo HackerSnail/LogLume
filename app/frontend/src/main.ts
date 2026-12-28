@@ -4911,6 +4911,14 @@ async function openEditorFind(id: number, initial?: string, repeat?: 1 | -1): Pr
     if (!bar) {
       bar = new EditorFindBar(editor.view, seed => {
         if (activeEditor() === editor) void openReplacePreview(seed);
+      }, {
+        create: newDraft,
+        bookmarks: () => editor.bookmarkLines(),
+        apply: lines => {
+          bookmarkBatch(editor.view)(lines);
+          const state = docStates.get(id);
+          if (state && !editor.isDirty()) rememberBookmarks(state.path, lines);
+        },
       });
       editorFindBars.set(id, bar);
       tabsEl.querySelector(".tabbar")!.after(bar.root);
@@ -4931,7 +4939,7 @@ function handleEditorFind(e: KeyboardEvent, accel: string | null): boolean {
   if (accel === "Ctrl+F") openDocumentFind();
   else if (accel === "Escape") {
     if (!inside || !bar || bar.root.hidden) return false;
-    bar.close();
+    bar.escape();
   } else {
     if (accel === "Ctrl+Shift+G" && (keymapState.accelToAction[accel] || macroForAccel(accel, macroBindings))) return false;
     const direction = e.shiftKey ? -1 : 1;

@@ -38,7 +38,8 @@ function setup(text: string, selected?: EditorSelection) {
   const state = EditorState.create({ doc: text, selection: selected, extensions: [history(), EditorState.allowMultipleSelections.of(true)] });
   const view = new EditorView({ state });
   const preview = vi.fn();
-  const bar = new EditorFindBar(view, preview);
+  const actions = { create: vi.fn().mockResolvedValue(true), bookmarks: () => [2], apply: vi.fn() };
+  const bar = new EditorFindBar(view, preview, actions);
   document.body.append(bar.root);
   bar.open();
   dispose.push(() => { bar.destroy(); view.destroy(); });
@@ -54,7 +55,7 @@ function setup(text: string, selected?: EditorSelection) {
   const cmd = (name: string) => get<HTMLButtonElement>(`[data-action=${name}]`);
   const mode = (name: string) => get<HTMLButtonElement>(`[data-mode=${name}]`).click();
   const done = () => vi.waitFor(() => expect(get("progress").hidden).toBe(true), { interval: 5 });
-  return { bar, view, preview, pattern, ordinal, type, get, key, cmd, mode, done };
+  return { bar, view, preview, pattern, ordinal, type, get, key, cmd, mode, done, actions };
 }
 
 describe("editable document find bar", () => {
@@ -178,6 +179,100 @@ describe("editable document find bar", () => {
     bar.activate(false);
     expect(jobs.run.mock.calls[2][3].aborted).toBe(true);
     expect(bar.root.hidden).toBe(true);
+  });
+
+  it("navigates virtual rows and extracts only the checked full matches in original order", async () => {
+    const { actions, bar, view, pattern, type, done, key, get, cmd } = setup("A a\n<a>\nb a");
+    type("a");
+    key(pattern);
+    await done();
+    key(pattern, "Enter", { altKey: true });
+    const list = get(".ef-rows");
+    expect(document.activeElement).toBe(list);
+    expect(list.querySelectorAll("mark")).toHaveLength(4);
+    expect(list.querySelector("a")).toBeNull();
+    key(list, "End");
+    expect(view.state.selection.main.from).toBe(10);
+    key(list," ");
+    key(list,"Home");
+    key(list," ");
+    get("[data-hit=draft]").click();
+    await vi.waitFor(() => expect(actions.create).toHaveBeenCalledWith("A\na","匹配文本.txt"));
+    get("[data-hit=marks]").click();
+    expect(actions.apply).toHaveBeenCalledWith([1,2,3]);
+    expect(view.state.doc.toString()).toBe("A a\n<a>\nb a");
+    get<HTMLSelectElement>(".ef-tools select").value = "lines";
+    get("[data-hit=draft]").click();
+    await vi.waitFor(() => expect(actions.create).toHaveBeenCalledWith("A a\nb a","命中行.txt"));
+    bar.escape();
+    expect(list.querySelectorAll("[aria-selected=true]")).toHaveLength(0);
+    bar.escape();
+    expect(cmd("results").getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(pattern);
+  });
+
+  it("does not materialize all hits and invalidates checks after an edit or a new query", async () => {
+    const { bar, type, get, done, view, key, cmd } = setup("a".repeat(25000));
+    type("a");
+    cmd("results").click();
+    await done();
+    const list = get(".ef-rows");
+    expect(list.children[0].querySelectorAll("[data-index]").length).toBeLessThan(30);
+    key(list,"End");
+    expect(view.state.selection.main.from).toBe(24999);
+    expect(list.querySelector(".current")?.getAttribute("aria-posinset")).toBe("25000");
+    key(list,"a",{ ctrlKey:true });
+    expect(get(".ef-target").textContent).toContain("勾选");
+    bar.activate(false);
+    bar.activate(true);
+    expect(get(".ef-target").textContent).toContain("勾选");
+    view.dispatch({ changes: { from: 0, to: 25000, insert: "abc" } });
+    expect(get<HTMLButtonElement>("[data-hit=copy]").disabled).toBe(true);
+    expect(list.childElementCount).toBe(1);
+    expect(list.querySelectorAll("[data-index]")).toHaveLength(0);
+    bar.step(1);
+    await done();
+    expect(get(".ef-target").textContent).toContain("全部 1");
+    type("def");
+    expect(get<HTMLButtonElement>("[data-hit=marks]").disabled).toBe(true);
+  });
+
+  it("keeps the checkbox position, ordinal and selected source range in sync", async () => {
+    const { bar, view, type, get, done, cmd, ordinal } = setup("a a a a a");
+    type("a");
+    bar.step(1);
+    await done();
+    cmd("results").click();
+    get("[data-index='1'] .ef-box").click();
+    get("[data-index='3'] .ef-box").dispatchEvent(new MouseEvent("click", { bubbles: true, shiftKey: true }));
+    expect(get(".ef-rows").querySelectorAll("[aria-selected=true]")).toHaveLength(3);
+    expect(ordinal.value).toBe("4");
+    expect(view.state.selection.main.from).toBe(6);
+    expect(get(".ef-rows .current").dataset.index).toBe("3");
+    bar.step(1);
+    expect(get(".ef-rows .current").dataset.index).toBe("4");
+  });
+
+  it("allows cancellation before any clipboard or draft side effect", async () => {
+    const { actions, bar, type, get, done, cmd } = setup("hi hi");
+    type("hi");
+    bar.step(1);
+    await done();
+    cmd("results").click();
+    get("[data-hit=draft]").click();
+    bar.escape();
+    await Promise.resolve();
+    expect(actions.create).not.toHaveBeenCalled();
+    expect(get(".ef-info").textContent).toContain("停止");
+    get("[data-hit=draft]").click();
+    bar.activate(false);
+    await Promise.resolve();
+    expect(actions.create).not.toHaveBeenCalled();
+    bar.activate(true);
+    get("[data-hit=draft]").click();
+    type("new");
+    await Promise.resolve();
+    expect(actions.create).not.toHaveBeenCalled();
   });
 
   it("shows invalid and empty regex results without enabling destructive actions", async () => {

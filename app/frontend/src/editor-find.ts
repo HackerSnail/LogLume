@@ -6,6 +6,7 @@ import { setFindActive } from "./editor";
 import { runTextJob, type TextInput } from "./text-job";
 import { replaceJob, selectionInputs } from "./replace-job";
 import { literalInput, MatchIndex, type MatchData } from "./find-index";
+import { FindList, type FindActions } from "./find-list";
 import { paintFind, watchFind } from "./find-marks";
 import type { MatchOptions, ReplaceOptions } from "./replacetools";
 import FindWorker from "./find.worker?worker&inline";
@@ -35,6 +36,7 @@ const template = `
       </span>
       <button data-action="prev" title="上一处（Shift+Enter 或 Shift+F3）" aria-label="上一处">↑</button>
       <button data-action="next" title="下一处（Enter 或 F3）" aria-label="下一处">↓</button>
+      <button data-action="results" aria-expanded="false" title="浏览、勾选、复制和提取命中（Alt+Enter）">结果列表</button>
       <button data-action="select" title="选中全部命中，可用多个光标同时编辑">全选命中</button>
       <button data-action="stop" hidden>停止</button>
     </div>
@@ -68,7 +70,10 @@ export class EditorFindBar {
   private composing = false;
   private editing = false;
 
-  constructor(private view: EditorView, private preview: (seed: FindPreview) => void) {
+  private results?: FindList;
+
+  constructor(private view: EditorView, private preview: (seed: FindPreview) => void,
+    private readonly actions?: FindActions) {
     this.root.className = "log-find editor-find";
     this.root.hidden = true;
     this.root.setAttribute("role", "search");
@@ -101,14 +106,17 @@ export class EditorFindBar {
         case "close": this.close(); break;
         case "stop": this.stop(); break;
         case "select": this.selectMatches(); break;
+        case "results": this.toggleResults(); break;
         case "expand": this.expand(); break;
         case "one": void this.replaceOne(); break;
         case "preview": this.openPreview(); break;
       }
     };
     this.root.onkeydown = e => {
-      if (isIMEEvent(e) || this.composing || e.altKey) return;
-      if (e.key === "Escape") this.close();
+      if (isIMEEvent(e) || this.composing) return;
+      if (e.altKey && !e.ctrlKey && !e.metaKey && e.key === "Enter") this.toggleResults();
+      else if (e.altKey) return;
+      else if (e.key === "Escape") this.escape();
       else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) this.openPreview();
       else if (e.ctrlKey || e.metaKey || e.key !== "Enter") return;
       else if (e.target === this.ordinal) this.jump();
@@ -227,12 +235,49 @@ export class EditorFindBar {
     else if (!this.matches && !this.job) this.schedule();
   }
 
+  private toggleResults(): void {
+    if (this.results) { this.hideResults(); this.input.focus(); return; }
+    const results = this.results = new FindList((index, focus) => {
+      this.display(index);
+      if (focus) this.view.focus();
+    }, this.actions);
+    const button = this.button("results");
+    button.setAttribute("aria-expanded", "true");
+    button.setAttribute("aria-controls", results.elementId);
+    this.root.append(results.root);
+    this.sync();
+    if (this.matches?.count) results.focus();
+    else {
+      this.input.focus();
+      if (!this.matches && !this.job && this.input.value) void this.scan();
+    }
+  }
+
+  private hideResults(): void {
+    this.results?.destroy();
+    this.results = undefined;
+    this.button("results").setAttribute("aria-expanded", "false");
+    this.button("results").removeAttribute("aria-controls");
+  }
+
+  escape(): void {
+    if (this.results?.escape()) return;
+    if (this.results?.root.contains(document.activeElement)) {
+      this.hideResults();
+      this.input.focus();
+      return;
+    }
+    this.close();
+  }
+
   activate(active: boolean): void {
     this.root.hidden = !active || !this.opened;
+    if (!active) this.results?.pause();
     if (!active && (this.job || this.timer)) this.reset("已暂停，按 Enter 继续查找");
   }
 
   close(): void {
+    this.hideResults();
     this.opened = false;
     this.root.hidden = true;
     this.only.checked = false;
@@ -243,6 +288,7 @@ export class EditorFindBar {
   }
 
   destroy(): void {
+    this.hideResults();
     this.opened = false;
     clearTimeout(this.timer);
     this.job?.abort();
@@ -317,6 +363,7 @@ export class EditorFindBar {
     const current = this.matches.exact(this.view.state.selection.main);
     if (document.activeElement !== this.ordinal) this.ordinal.value = current == null ? "" : String(current + 1);
     this.ordinal.placeholder = "—";
+    if (current !== undefined) this.results?.select(current);
   }
 
   private sync(): void {
@@ -324,6 +371,7 @@ export class EditorFindBar {
     this.get(".lf-count").hidden = !n;
     this.get(".lf-total").textContent = `/ ${n.toLocaleString()}`;
     this.ordinal.size = Math.min(10, Math.max(3, String(n).length));
+    this.results?.load(this.view.state.doc, this.matches, this.matches?.exact(this.view.state.selection.main));
     this.showOrdinal();
     this.button("stop").hidden = !this.job;
     this.get("progress").hidden = !this.job;
