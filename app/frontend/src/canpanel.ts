@@ -47,7 +47,8 @@ export class FrameStore {
 }
 
 export interface CanPanelOpts {
-  onRowActivate(lineNumber: number): void;
+  onRowActivate(lineNumber: number, fromTrace?: boolean): void;
+  isBinary?(): boolean;
   onError(e: string): void;
   onFilterChange?(filter: CanFilter): void;
   onCopy?(text: string, message: string): void;
@@ -99,8 +100,11 @@ export class CanPanel {
   private readonly rowsBox = div("can-rows");
   private readonly status = div("can-status");
   private readonly signalRows = new WeakMap<Element, {
-    index: CanViewIndex; frame: FrameJson; signal: SignalValueJson;
+    index: CanViewIndex; frame: FrameJson; signal: SignalValueJson; row: number;
   }>();
+  private trace?: import("./can-trace").TraceView;
+  private tracing = false;
+  private readonly traceButton: HTMLButtonElement;
   private readonly summaryButton: HTMLButtonElement;
   private readonly copyButton: HTMLButtonElement;
   private readonly timeButton: HTMLButtonElement;
@@ -122,6 +126,8 @@ export class CanPanel {
     this.copyButton = button("复制统计", "复制所有分组，粘贴到电子表格", () => {
       this.opts.onCopy?.(seriesTsv(this.index.groups, this.hex, this.micros), "已复制报文统计");
     });
+    this.traceButton = button("趋势图", "查看选中报文或首个可见组的趋势图（表格内按 T）", () => void this.openTrace());
+    this.traceButton.disabled = true;
     const id = button("十六进制", "切换 ID 进制", () => {
       this.hex = !this.hex;
       id.textContent = this.hex ? "十六进制" : "十进制";
@@ -137,7 +143,7 @@ export class CanPanel {
       unit.textContent = this.micros ? "µs" : "ms";
       this.repaint();
     });
-    toolbar.append(this.summaryButton, this.copyButton, id, this.timeButton, unit, this.status);
+    toolbar.append(this.summaryButton, this.copyButton, this.traceButton, id, this.timeButton, unit, this.status);
     this.scroller.tabIndex = 0;
     this.scroller.setAttribute("role", "grid");
     this.scroller.setAttribute("aria-label", "CAN 报文，上下键选择，空格展开，回车定位");
@@ -163,6 +169,7 @@ export class CanPanel {
   }
 
   private resetIndex(filter: CanFilter): void {
+    this.trace?.close();
     this.filter = filter;
     this.index = new CanViewIndex(filter);
     this.generation = this.store?.generation ?? -1;
@@ -187,12 +194,65 @@ export class CanPanel {
     this.resetViewport();
   }
 
+  /** Retain the series tail and size from the moment the user opens the chart.
+   * Later parse batches may extend the same index without moving its old rows. */
+  async openTrace(i?: number, field?: string): Promise<void> {
+    if (this.tracing || this.trace || this.destroyed || !this.count || document.querySelector("dialog[open]")) return;
+    const index = this.index;
+    const generation = this.generation;
+    const current = () => !this.destroyed && index === this.index && generation === this.store?.generation;
+    if (!current()) return;
+    const row = i ?? (this.selected >= 0 ? this.selected :
+      frameWindow(this.scroll.top, 1, this.count, this.expanded, 0).first);
+    const selected = this.summary ? index.groups[row]?.lastIndex : row;
+    const frame = index.rows[selected];
+    const series = frame && index.groupFor(frame);
+    if (!series) return;
+    const { count, lastIndex } = series;
+    const binary = this.opts.isBinary?.() ?? false;
+    this.tracing = true;
+    try {
+      const { TraceView } = await import("./can-trace");
+      if (!current() || document.querySelector("dialog[open]")) return;
+      this.trace = new TraceView({
+        index, count, lastIndex, selected, binary, field, current,
+        closed: () => { this.trace = undefined; },
+        reveal: (at) => {
+          if (!current()) return;
+          this.summary = false;
+          this.selected = at;
+          if (!this.expanded.includes(at)) this.expanded = [...this.expanded, at].sort((a, b) => a - b);
+          this.scroller.scrollLeft = 0;
+          if (!binary) this.opts.onRowActivate(index.rows[at].lineNumber, true);
+          else this.scroller.focus({ preventScroll: true });
+          this.scroll.update(frameTop(this.count, this.expanded));
+          this.revealSelection(true);
+          this.repaint();
+        },
+      });
+    } catch (e) {
+      if (current()) this.opts.onError(`无法查看趋势图：${String(e)}`);
+    } finally {
+      this.tracing = false;
+    }
+  }
+
+  groupActions(row: number): CtxMenuItem[] {
+    const index = this.index, summary = this.summary;
+    const current = () => !this.destroyed && index === this.index && summary === this.summary &&
+      this.generation === this.store?.generation;
+    return [
+      { label: "查看该组趋势图", run: () => { if (current()) void this.openTrace(row); } },
+      { label: "只看此通道、ID 和帧类型", run: () => { if (current()) this.focusGroup(row); } },
+    ];
+  }
+
   /** Bind menu commands to the actual decoded signal, even if a new batch
    * redraws these virtual rows while the context menu is open. */
   signalActions(cell: HTMLElement): CtxMenuItem[] {
     const target = this.signalRows.get(cell.parentElement!);
     if (!target) return [];
-    const { index, frame, signal } = target;
+    const { index, frame, signal, row } = target;
     const choose = (condition: CanFilter) => () => {
       if (index !== this.index || this.destroyed || this.store?.generation !== this.generation) return;
       const filter = groupFilter(this.filter, frame);
@@ -202,6 +262,9 @@ export class CanPanel {
       this.changeFilter({ ...filter, signalName: signal.name, ...condition });
     };
     return [
+      { label: "查看信号趋势图", run: () => {
+        if (index === this.index && !this.summary) void this.openTrace(row, "s" + (signal.dbcIndex ?? frame.signals.indexOf(signal)));
+      } },
       { label: signal.floatType ? "同组 · 浮点原始位相同" : "同组 · 原始值相同",
         run: choose({ signalOp: "==", signalRaw: signal.rawExact ?? String(signal.raw) }) },
       { label: "同组 · 枚举相同", disabled: !signal.enumText,
@@ -227,6 +290,7 @@ export class CanPanel {
 
   destroy(): void {
     this.destroyed = true;
+    this.trace?.close();
     this.scroll.destroy();
     if (this.pending) cancelAnimationFrame(this.pending);
     this.root.remove();
@@ -273,7 +337,7 @@ export class CanPanel {
       ], true);
     }
     if (changed || this.dirty) {
-      this.copyButton.disabled = this.count === 0;
+      this.traceButton.disabled = this.copyButton.disabled = this.count === 0;
       this.scroller.setAttribute("aria-rowcount", String(this.count + 1));
       this.status.textContent = (this.summary ? `${this.count} 组 · ` : "") +
         `${this.index.rows.length}/${store.length} 帧`;
@@ -348,10 +412,15 @@ export class CanPanel {
   }
 
   private keyDown(event: KeyboardEvent): void {
+    if ((event.target as Element)?.closest("button")) return;
     if (!this.count || event.altKey || event.ctrlKey || event.metaKey) return;
     const i = Math.min(Math.max(0, this.selected), this.count - 1);
     const page = Math.max(1, Math.floor(this.scroll.height / FRAME_HEIGHT) - 1);
     switch (event.key) {
+      case "t": case "T":
+        event.preventDefault();
+        if (!event.repeat) void this.openTrace();
+        return;
       case "PageDown": this.selected = Math.min(this.count - 1, i + page); break;
       case "PageUp": this.selected = Math.max(0, i - page); break;
       case "ArrowDown": this.selected = Math.min(this.count - 1, this.selected + 1); break;
@@ -401,8 +470,13 @@ export class CanPanel {
       const prev = before?.dataHex.slice(p, p + 2);
       const changed = prev !== undefined && byte !== prev;
       const span = document.createElement(changed ? "mark" : "span");
-      span.textContent = byte;
-      span.title = `字节 ${p / 2} · ${changed ? (prev || "新增") + " → " : ""}${byte}`;
+      const open = document.createElement("button");
+      open.type = "button";
+      open.textContent = byte;
+      open.title = `字节 ${p / 2} · ${changed ? (prev || "新增") + " → " : ""}${byte} · 点击查看趋势图`;
+      open.setAttribute("aria-label", open.title);
+      open.onclick = () => void this.openTrace(i, "b" + p / 2);
+      span.append(open);
       data.append(span);
     }
     if (data.childElementCount) box.append(data);
@@ -425,7 +499,7 @@ export class CanPanel {
     const body = table.createTBody();
     for (const s of f.signals) {
       const row = body.insertRow();
-      this.signalRows.set(row, { index: this.index, frame: f, signal: s });
+      this.signalRows.set(row, { index: this.index, frame: f, signal: s, row: i });
       const raw = s.rawExact ?? s.raw;
       const values = [s.name, s.rawFloat ?? raw, s.physical ?? "—", s.enumText ?? "—", s.unit || "—"];
       if (hasFloat) {

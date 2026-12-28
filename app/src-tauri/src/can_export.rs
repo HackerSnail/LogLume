@@ -89,10 +89,10 @@ impl WideCsv {
         let mut written = 0;
         if let Some(i) = message {
             let start = self.starts[i];
-            for s in &fj.signals {
+            for (position, s) in fj.signals.iter().enumerate() {
                 // indexed_signals yields only active, complete signals, in
                 // ascending declaration order. Gaps remain empty cells.
-                let next = start + s.dbc_index + 1;
+                let next = start + s.dbc_index.unwrap_or(position) + 1;
                 out.push_str(&self.commas[written..next]);
                 out.push_str(&fmt_physical(s.physical));
                 written = next;
@@ -364,7 +364,7 @@ mod tests {
 
     fn sig(name: &str, physical: f64) -> SignalValueJson {
         SignalValueJson {
-            dbc_index: 0,
+            dbc_index: None,
             name: name.to_string(),
             raw: physical as i128,
             raw_exact: None,
@@ -582,7 +582,7 @@ mod tests {
     fn csv_row_places_signals_and_blanks_others() {
         let csv = WideCsv::new(Some(&sample_db()));
         let mut temp = sig("Temp", 90.0);
-        temp.dbc_index = 1;
+        temp.dbc_index = Some(1);
         let fj = frame(1, Some("A"), Some(1000.0), vec![sig("Speed", 500.0), temp]);
         let mut row = String::new();
         csv.row(&fj, Some(0), &mut row);

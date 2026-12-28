@@ -226,9 +226,10 @@ impl IpcError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SignalValueJson {
-    /// Original index within the matched DBC message for sparse CSV output.
-    #[serde(skip)]
-    pub dbc_index: usize,
+    /// Only transmit the original position if multiplexing or truncation
+    /// skipped an earlier definition. Dense signal lists need no extra bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dbc_index: Option<usize>,
     pub name: String,
     pub raw: i128,
     /// Exact decimal text when the numeric field is outside JS's safe range.
@@ -627,10 +628,10 @@ impl From<CoreExportStats> for ExportStatsJson {
     }
 }
 
-fn signal_value_json((dbc_index, s): (usize, SignalValue)) -> SignalValueJson {
+fn signal_value_json((position, (dbc_index, s)): (usize, (usize, SignalValue))) -> SignalValueJson {
     let (float_type, raw_float) = s.float_info().unzip();
     SignalValueJson {
-        dbc_index,
+        dbc_index: (position != dbc_index).then_some(dbc_index),
         float_type: float_type.map(str::to_owned),
         raw_float,
         raw_exact: s.raw_exact(),
@@ -654,7 +655,7 @@ pub fn frame_json_with_message(f: &Frame, matched: Option<&Message>) -> FrameJso
     let (msg_name, signals) = match matched {
         Some(m) => (
             Some(m.name.clone()),
-            indexed_signals(m, f.payload()).map(signal_value_json).collect(),
+            indexed_signals(m, f.payload()).enumerate().map(signal_value_json).collect(),
         ),
         None => (None, Vec::new()),
     };
@@ -762,6 +763,31 @@ mod can_tests {
         let classic = frame_json(&frame(1, [0; 64], 0, None, FrameFlags::default()), None);
         let json = serde_json::to_value(classic).unwrap();
         assert!(json.get("brs").is_none() && json.get("esi").is_none());
+    }
+
+    #[test]
+    fn multiplexed_rows_preserve_definition_indices_only_where_they_differ() {
+        let db = lumelog_can::dbc::parse(concat!(
+            "BO_ 1 Dual: 2 ECU\n",
+            " SG_ Mode M : 0|8@1+ (1,0) [0|255] \"\" R\n",
+            " SG_ Speed m0 : 8|8@1+ (1,0) [0|255] \"\" R\n",
+            " SG_ Speed m1 : 8|8@1+ (2,0) [0|510] \"\" R\n"
+        ))
+        .unwrap();
+        let mut data = [0; 64];
+        for mode in 0..2 {
+            data[0] = mode;
+            let decoded = frame_json(&frame(1, data, 2, None, FrameFlags::default()), Some(&db));
+            let row = serde_json::to_value(decoded).unwrap();
+            let v = &row["signals"];
+            assert_eq!(v.as_array().unwrap().len(), 2);
+            assert!(v[0].get("dbcIndex").is_none());
+            if mode == 0 {
+                assert!(v[1].get("dbcIndex").is_none());
+            } else {
+                assert_eq!(v[1]["dbcIndex"], 2);
+            }
+        }
     }
 
     #[test]

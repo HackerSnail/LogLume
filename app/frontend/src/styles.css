@@ -3978,8 +3978,19 @@ html[data-tauri-platform="mac"] .win-btns {
   gap: 4px;
   margin: 3px 0;
 }
-.can-bytes > * {
+.can-bytes button {
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  border: none;
   padding: 1px 4px;
+  background: transparent;
+}
+.can-bytes button:is(:hover, :focus-visible) {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+.can-bytes > * {
   background: var(--bg);
   border-radius: var(--r-xs);
 }

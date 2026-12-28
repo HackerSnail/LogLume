@@ -73,6 +73,8 @@ export interface DocEntry {
 
 /** A decoded signal within a frame (Rust `SignalValueJson`). */
 export interface SignalValueJson {
+  /** DBC declaration number (zero-based) if it differs from this array position. */
+  dbcIndex?: number;
   name: string;
   raw: number;
   /** Supplied for integers that cannot safely round-trip through Number. */

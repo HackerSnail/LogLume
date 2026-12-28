@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-28 — 按筛选组查看 CAN 趋势图、比较参考帧并跳回原文
+
+**Files:** `app/frontend/src/{can-trace,can-trace-plot,can-trace-data,canpanel,canseries,main,ipc}.ts`、`can-trace.css`、`styles.css`、`{can-trace,can-trace-data,canpanel}.test.ts`、`app/src-tauri/src/{dto,can_export}.rs`、`README.md`、`docs/features.md`。
+**Why:** 逐行展开和周期统计难以发现短脉冲或核对跳变前后的信号。按需加载趋势图，沿选中组的前帧索引截取已筛选结果，分批读取 DBC 物理值、原始字节、DLC 或间隔。只在存在定义空位时传输 `dbcIndex` 区分同名复用分支。按像素保留峰谷，缺值断线，支持缩放平移、区间统计、参考测差、两帧复制和原文或 BLF 定位。
+**验证:** `cargo test --locked --workspace` 797 通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings`、`npm --prefix app/frontend run build` 通过。`vitest run --maxWorkers=3 --minWorkers=1` 96 文件 763 通过。Windows WebView2 实测 100,003 帧中选中双通道之一的 50,000 帧，从峰值 52.5 Nm 定位至原文 54,365 行，核对 25 处短帧、四种视口、拖选、滚轮、浮点缺值、复用同名信号和 2,000 帧 BLF 回跳。另用百万帧合成数组验证 916 个像素分组保留单帧峰值，5 次全图计算及 SVG 构建 30–40 ms。
+
 ## 2026-12-28 — DBC 单双精度浮点解码、原始位核对与无效测量筛选
 
 **Files:** `crates/lumelog-can/src/{dbc,dbc/parse,dbc/parse/types,decode,frame,bin/lumelog-can}.rs`、`tests/{decode_proptest.rs,floats.rs,data/floats.dbc}`、`app/src-tauri/src/{dto,can_export}.rs`、`app/frontend/src/{canpanel,canpanel.test,canfilter,canfilter.test,canfields,ipc}.ts`、`styles.css`、`README.md`、`docs/features.md`。

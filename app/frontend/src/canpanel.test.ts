@@ -89,6 +89,70 @@ function setup() {
 }
 
 describe("CAN frames and statistics", () => {
+  it("opens a filtered group snapshot from statistics and reveals the chosen original row", async () => {
+    const { panel, host, button, store, opts } = setup();
+    button("ID 统计").click();
+    await new Promise(requestAnimationFrame);
+    const opening = panel.openTrace(0);
+    store.push([{ ...frame(1), lineNumber: 4 }]);
+    panel.render();
+    await opening;
+    await new Promise(requestAnimationFrame);
+    const dialog = document.querySelector<HTMLDialogElement>("dialog.can-trace")!;
+    expect(dialog.querySelector(".tr-count")!.textContent).toBe("有效 2 / 2");
+    expect(dialog.querySelector<HTMLInputElement>("[name=cursor]")!.value).toBe("2");
+    dialog.querySelector<HTMLButtonElement>("[data-do=reveal]")!.click();
+    await new Promise(requestAnimationFrame);
+    expect(opts.onRowActivate).toHaveBeenCalledWith(3, true);
+    expect(host.querySelector<HTMLElement>(".can-row[aria-selected=true][aria-expanded=true]")!.dataset.lineNumber).toBe("3");
+    expect(dialog.isConnected).toBe(false);
+    panel.destroy();
+  });
+
+  it("opens changed bytes by offset, drops old menus and closes traces on a store reset", async () => {
+    const { panel, host, store, button, key } = setup();
+    await new Promise(requestAnimationFrame);
+    key("End");
+    key(" ");
+    await new Promise(requestAnimationFrame);
+    const action = panel.groupActions(0).find(a => a.label.includes("趋势图"))!;
+    host.querySelector<HTMLButtonElement>(".can-bytes mark button")!.click();
+    await vi.waitFor(() => expect(document.querySelector(".can-trace .tr-value")?.textContent).toBe("0 · 0x00"));
+    store.clear();
+    panel.render();
+    await new Promise(requestAnimationFrame);
+    expect(button("趋势图").disabled).toBe(true);
+    expect(document.querySelector(".can-trace")).toBeNull();
+    store.push([frame(42)]);
+    panel.render();
+    await new Promise(requestAnimationFrame);
+    action.run();
+    await new Promise(requestAnimationFrame);
+    expect(document.querySelector(".can-trace")).toBeNull();
+    key("t");
+    await vi.waitFor(() => expect(document.querySelector(".can-trace")).not.toBeNull());
+    panel.destroy();
+    expect(document.querySelector(".can-trace")).toBeNull();
+  });
+
+  it("targets the actual DBC position in a sparse signal menu and ignores a replaced store", async () => {
+    const { panel, host, store, key } = setup();
+    store.push([{ ...frame(1), lineNumber: 7, signals: [
+      { name: "Mode", raw: 1, physical: 1, unit: "" },
+      { name: "Speed", raw: 4, physical: 8, unit: "rpm", dbcIndex: 3 },
+    ] }]);
+    await new Promise(requestAnimationFrame);
+    key("End");
+    key(" ");
+    await new Promise(requestAnimationFrame);
+    const commands = panel.signalActions(host.querySelector<HTMLElement>(".can-signals tbody tr:last-child td")!);
+    commands.find(x => x.label.includes("趋势图"))!.run();
+    await vi.waitFor(() => expect(document.querySelector<HTMLSelectElement>(".can-trace [name=field]")?.value).toBe("s3"));
+    panel.attachStore(new FrameStore());
+    expect(document.querySelector(".can-trace")).toBeNull();
+    panel.destroy();
+  });
+
   it("shows IEEE numbers separately from exact bits, even for invalid measurements", async () => {
     const { panel, store, host, key, opts } = setup();
     store.push([{ ...frame(6), signals: [

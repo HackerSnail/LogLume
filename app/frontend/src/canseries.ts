@@ -40,6 +40,10 @@ export class CanViewIndex {
 
   constructor(private readonly filter: CanFilter) {}
 
+  groupFor(frame: FrameJson): CanSeries | undefined {
+    return this.byKey.get(seriesKey(frame));
+  }
+
   appendFrom(frames: readonly FrameJson[]): void {
     for (; this.scanned < frames.length; this.scanned++) {
       const frame = frames[this.scanned];
@@ -112,7 +116,7 @@ export function frameTop(row: number, expanded: readonly number[]): number {
   return row * FRAME_HEIGHT + lo * DETAIL_HEIGHT;
 }
 
-export function frameWindow(top: number, height: number, count: number, expanded: readonly number[]) {
+export function frameWindow(top: number, height: number, count: number, expanded: readonly number[], overscan = 8) {
   const rowAt = (px: number) => {
     let lo = 0, hi = count;
     while (lo < hi) {
@@ -122,5 +126,5 @@ export function frameWindow(top: number, height: number, count: number, expanded
     }
     return lo;
   };
-  return { first: Math.max(0, rowAt(top) - 8), last: Math.min(count, rowAt(top + height) + 9) };
+  return { first: Math.max(0, rowAt(top) - overscan), last: Math.min(count, rowAt(top + height) + overscan + 1) };
 }

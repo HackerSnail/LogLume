@@ -105,6 +105,10 @@ Windows 需要 10 及以上，这是 Tauri v2 与 WebView2 运行时的最低要
 
 要逐帧查看数据，在「工控工具」中解析日志，点「ID 统计」查看同通道、同 ID、同格式和帧类型的数量、平均/最小/最大间隔和时间倒退次数。点一组查看明细，再点「返回统计」恢复原筛选。「复制统计」可直接粘贴到表格。明细表里用 ↑/↓ 选帧、空格展开与同组上一帧的字节差异、回车定位源行。可按通道、帧类型和连续字节（如 `DE AD`）等条件筛选后导出 CSV 或 JSONL。
 
+**查看 CAN 趋势**。在报文或 ID 统计表中选一行，按 `T` 或点击「趋势图」。也可右击信号或直接点击展开区的字节。图中只含打开时已通过筛选的同组帧。可查看 DBC 物理值、字节、DLC 和相邻可见帧的间隔。时间缺失、倒退或全部相同时用组内序号，缺值处断线。
+
+拖动选区或滚轮缩放，`0` 回到全组。点最高、最低或缺值定位读数。单击图后用方向键逐帧查看，按住 `Shift` 每次移动 10 帧，空格设置或清除参考帧。「复制读数」可将参考和当前帧一起粘贴到表格。双击或按 `Enter` 定位原文，BLF 在报文面板选中对应帧。
+
 **从源码运行**：需要 Rust 1.89+ 与 Node.js 20+（开发环境实测 Node 24 / npm 11）。
 
 ```bash
@@ -380,6 +384,10 @@ The report shows microseconds and separates each channel, ID, format and frame k
 
 For frame-by-frame inspection, open ID statistics (「ID 统计」) after decoding a log. Each channel, ID, ID format and frame type has its own count, mean/min/max interval and clock reversal count. Open any group to inspect frames, return to restore the previous filters, or copy the summary into a spreadsheet. In the frame grid, use ↑/↓ to select a frame, Space to compare bytes with the previous visible frame in its group, and Enter to jump to the source. Channel, frame type and contiguous byte filters such as `DE AD` also apply to CSV and JSONL exports.
 
+**Plot CAN data** with `T` or 「趋势图」 in the frame grid or ID summary. You can also right-click a signal or click a payload byte. The chart captures the currently filtered frames of that group. Choose a DBC physical value, a byte, DLC or the interval between visible frames. Missing, reversed or constant timestamps switch the horizontal axis to frame numbers. Gaps break the line.
+
+Drag across the chart or use the mouse wheel to zoom. Press `0` to reset. Click the min, max or gap count to inspect the corresponding frame. With focus on the plot, use arrow keys to step by one frame or hold `Shift` for ten. Space toggles a reference for measuring differences. Copy includes the reference and current reading. Double-click or press `Enter` to reveal the source line or select the BLF frame in the grid.
+
 **Run from source**: Rust 1.89+ and Node.js 20+ (developed on Node 24 / npm 11).
 
 ```bash
@@ -488,7 +496,7 @@ Use `SIG_VALTYPE_ 291 Voltage : 1;` for an IEEE 32-bit float, `2` for a 64-bit d
 
 For floats, `raw` and raw-value comparisons use the unsigned bit pattern. JSONL also provides the type and unscaled value as text in `floatType` and `rawFloat` on desktop, or `float_type` and `raw_float` on the CLI. Use the raw bits for the NaN payload. Non-finite physical values appear as `null` in JSONL and empty cells in CSV.
 
-Desktop CAN CSV exports use DBC declaration order for physical values. Duplicate `Message.Signal` headings gain `#2`, `#3` and so on. Inactive multiplexed signals and fields missing from a short frame stay empty. Small measurements can use more than six decimal places. Choose JSONL for raw values, frame flags and labels.
+Desktop CAN JSONL includes a zero-based `dbcIndex` when an earlier declaration was skipped, so a signal can be matched to its definition even when names repeat. Otherwise use the signal’s position in the array. Desktop CAN CSV exports use DBC declaration order for physical values. Duplicate `Message.Signal` headings gain `#2`, `#3` and so on. Inactive multiplexed signals and fields missing from a short frame stay empty. Small measurements can use more than six decimal places. Choose JSONL for raw values, frame flags and labels.
 
 CAN JSONL preserves 64-bit integers in `raw`. When reading JSON in JavaScript, use the optional decimal string `raw_exact` (CLI) or `rawExact` (desktop) for values outside the safe integer range. The CLI also includes matching `enum_text` labels. Physical values use double precision. Overflow produces `null` in JSON and an empty field in desktop CSV.
 

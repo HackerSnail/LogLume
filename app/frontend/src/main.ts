@@ -1157,7 +1157,7 @@ function openTableContextMenu(e: MouseEvent): void {
   });
   if (isFrame && row) {
     const index = Number(row.dataset.frameIndex);
-    rows.push({ label: "只看此通道、ID 和帧类型", run: () => canPanel?.focusGroup(index) });
+    if (canPanel) rows.push(...canPanel.groupActions(index));
   }
   showContextMenu(e.clientX, e.clientY, rows);
 }
@@ -2668,7 +2668,14 @@ function toggleCanDock(): void {
 function ensurePanel(): void {
   if (canPanel || !canHostEl) return;
   canPanel = new CanPanel(canHostEl, {
-    onRowActivate: (lineNumber) => { if (!blfView) revealSourceLine(lineNumber); },
+    isBinary: () => !!blfView,
+    onRowActivate: (lineNumber, fromTrace) => {
+      if (blfView) return;
+      if (fromTrace && canDockEl?.classList.contains("is-large")) {
+        canDockEl.querySelector<HTMLButtonElement>(".can-expand")?.click();
+      }
+      revealSourceLine(lineNumber);
+    },
     onFilterChange: (filter) => {
       saveCanFilter(filter);
       restoreFilterInputs(filter);
