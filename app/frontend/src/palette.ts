@@ -1,6 +1,4 @@
-//! Fuzzy command palette (UI reference: NoteLume's Ctrl+Shift+P). The scoring
-//! and filtering are pure and headless-tested; the overlay DOM is built in
-//! `main.ts` and only exercised under `tauri dev`.
+//! Fuzzy search shared by commands, symbols and jump history.
 
 export interface Command {
   id: string;
@@ -8,6 +6,8 @@ export interface Command {
   title: string;
   /** Right-aligned secondary text (shortcut or category). */
   hint?: string;
+  /** Extra context for the selected option, such as a full path. */
+  detail?: string;
   run: () => void;
 }
 
@@ -35,18 +35,22 @@ export function fuzzyScore(query: string, text: string): number | null {
   return score - (ti - q.length) * 0.1 - t.length * 0.01;
 }
 
-/** Commands whose title fuzzy-matches `query`, best first. Empty query → all,
- *  in the given order (a deliberate browse-the-whole-list mode). */
-export function filterCommands(
-  query: string,
-  commands: readonly Command[],
-): Command[] {
-  if (query.trim() === "") return [...commands];
-  const scored: { c: Command; s: number }[] = [];
-  for (const c of commands) {
-    const s = fuzzyScore(query, c.title);
-    if (s !== null) scored.push({ c, s });
+/** Prefer a matching title over a secondary hint, with exact shortcut
+ * matches first. Empty input preserves the supplied order. */
+export function filterCommands(query: string, commands: readonly Command[]): Command[] {
+  const q = query.trim().toLowerCase().replaceAll("\\", "/");
+  if (!q) return [...commands];
+  const scored: { item: Command; rank: number; score: number }[] = [];
+  for (const item of commands) {
+    const title = fuzzyScore(q, item.title.replaceAll("\\", "/"));
+    const hint = item.hint?.toLowerCase().replaceAll("\\", "/");
+    if (q === hint || q === item.title.toLowerCase()) scored.push({ item, rank: 2, score: 0 });
+    else if (title !== null) scored.push({ item, rank: 1, score: title });
+    else if (hint) {
+      const score = fuzzyScore(q, hint);
+      if (score !== null) scored.push({ item, rank: 0, score });
+    }
   }
-  scored.sort((a, b) => b.s - a.s);
-  return scored.map((x) => x.c);
+  scored.sort((a, b) => b.rank - a.rank || b.score - a.score);
+  return scored.map(x => x.item);
 }

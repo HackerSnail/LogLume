@@ -2777,15 +2777,23 @@ html[data-tauri-platform="mac"] .win-btns {
 .palette-overlay {
   position: fixed;
   inset: 0;
-  z-index: var(--z-modal);
-  display: flex;
-  justify-content: center;
-  align-items: flex-start;
-  padding-top: 12vh;
-  background: var(--overlay);
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  border: 0;
+  padding: clamp(8px, 9vh, 96px) 10px 12px;
+  overflow: hidden;
+  background: transparent;
+  color: var(--fg);
+  font: 13px/1.5 var(--font-ui);
 }
+.palette-overlay::backdrop { background: var(--overlay); }
 .palette-box {
-  width: min(560px, 90vw);
+  width: min(600px, 100%);
+  max-height: 100%;
+  margin: 0 auto;
   display: flex;
   flex-direction: column;
   padding: 10px;
@@ -2796,6 +2804,8 @@ html[data-tauri-platform="mac"] .win-btns {
   animation: fade-up var(--dur-2) var(--ease-out);
 }
 .palette-input {
+  flex: none;
+  min-width: 0;
   height: auto;
   padding: 7px 10px;
   border: 1px solid var(--border);
@@ -2805,49 +2815,58 @@ html[data-tauri-platform="mac"] .win-btns {
   font-size: 13px;
   outline: none;
 }
-.palette-input:focus {
-  border-color: var(--accent);
-}
+.palette-input:focus { border-color: var(--accent); }
 .palette-list {
-  max-height: 320px;
-  overflow: auto;
-  padding: 0;
+  min-height: 0;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
   margin-top: 6px;
 }
-.palette-list:empty::after {
-  content: "无匹配命令";
-  display: block;
-  padding: 10px;
+.palette-spacer { position: relative; }
+.palette-row {
+  position: absolute;
+  left: 0;
+  right: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+.palette-title, .palette-hint, .palette-guide {
+  white-space: nowrap;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.palette-title { flex: 1; }
+.palette-row:hover { background: var(--hover); }
+.palette-row.sel {
+  background: var(--accent-soft);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+.palette-row.sel .palette-title { font-weight: 600; }
+.palette-hint {
+  max-width: 48%;
+  color: var(--muted);
+  font: 11px/1.4 var(--font-mono);
+}
+.palette-foot {
+  flex: none;
+  display: flex;
+  gap: 12px;
+  padding: 7px 4px 0;
+  align-items: center;
   color: var(--muted);
   font-size: 12px;
 }
-.palette-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  min-height: 26px;
-  padding: 4px 10px;
-  border-radius: 5px;
-  cursor: pointer;
-  color: var(--fg);
-  font-size: 13px;
-}
-.palette-row:hover {
-  background: var(--hover);
-}
-.palette-row.sel {
-  background: var(--accent);
-  color: #fff;
-}
-.palette-row.sel .palette-hint {
-  color: rgba(255, 255, 255, 0.82);
-}
-.palette-hint {
-  color: var(--muted);
-  font-family: var(--font-mono);
-  font-size: 11px;
-  white-space: nowrap;
+.palette-guide { flex: 1; }
+.palette-count { flex: none; font-variant-numeric: tabular-nums; }
+@media (max-height: 460px) {
+  .palette-overlay { padding-top: 12px; }
+  .palette-box { padding: 8px; }
 }
 
 /* Status bar: LogLume-only surface, derived from NoteLume's toolbar strip

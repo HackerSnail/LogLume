@@ -209,7 +209,7 @@ CAN JSONL 的 `raw` 保留完整 64 位整数。若用 JavaScript 读取，超�
 
 ### 快捷键
 
-macOS 上 `Ctrl` 对应 `⌘`（`app/frontend/src/keymap.ts` 里 Ctrl 同时匹配 Cmd）。默认绑定下表的 9 个动作。侧栏、文档信息栏、报文面板、导入 DBC、解析报文和识别选区等动作可在「快捷键设置」中分配按键，也可以从命令面板运行。
+macOS 上 `Ctrl` 对应 `⌘`（`app/frontend/src/keymap.ts` 里 Ctrl 同时匹配 Cmd）。下表列出默认快捷键。侧栏、文档信息栏、报文面板、导入 DBC、解析报文和识别选区等动作可在「快捷键设置」中分配按键，也可以从命令面板运行。
 
 | 键位 | 作用 |
 | --- | --- |
@@ -233,7 +233,7 @@ macOS 上 `Ctrl` 对应 `⌘`（`app/frontend/src/keymap.ts` 里 Ctrl 同时匹�
 | `Ctrl+F2` / `F2` / `Shift+F2` | 切换书签 / 下一个 / 上一个 |
 | `Ctrl+Shift+F2` | 查看书签、批量标记查询命中、提取或导出 |
 | `Ctrl+G` | 跳到原行号、`+20` / `-5`、`50%` 或 `末行`，也可用 `行:列` 精确定位 |
-| `Ctrl+Shift+P` | 命令面板 |
+| `Ctrl+Shift+P` | 按命令、快捷键或最近文件路径搜索。`Page Up/Down` 翻页，`Ctrl+Home/End` 跳首尾 |
 
 ### 技术栈
 
@@ -461,7 +461,7 @@ CAN JSONL preserves 64-bit integers in `raw`. When reading JSON in JavaScript, u
 
 ### Keyboard Shortcuts
 
-On macOS `Ctrl` means `⌘` (`app/frontend/src/keymap.ts` matches Ctrl to Cmd). The nine actions below are bound by default. Use Shortcut Settings to bind the sidebar, inspector, message panel, DBC import, parsing or selection decoding. All actions are available in the command palette.
+On macOS `Ctrl` means `⌘` (`app/frontend/src/keymap.ts` matches Ctrl to Cmd). The table lists the default shortcuts. Use Shortcut Settings to bind the sidebar, inspector, message panel, DBC import, parsing or selection decoding. All actions are available in the command palette.
 
 | Keys | Action |
 | --- | --- |
@@ -485,7 +485,7 @@ On macOS `Ctrl` means `⌘` (`app/frontend/src/keymap.ts` matches Ctrl to Cmd). 
 | `Ctrl+F2` / `F2` / `Shift+F2` | Toggle a bookmark / next / previous |
 | `Ctrl+Shift+F2` | Browse bookmarks, mark query hits, extract or export rows |
 | `Ctrl+G` | Jump to an original line number, `+20` / `-5`, `50%` or `end`. Use `line:column` in editable or read-only files. |
-| `Ctrl+Shift+P` | Command palette |
+| `Ctrl+Shift+P` | Find a command by name, shortcut or recent path. Use `Page Up/Down` to browse and `Ctrl+Home/End` for the first or last item. |
 
 ### Tech Stack
 

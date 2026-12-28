@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-28 — 命令面板按快捷键和最近路径搜索，结果列表按窗口分页绘制
+
+**Files:** `app/frontend/src/{main,palette,palette-view,palette-view.test}.ts`、`app/frontend/src/styles.css`、`README.md`、`docs/features.md`。
+**Why:** 640×400 时命令面板最后一行原先超出底部 19 像素。提取命令、函数、历史和宏共用的模态搜索框，窗口限高、长项完整悬停提示，按结果窗口绘制，支持翻页和 Ctrl+Home / End。输入重置列表顶端，鼠标悬停不抢键盘选择，关闭恢复焦点。支持快捷键和路径两种斜杠，保留宏命名原始输入与输入法行为。
+**验证:** `npm --prefix app/frontend run build` 通过，`vitest run --maxWorkers=3 --minWorkers=1` 90 文件 728 项通过，`palette/palette-view/navigation/virtualscroll` 24 项通过。隔离 Windows WebView2 4 种视口检查首尾可见性、焦点、键盘、空结果、宏次数与背景快捷键隔离，按 Ctrl+G 搜索跳到 222:7。合成 30 万项跳至末尾渲染 12 行，缩窗后末项保持可见，拖至中段再筛选运行第 285,813 项。同名长路径按不同斜杠筛选和点击执行正确。
+
 ## 2026-12-28 — 减少只读日志滚动重绘，合并连续读取并支持原位置重试
 
 **Files:** `app/frontend/src/{listview,listview-dom.test}.ts`、`app/frontend/src/styles.css`、`docs/features.md`。

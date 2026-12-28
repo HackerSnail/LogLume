@@ -131,7 +131,8 @@ import {
   MIN_INSPECTOR,
   MAX_INSPECTOR,
 } from "./shell";
-import { filterCommands, type Command } from "./palette";
+import type { Command } from "./palette";
+import { openCommandList } from "./palette-view";
 import { showContextMenu, type CtxRow } from "./contextmenu";
 import { fieldClipboardRows } from "./field-clipboard";
 import { isLogDocument } from "./docKind";
@@ -5512,7 +5513,7 @@ function buildCommands(): Command[] {
     .map(({ path: p, pinned }, i) => ({
       id: `recent-${i}`,
       title: `${pinned ? "固定" : "最近"}：${basenameOf(p)}`,
-      hint: p,
+      hint: p, detail: p,
       run: () => void openPath(p),
     }));
   return [
@@ -5735,124 +5736,7 @@ function buildCommands(): Command[] {
 /** Ctrl+Shift+P palette: a fuzzy-filtered, keyboard-navigable command list. */
 function openPalette(): void {
   closeAppMenu();
-  openCommandList("输入命令…", buildCommands(), "palette");
-}
-
-
-/**
- * Generic fuzzy-filtered list overlay (palette + function list share it).
- * `domId` lets an already-open instance just reclaim focus. With `onFreeText`,
- * Enter on an empty (unmatched) list submits the raw input text instead —
- * macro naming rides the same panel (Plan 30).
- */
-function openCommandList(
-  placeholder: string,
-  cmds: Command[],
-  domId: string,
-  opts?: { onFreeText?: (text: string) => void },
-): void {
-  const already = document.getElementById(domId);
-  if (already) {
-    (already.querySelector("input") as HTMLInputElement | null)?.focus();
-    return;
-  }
-  const previous = document.activeElement;
-  const overlay = document.createElement("div");
-  overlay.id = domId;
-  overlay.className = "palette-overlay";
-  const box = document.createElement("div");
-  box.className = "palette-box";
-  const input = document.createElement("input");
-  input.type = "text";
-  input.className = "palette-input";
-  input.placeholder = placeholder;
-  const list = document.createElement("div");
-  list.className = "palette-list";
-  box.append(input, list);
-  overlay.append(box);
-  document.getElementById("app")?.append(overlay);
-
-  let view: Command[] = filterCommands("", cmds);
-  let sel = 0;
-
-  const paintSel = () => {
-    Array.from(list.children).forEach((el, i) =>
-      el.classList.toggle("sel", i === sel),
-    );
-    list.children[sel]?.scrollIntoView?.({ block: "nearest" });
-  };
-  const close = () => {
-    overlay.remove();
-    if (previous instanceof HTMLElement && previous.isConnected && !previous.closest("[hidden]")) {
-      previous.focus({ preventScroll: true });
-    }
-  };
-  const run = (i: number) => {
-    const c = view[i];
-    close();
-    c?.run();
-  };
-  const render = () => {
-    list.textContent = "";
-    view.forEach((c, i) => {
-      const row = document.createElement("div");
-      row.className = "palette-row" + (i === sel ? " sel" : "");
-      const t = document.createElement("span");
-      t.className = "palette-title";
-      t.textContent = c.title;
-      row.append(t);
-      if (c.hint) {
-        const h = document.createElement("span");
-        h.className = "palette-hint";
-        h.textContent = c.hint;
-        row.append(h);
-      }
-      row.addEventListener("mouseenter", () => {
-        sel = i;
-        paintSel();
-      });
-      row.addEventListener("click", () => run(i));
-      list.append(row);
-    });
-  };
-  const update = (q: string) => {
-    view = filterCommands(q, cmds);
-    sel = 0;
-    render();
-  };
-
-  input.addEventListener("input", () => update(input.value));
-  input.addEventListener("keydown", (e) => {
-    if (isIMEEvent(e)) return;
-    if (e.key === "Escape") {
-      close();
-      return;
-    }
-    if (e.key === "ArrowDown") {
-      e.preventDefault();
-      if (view.length) sel = (sel + 1) % view.length;
-      paintSel();
-    } else if (e.key === "ArrowUp") {
-      e.preventDefault();
-      if (view.length) sel = (sel - 1 + view.length) % view.length;
-      paintSel();
-    } else if (e.key === "Enter" && !isIMEEvent(e)) {
-      e.preventDefault();
-      if (view.length) {
-        run(sel);
-      } else if (opts?.onFreeText && input.value.trim() !== "") {
-        const text = input.value;
-        close();
-        opts.onFreeText(text);
-      }
-    }
-  });
-  overlay.addEventListener("mousedown", (e) => {
-    if (e.target === overlay) close();
-  });
-
-  render();
-  input.focus();
+  openCommandList("搜索命令、快捷键或最近文件路径…", buildCommands(), "palette");
 }
 
 function reportError(err: unknown): void {
