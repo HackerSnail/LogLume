@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-28 — 跨标签跳转历史与上次编辑位置
+
+**Files:** `app/frontend/src/{navigation,navigation.test,editor,keymap,keymap.test,listview,main,querymarks,querypanel,replace-job,save-flow,tabs,tabs.test}.ts`、`app/src-tauri/src/menu.rs`、`README.md`、`docs/features.md`。
+**Why:** 查看目录命中、查找、书签或只读大日志后，支持跨文件后退和前进、按文件名与行列筛选历史、回到上次编辑位置。记录主选区方向和只读原始行列，随改动移动，切换后定位来源只记一步。记录留在窗口内存中，重载、切换编码或关闭后清除相关项。保留既有 Alt 方向键操作和输入框按键。
+**验证:** `cargo test --locked --workspace` 725 通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings`、`npm --prefix app/frontend run build` 通过，`npm --prefix app/frontend test` 79 个文件、630 项通过。隔离 Windows WebView2 验证多次后退前进、上次编辑、插入一行后原位置随之移动、撤销、查找选区、205 MiB 日志第 500001 行第 8 列和第 990011 行、筛选历史、清空、关闭标签和磁盘自动重载。未在 macOS 真机测试菜单。
+
 ## 2026-12-28 — 可编辑文档后台查找、命中序号与单次替换
 
 **Files:** `app/frontend/src/{editor,main,editor-find,editor-find.test,find-index,find-index.test,find-marks,find.worker,replace-job,replace-view,replace.worker,replacetools,text-job,text-job.test}.ts`、`editor-find.css`、`README.md`、`docs/features.md`。

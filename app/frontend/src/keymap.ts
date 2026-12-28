@@ -15,6 +15,10 @@ export type ActionId =
   | "fif-next"
   | "fif-prev"
   | "jump"
+  | "nav-back"
+  | "nav-forward"
+  | "nav-edit"
+  | "nav-list"
   | "bookmark-list"
   | "bookmark-toggle"
   | "bookmark-next"
@@ -51,6 +55,10 @@ export const ACTION_IDS: ActionId[] = [
   "fif-next",
   "fif-prev",
   "jump",
+  "nav-back",
+  "nav-forward",
+  "nav-edit",
+  "nav-list",
   "bookmark-list",
   "bookmark-toggle",
   "bookmark-next",
@@ -89,6 +97,9 @@ export const DEFAULT_BINDINGS: Partial<Record<ActionId, string>> = {
   "fif-next": "F4",
   "fif-prev": "Shift+F4",
   jump: "Ctrl+G",
+  "nav-back": "Ctrl+Alt+ArrowLeft",
+  "nav-forward": "Ctrl+Alt+ArrowRight",
+  "nav-edit": "Ctrl+Shift+Backspace",
   "bookmark-list": "Ctrl+Shift+F2",
   "bookmark-toggle": "Ctrl+F2",
   "bookmark-next": "F2",

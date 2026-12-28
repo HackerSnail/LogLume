@@ -64,7 +64,7 @@ export async function writeSnapshot(ctx: SaveContext): Promise<Saved | null> {
     if (choice === "locate" && first) {
       ctx.activate();
       handle.view.dispatch({
-        selection: { anchor: first.from, head: first.to },
+        selection: { anchor: first.from, head: first.to }, userEvent: "navigate.encoding",
         effects: EditorView.scrollIntoView(first.from, { y: "center" }),
       });
       handle.focus();

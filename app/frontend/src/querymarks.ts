@@ -73,7 +73,7 @@ export function setEditorQuery(view: EditorView, marks: Marks | null, jump = fal
   const line = view.state.doc.line(marks.active + 1);
   const anchor = line.from + Math.min(line.length, marks.hits.highlights.get(marks.active)?.[0]?.cu16Start ?? 0);
   view.dispatch({
-    selection: { anchor },
+    selection: { anchor }, userEvent: "navigate.query",
     effects: [effect, EditorView.scrollIntoView(anchor, { y: "center" })],
   });
 }

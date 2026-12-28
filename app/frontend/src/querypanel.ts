@@ -35,6 +35,7 @@ interface QueryHost {
   confirm(question: string): Promise<boolean>;
   summarize?(id: number): void;
   changed?(id: number): void;
+  beforeListJump?(id: number): void;
 }
 
 export interface QueryResult {
@@ -497,6 +498,7 @@ class QueryPanel {
     const highlight = this.input("highlight").checked;
     const active = result?.hits.matches.length ? result.hits.matches.at(result.cursor) : -1;
     if (doc?.list) {
+      if (jump && result && active >= 0) this.host.beforeListJump?.(this.id);
       if (!cycleOnly) doc.list.setView(result?.hits ?? null, !!result && this.input("hide").checked, !!result && highlight);
       if (jump && result && active >= 0) doc.list.scrollToHit(result.cursor, Math.min(3, result.spec.before));
     } else if (doc?.editor) {

@@ -111,6 +111,7 @@ import {
 } from "./editortools";
 import { ListView, isNearBottom } from "./listview";
 import { columnOffset, parseJump } from "./jump";
+import { Navigation } from "./navigation";
 import type { RecordPoint } from "./recordindex";
 import { CanPanel, FrameStore } from "./canpanel";
 import { lineInput, StreamJob } from "./lineinput";
@@ -279,6 +280,7 @@ const compactWindow = window.matchMedia("(max-width: 879px)");
 let compactPane: "sidebar" | "inspector" | null = null;
 
 const tabs = new TabStrip(tabsEl, {
+  beforeSwitch: id => navigation.remember(id),
   onActivate: (id) => {
     aiPanel?.cancelPreparation("切换了文档，取样已取消，未发送");
     if (bookmarkDialog && bookmarkDialog.id !== id) bookmarkDialog.close();
@@ -310,6 +312,19 @@ const tabs = new TabStrip(tabsEl, {
   onDirtyChanged: (id, dirty) => {
     if (id === tabs.active()?.info.docId) status.setDirty(dirty);
   },
+});
+const navigation = new Navigation({
+  active: () => tabs.active()?.info.docId,
+  editor: id => editors.get(id)?.view,
+  list: id => lists.get(id),
+  enabled: () => !restoringSession && !savingAll,
+  label: id => [basenameOf(docStates.get(id)?.path ?? ""), tabs.context(id)].filter(Boolean).join(" · "),
+  activate: id => {
+    pendingSourceLines.delete(id);
+    if (id !== tabs.active()?.info.docId) tabs.activate(id);
+  },
+  showLine: (id, line) => queries?.showSourceLine(id, line),
+  notify: toastMsg,
 });
 const status = new Statusbar(statusEl, {
   onEncoding: (label) => void changeEncoding(label),
@@ -960,6 +975,7 @@ function openEditorContextMenu(e: MouseEvent, handle: EditorHandle): void {
         { label: "SQL：排版", run: () => applyFormatter("sql") },
       ],
     },
+    navigationMenu(),
     bookmarkMenu(handle, contextLine),
     {
       label: "AI",
@@ -1059,6 +1075,7 @@ function openListContextMenu(e: MouseEvent, list: ListView, docId: number): void
       run: () => void recordAction(sel, "export"),
     },
     "sep",
+    navigationMenu(),
     bookmarkMenu(list, target === undefined ? undefined : target + 1),
     {
       label: "AI",
@@ -1666,7 +1683,7 @@ function closeMf4(): void {
 
 let tables: import("./tableview").TableWorkspace | undefined;
 let issues: import("./issueview").IssueWorkspace | undefined;
-const pendingSourceLines = new Map<number, { line: number; point?: RecordPoint; restore?: boolean; current?: () => boolean }>();
+const pendingSourceLines = new Map<number, { line: number; point?: RecordPoint; restore?: boolean; current?: () => boolean; record?: boolean }>();
 
 function invalidateDocumentTools(id: number, afterEdit = false): void {
   aiPanel?.cancelPreparation("文档已变化，未发送", id);
@@ -1692,7 +1709,11 @@ function resumeSourceLine(id: number): void {
     pendingSourceLines.delete(id);
     if (pending.restore) {
       lists.get(id)?.scrollToLine(pending.line - 1);
-    } else locateRecord(id, pending.line, pending.point, pending.current);
+    } else {
+      const jump = () => locateRecord(id, pending.line, pending.point, pending.current);
+      if (pending.record === false) navigation.withoutRecording(jump);
+      else jump();
+    }
   });
 }
 
@@ -1701,7 +1722,7 @@ function locateRecord(id: number, line: number, point?: RecordPoint, current?: (
   if (tabs.active()?.info.docId !== id || !Number.isSafeInteger(line) || line < 1) return;
   // The final indexed row can still be incomplete until the next newline.
   if (indexing.has(id) && (indexed.get(id) ?? 0) <= line) {
-    pendingSourceLines.set(id, { line, point, current });
+    pendingSourceLines.set(id, { line, point, current, record: navigation.recording });
     toastMsg(`原文第 ${line} 行仍在索引，完成后将自动定位`);
     return;
   }
@@ -1712,10 +1733,11 @@ function locateRecord(id: number, line: number, point?: RecordPoint, current?: (
       toastMsg("目标行超出实际文件范围，请重新定位");
       return;
     }
+    navigation.remember(id);
     queries?.showSourceLine(id, line);
     const paged = !!point && (point.column > 4096 || point.length > 4096);
     list.revealLine(line - 1, 2, paged ? undefined : point);
-    if (point) list.selectLine(line - 1);
+    list.selectLine(line - 1);
     if (point && paged) {
       const job = recordSnapshot(id, [[line - 1, line - 1]], 1);
       if (job) void import("./recordview").then(({ showRecord }) => {
@@ -1731,7 +1753,8 @@ function locateRecord(id: number, line: number, point?: RecordPoint, current?: (
     if (!point || line > editor.view.state.doc.lines) return editor.revealLine(line);
     const row = editor.view.state.doc.line(line);
     const anchor = Math.min(row.to, row.from + point.column - 1);
-    editor.view.dispatch({ selection: { anchor, head: Math.min(row.to, anchor + point.length) }, scrollIntoView: true });
+    editor.view.dispatch({ selection: { anchor, head: Math.min(row.to, anchor + point.length) },
+      userEvent: "navigate.record", scrollIntoView: true });
     editor.focus();
   }
 }
@@ -3349,6 +3372,7 @@ function stepDirectoryResult(step: number): void {
 }
 
 async function revealFileMatch(hit: FifHit): Promise<boolean> {
+  const previous = tabs.active()?.info.docId;
   const opened = new Set(tabs.list().map(t => t.docId));
   if (!await openPath(hit.absolute, { quiet: true })) return false;
   const id = tabs.active()?.info.docId;
@@ -3370,9 +3394,9 @@ async function revealFileMatch(hit: FifHit): Promise<boolean> {
       toastMsg("文件内容已变化，请重新查找");
       return true;
     }
-    locateRecord(id, hit.line, {
+    navigation.arrive(previous, () => locateRecord(id, hit.line, {
       column: hit.column, length: hit.length, expected: hit.text.slice(hit.mark[0], hit.mark[1]),
-    });
+    }));
     return true;
   }
   const { hitSpan } = await import("./findresults");
@@ -3385,11 +3409,13 @@ async function revealFileMatch(hit: FifHit): Promise<boolean> {
   const line = view.state.doc.line(hit.line);
   const span = hitSpan(line.text, hit);
   if (span) {
-    view.dispatch({ selection: { anchor: line.from + span[0], head: line.from + span[1] }, scrollIntoView: true });
+    navigation.arrive(previous, () => view.dispatch({
+      selection: { anchor: line.from + span[0], head: line.from + span[1] }, userEvent: "navigate.directory", scrollIntoView: true,
+    }));
     updatePos(handle);
     view.focus();
   } else {
-    handle.revealLine(hit.line);
+    navigation.arrive(previous, () => handle.revealLine(hit.line));
     toastMsg("此行内容与磁盘查找结果不同，已保留当前内容");
   }
   return true;
@@ -3452,8 +3478,9 @@ async function openCompare(other?: number): Promise<void> {
         return tabs.active()?.info.docId;
       },
       reveal: (id, line, column, length) => {
+        const previous = tabs.active()?.info.docId;
         tabs.activate(id);
-        locateRecord(id, line, { column, length });
+        navigation.arrive(previous, () => locateRecord(id, line, { column, length }));
       },
       closed: () => { compareDialog = undefined; },
     });
@@ -3632,6 +3659,22 @@ function rememberBookmarks(path: string, lines: number[]): void {
   } catch {
     toastMsg("本机存储不可用，书签更改仅在本次运行中保留");
   }
+}
+
+function openNavigationList(): void {
+  const commands = navigation.commands();
+  if (!commands.length) { toastMsg("还没有跳转记录"); return; }
+  openCommandList("搜索文件名、行号或列号…", commands, "navigation-list");
+}
+
+function navigationMenu(): CtxRow {
+  return {
+    label: "位置导航",
+    items: (["nav-back", "nav-forward", "nav-edit", "nav-list", "jump"] as const).map(id => ({
+      label: actionTitle(id), hint: keymapState.bindings[id],
+      run: () => ACTION_DEFS.find(d => d.id === id)?.run(),
+    })),
+  };
 }
 
 function activeBookmarkView(): EditorHandle | ListView | undefined {
@@ -4035,6 +4078,7 @@ async function reloadDocFromDisk(docId: number, path: string, discard?: EditorSn
     const total = info.totalLines ?? info.lineCountEstimate;
     const content = handle && info.mode === "edit" ? await loadAllText(docId, total) : null;
     if (!canApply()) return;
+    navigation.drop(docId);
     if (info.mode !== ds.mode) {
       // Keep the same document id and tab even when crossing 200 MiB.
       if (info.mode === "readonly") {
@@ -4176,6 +4220,7 @@ async function mountDoc(info: DocInfo, path: string): Promise<void> {
   editors.set(info.docId, handle);
   tabs.add({ docId: info.docId, path }, handle);
   trackCursor(handle);
+  navigation.watchEditor(info.docId, handle.view);
   tabs.refreshDirty(info.docId);
   if (handle.isDirty()) scheduleRecovery(info.docId);
   syncStatus(info.docId);
@@ -4439,6 +4484,7 @@ async function changeEncoding(label: string): Promise<void> {
       return;
     }
     revert = false;
+    navigation.drop(docId);
     ds.revision = updated.revision;
     ds.encoding = updated.encoding;
     ds.explicitEncoding = updated.encoding;
@@ -4619,6 +4665,7 @@ function removeDocument(docId: number): void {
   dropLogFind(docId);
   dropEditorFind(docId);
   invalidateCan(docId);
+  navigation.drop(docId);
   tabs.remove(docId);
   docStates.delete(docId);
   compareDialog?.invalidate(docId);
@@ -4897,6 +4944,7 @@ function openQueryPanel(initial?: string): void {
       confirm: (question) => ask(question, { title: "行查询", kind: "warning" }),
       summarize: id => void openIssues(id),
       changed: id => issues?.queryChanged(id),
+      beforeListJump: id => navigation.remember(id),
     });
     queries.open(id, initial);
   }).catch(reportError);
@@ -5019,12 +5067,13 @@ function openJumpPrompt(): void {
     if (handle) {
       const line = handle.view.state.doc.line(target.line);
       const pos = line.from + columnOffset(line.text, target.column);
-      handle.view.dispatch({ selection: { anchor: pos }, scrollIntoView: true });
+      handle.view.dispatch({ selection: { anchor: pos }, userEvent: "navigate.line", scrollIntoView: true });
       updatePos(handle);
     } else if (specificColumn) {
       locateRecord(id, target.line, { column: target.column, length: 0 });
     } else {
       pendingSourceLines.delete(id);
+      navigation.remember(id);
       list?.revealLine(target.line - 1);
       list?.selectLine(target.line - 1);
     }
@@ -5064,6 +5113,10 @@ const ACTION_DEFS: ActionDef[] = [
   { id: "fif-next", title: "下一处目录查找结果", run: () => stepDirectoryResult(1) },
   { id: "fif-prev", title: "上一处目录查找结果", run: () => stepDirectoryResult(-1) },
   { id: "jump", title: "跳转到行…", run: () => openJumpPrompt() },
+  { id: "nav-back", title: "后退到上一个位置", run: () => navigation.go("back") },
+  { id: "nav-forward", title: "前进到下一个位置", run: () => navigation.go("forward") },
+  { id: "nav-edit", title: "回到上次编辑位置", run: () => navigation.lastEdit() },
+  { id: "nav-list", title: "跳转历史…", run: () => openNavigationList() },
   { id: "bookmark-list", title: "书签列表：查找、复制与提取…", run: () => void openBookmarkList() },
   { id: "bookmark-toggle", title: "书签：切换当前行", run: () => activeBookmarkView()?.toggleBookmark() },
   { id: "bookmark-next", title: "书签：下一条", run: () => stepBookmark(false) },
@@ -5265,8 +5318,9 @@ function openScriptManager(): void {
       extract: (text) => newDraft(text, `${basenameOf(source()?.path ?? "script")}-预览.txt`),
       reveal: (line) => {
         if (id === undefined || !source()) return;
+        const previous = tabs.active()?.info.docId;
         tabs.activate(id);
-        locateRecord(id, line, { column: 1, length: 0 });
+        navigation.arrive(previous, () => locateRecord(id, line, { column: 1, length: 0 }));
       },
       chooseTarget: async (base) => {
         const picked = await save({
@@ -5351,6 +5405,10 @@ function buildCommands(): Command[] {
     { id: "fmt-json-min", title: "JSON：压缩", run: () => applyFormatter("json-min") },
     { id: "fmt-xml", title: "XML：格式化", run: () => applyFormatter("xml") },
     { id: "fmt-sql", title: "SQL：排版", run: () => applyFormatter("sql") },
+    { id: "nav-clear", title: "清空跳转历史和上次编辑位置", run: () => {
+      navigation.drop();
+      toastMsg("已清空跳转历史和上次编辑位置");
+    } },
     { id: "find-current", title: "在当前文档中查找…", hint: "Ctrl+F", run: () => openDocumentFind() },
     {
       id: "macro-start",
@@ -5565,6 +5623,7 @@ function openCommandList(
     Array.from(list.children).forEach((el, i) =>
       el.classList.toggle("sel", i === sel),
     );
+    list.children[sel]?.scrollIntoView?.({ block: "nearest" });
   };
   const close = () => overlay.remove();
   const run = (i: number) => {
@@ -5603,6 +5662,7 @@ function openCommandList(
 
   input.addEventListener("input", () => update(input.value));
   input.addEventListener("keydown", (e) => {
+    if (isIMEEvent(e)) return;
     if (e.key === "Escape") {
       close();
       return;
@@ -5667,6 +5727,9 @@ function registerShortcuts(): void {
     if (keymapModalOpen || scriptModalOpen || aiModalOpen || ocrReview || document.querySelector(".modal-3way, dialog[open]") || isIMEEvent(e)) return;
     const accel = eventToAccel(e);
     const action = accel ? keymapState.accelToAction[accel] : undefined;
+    if (action?.startsWith("nav-") && (document.querySelector(".palette-overlay") ||
+        (e.target instanceof Element && e.target.closest("input,textarea,select,[contenteditable=true]") &&
+        !e.target.closest(".cm-content")))) return;
     if (handleLogFind(e, accel) || handleEditorFind(e, accel)) {
       e.preventDefault();
       e.stopPropagation();
@@ -5678,7 +5741,7 @@ function registerShortcuts(): void {
     else if (action === "compare") void openCompare();
     else if (action === "quick-open") void quickOpen();
     else if (action === "reopen") void reopenTab();
-    else if (action?.startsWith("tab-") || action?.startsWith("bookmark-")) {
+    else if (action?.startsWith("tab-") || action?.startsWith("bookmark-") || action?.startsWith("nav-")) {
       if (document.querySelector(".palette-overlay")) return;
       ACTION_DEFS.find(def => def.id === action)?.run();
     }
@@ -5695,6 +5758,9 @@ function registerShortcuts(): void {
     const accel = eventToAccel(e);
     if (!accel) return;
     const action = keymapState.accelToAction[accel];
+    // Navigation is handled on capture. Leave text-field editing shortcuts
+    // (especially Ctrl+Shift+Backspace) and the palette to their own controls.
+    if (action?.startsWith("nav-")) return;
     if (!action) {
       // Plan 41: a macro binding is the last dispatcher after the fixed actions.
       const macroName = macroForAccel(accel, macroBindings);

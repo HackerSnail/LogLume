@@ -42,7 +42,7 @@ export function changePreview(doc: Text, change: Replacement, limit = 140, conte
 }
 
 export function revealChange(view: EditorView, { from, to }: Replacement): void {
-  view.dispatch({ selection: EditorSelection.single(from, to),
+  view.dispatch({ selection: EditorSelection.single(from, to), userEvent: "navigate.replacement",
     effects: EditorView.scrollIntoView(from, { y: "center" }) });
   view.focus();
 }

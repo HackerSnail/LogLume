@@ -196,7 +196,7 @@ function bookmarkGutter(toggle: (line: number) => void) {
 
 function jumpBookmark(view: EditorView, pos: number): boolean {
   view.dispatch({
-    selection: { anchor: pos },
+    selection: { anchor: pos }, userEvent: "navigate.bookmark",
     effects: EditorView.scrollIntoView(pos, { y: "center" }),
   });
   view.focus();
@@ -598,18 +598,18 @@ export async function openEditable(opts: OpenEditableOpts): Promise<EditorHandle
     }
   }
 
-  function overviewJump(clientY: number): void {
+  function overviewJump(clientY: number, initial = false): void {
     const rect = overview.getBoundingClientRect();
     const line = lineAtY(clientY - rect.top, rect.height, view.state.doc.lines);
     const ln = view.state.doc.line(Math.max(1, Math.min(line, view.state.doc.lines)));
     view.dispatch({
-      selection: { anchor: ln.from },
+      selection: { anchor: ln.from }, userEvent: initial ? "navigate.overview" : undefined,
       effects: EditorView.scrollIntoView(ln.from, { y: "center" }),
     });
   }
   overview.addEventListener("pointerdown", (e) => {
     overview.setPointerCapture(e.pointerId);
-    overviewJump(e.clientY);
+    overviewJump(e.clientY, true);
     const move = (ev: PointerEvent) => overviewJump(ev.clientY);
     const up = () => {
       overview.removeEventListener("pointermove", move);
@@ -639,7 +639,7 @@ export async function openEditable(opts: OpenEditableOpts): Promise<EditorHandle
       const text = state.toText(next);
       const marks = lines ?? bookmarkAnchorsToLines(state, state.field(bookmarksPos).anchors);
       view.dispatch({
-        changes: { from: 0, to: state.doc.length, insert: text },
+        changes: { from: 0, to: state.doc.length, insert: text }, userEvent: "load",
         effects: setBookmarks.of(cleanBookmarks(marks, text.lines).map((n) => text.line(n).from)),
       });
     },
@@ -664,7 +664,7 @@ export async function openEditable(opts: OpenEditableOpts): Promise<EditorHandle
       // contract matches FrameJson.lineNumber (CodeMirror lines are 1-based).
       const ln = view.state.doc.line(Math.max(1, Math.min(line1, view.state.doc.lines)));
       view.dispatch({
-        selection: { anchor: ln.from },
+        selection: { anchor: ln.from }, userEvent: "navigate.source",
         effects: EditorView.scrollIntoView(ln.from, { y: "center" }),
       });
       view.focus();

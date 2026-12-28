@@ -77,6 +77,11 @@ describe("mergeBindings", () => {
     expect(merged.accelToAction["Ctrl+Shift+H"]).toBe("fif");
     expect(merged.accelToAction["Ctrl+H"]).toBe("replace-preview");
     expect(merged.accelToAction["Ctrl+Alt+D"]).toBe("compare");
+    expect(merged.accelToAction["Ctrl+Alt+ArrowLeft"]).toBe("nav-back");
+    expect(merged.accelToAction["Ctrl+Alt+ArrowRight"]).toBe("nav-forward");
+    expect(merged.accelToAction["Ctrl+Shift+Backspace"]).toBe("nav-edit");
+    expect(merged.accelToAction["Alt+ArrowLeft"]).toBeUndefined();
+    expect(mergeBindings({ "nav-list": "F7" }).accelToAction.F7).toBe("nav-list");
     expect(merged.accelToAction.F4).toBe("fif-next");
     expect(merged.accelToAction["Shift+F4"]).toBe("fif-prev");
     expect(merged.conflicts).toEqual([]);

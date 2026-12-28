@@ -27,6 +27,24 @@ function stubView(docId: number, dirty = false): TabView {
 }
 
 describe("TabStrip external flag (real DOM)", () => {
+  it("captures the departing visible tab once, excluding activation refresh and close", () => {
+    const left: number[] = [];
+    const strip = new TabStrip(document.createElement("div"), {
+      beforeSwitch(id) {
+        expect(strip.active()?.info.docId).toBe(id);
+        expect(strip.get(id)?.root.hidden).toBe(false);
+        left.push(id);
+      },
+    });
+    strip.add({ docId: 1, path: "a.log" }, stubView(1));
+    strip.add({ docId: 2, path: "b.log" }, stubView(2));
+    strip.activate(2);
+    strip.activate(999);
+    strip.cycle(-1);
+    strip.remove(1);
+    expect(left).toEqual([1, 2]);
+  });
+
   it("offers new document by plus and by double-clicking empty tab space", () => {
     let created = 0;
     const host = document.createElement("div");

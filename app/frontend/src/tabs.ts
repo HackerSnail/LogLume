@@ -22,6 +22,7 @@ export interface TabInfo {
 }
 
 export interface TabsCallbacks {
+  beforeSwitch?: (current: number) => void;
   onActivate?: (docId: number) => void;
   onClose?: (docId: number) => void;
   onNew?: () => void;
@@ -160,6 +161,7 @@ export class TabStrip {
   activate(docId: number): void {
     const target = this.entries.get(docId);
     if (!target) return;
+    if (this.activeId !== null && this.activeId !== docId) this.cb.beforeSwitch?.(this.activeId);
     for (const [id, entry] of this.entries) {
       const on = id === docId;
       entry.el.classList.toggle("active", on);

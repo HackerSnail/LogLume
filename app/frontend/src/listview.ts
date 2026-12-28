@@ -400,6 +400,18 @@ export class ListView implements TabView {
     button.setAttribute("aria-label", button.title);
   }
 
+  /** Positions are original line numbers. Never retain the search pattern,
+   * expected text or the current view's filtered slot in jump history. */
+  navigationPoint(): { line: number; column: number; length: number } {
+    const line = this.findStartLine();
+    const p = this.point?.line === line - 1 ? this.point : undefined;
+    return { line, column: p?.column ?? 1, length: p?.length ?? 0 };
+  }
+
+  clampLine(line: number): number {
+    return Math.max(1, Math.min(line, this.opts.totalLines()));
+  }
+
   /** Use a visible selection as the starting row, otherwise the viewport. */
   findStartLine(): number {
     const top = this.topLine();
