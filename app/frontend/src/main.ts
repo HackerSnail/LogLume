@@ -285,6 +285,7 @@ const tabs = new TabStrip(tabsEl, {
     queries?.activate(id);
     for (const [owner, bar] of logFindBars) bar.activate(owner === id);
     for (const [owner, bar] of editorFindBars) bar.activate(owner === id);
+    timingDialog?.activate(id);
     resumeSourceLine(id);
     if (parserOwner !== null && id !== parserOwner) clearParser("文档已切换，请重新解析");
     issues?.activate(id);
@@ -618,6 +619,7 @@ function industrialRows(): MenuRow[] {
       label: canDockVisible ? "隐藏报文面板" : "报文面板（过滤 / 导出）",
       run: () => toggleCanDock(),
     },
+    { label: "CAN 周期检查…", hint: "日志 / BLF", run: () => void openTiming() },
     { label: "打开 BLF…", run: () => void openBlfFile() },
     { label: "导入 DBC…", run: () => void importDbc() },
     { label: "解析当前文档为报文", run: () => void onCanRunClick() },
@@ -1451,6 +1453,7 @@ function buildCanDock(): HTMLElement {
   canRunBtn = mkBtn("解析报文", "解码当前文档为报文表格", () => void onCanRunClick());
   canRunBtn.classList.add("can-run");
   const decodeBtn = mkBtn("识别选中", "把编辑器选中文本识别为一条报文", () => void decodeSelection());
+  const timingBtn = mkBtn("周期检查", "扫描日志或 BLF，检查周期和异常间隔", () => void openTiming());
   const blfBtn = mkBtn("打开 BLF…", "打开 Vector BLF 二进制日志（压缩/未压缩）", () => void openBlfFile());
   const csvBtn = mkBtn("导出 CSV", "把当前过滤的报文导出为宽表 CSV", () => void onCanExport("csv"));
   const jsonlBtn = mkBtn("导出 JSONL", "把当前过滤的报文导出为 JSONL", () => void onCanExport("jsonl"));
@@ -1472,6 +1475,7 @@ function buildCanDock(): HTMLElement {
     expand.textContent = expanded ? "还原" : "放大";
     expand.setAttribute("aria-pressed", String(expanded));
   });
+  expand.className = "can-expand";
   const close = mkBtn("×", "关闭报文面板", () => toggleCanDock());
   close.classList.add("can-close");
   close.setAttribute("aria-label", "关闭报文面板");
@@ -1480,6 +1484,7 @@ function buildCanDock(): HTMLElement {
     canSrcSel,
     canRegexRow,
     canRunBtn,
+    timingBtn,
     importBtn,
     canDbcLine,
     blfBtn,
@@ -1691,6 +1696,7 @@ function invalidateDocumentTools(id: number, afterEdit = false): void {
   if (bookmarkDialog?.id === id) bookmarkDialog.invalidate();
   if (replaceDialog?.id === id) replaceDialog.invalidate();
   compareDialog?.invalidate(id);
+  timingDialog?.invalidate(id);
   pendingSourceLines.delete(id);
   invalidateCan(id);
   logFindBars.get(id)?.invalidate();
@@ -2492,6 +2498,45 @@ async function exportViewer(): Promise<void> {
   } catch (err) {
     reportError(err);
   }
+}
+
+let timingDialog: import("./can-timing").TimingDialog | undefined;
+
+async function openTiming(): Promise<void> {
+  if (document.querySelector("dialog[open]")) return;
+  if (timingDialog) { timingDialog.resume(); return; }
+  try {
+    const { TimingDialog } = await import("./can-timing");
+    if (timingDialog || document.querySelector("dialog[open]")) return;
+    const id = tabs.active()?.info.docId;
+    const ds = id === undefined ? undefined : docStates.get(id);
+    let doc;
+    if (ds && id !== undefined) {
+      const origin = editors.get(id);
+      const before = origin?.snapshot();
+      const { path, revision, encoding } = ds;
+      const saved = canSources.get(id);
+      const current = () => tabs.active()?.info.docId === id && docStates.get(id) === ds
+        && ds.revision === revision && ds.encoding === encoding && ds.path === path
+        && editors.get(id) === origin && (!before || !!origin?.unchanged(before));
+      doc = {
+        id, name: basenameOf(path) + (origin?.isDirty() || isDraft(path) ? "（未保存）" : ""),
+        filter: canFilters.get(id) ?? {}, selection: selectedLineRange(id),
+        kind: saved?.kind ?? (extOf(path) === "asc" ? "asc" : "candump"), regex: saved?.regex ?? "",
+        current, input: () => lineInput(ds, origin),
+        reveal: (line: number) => {
+          if (canDockVisible && canDockEl?.classList.contains("is-large")) {
+            canDockEl.querySelector<HTMLButtonElement>(".can-expand")?.click();
+          }
+          navigation.arrive(id, () => locateRecord(id, line, undefined, current));
+        },
+      };
+    }
+    timingDialog = new TimingDialog({
+      doc, blf: blfView ? { path: blfView.path, filter: canFilters.get(BLF_KEY) ?? {} } : undefined,
+      closed: () => { timingDialog = undefined; },
+    });
+  } catch (e) { reportError(e); }
 }
 
 function rememberCanSource(): void {
@@ -3490,6 +3535,20 @@ async function revealFileMatch(hit: FifHit): Promise<boolean> {
 
 let compareDialog: import("./compare-view").CompareDialog | undefined;
 
+function selectedLineRange(id: number): string | undefined {
+  const editor = editors.get(id);
+  const selection = editor?.view.state.selection.main;
+  let selected: string | undefined;
+  if (editor && selection && !selection.empty) {
+    const text = editor.view.state.doc;
+    selected = `${text.lineAt(selection.from).number}:${text.lineAt(selection.to - 1).number}`;
+  } else if (!editor) {
+    const ranges = lists.get(id)?.selectionRanges(1)?.ranges;
+    if (ranges?.length === 1) selected = `${ranges[0][0] + 1}:${ranges[0][1] + 1}`;
+  }
+  return selected;
+}
+
 function compareSources(): import("./compare-model").CompareSource[] {
   const sources: import("./compare-model").CompareSource[] = [];
   for (const { docId: id } of tabs.list()) {
@@ -3501,15 +3560,7 @@ function compareSources(): import("./compare-model").CompareSource[] {
     const draft = isDraft(path);
     const dirty = editor?.isDirty();
     const doc = editor && (draft || dirty || editor.normalizedLines()) ? editor.view.state.doc : undefined;
-    const selection = editor?.view.state.selection.main;
-    let selected: string | undefined;
-    if (editor && selection && !selection.empty) {
-      const text = editor.view.state.doc;
-      selected = `${text.lineAt(selection.from).number}:${text.lineAt(selection.to - 1).number}`;
-    } else if (!editor) {
-      const ranges = lists.get(id)?.selectionRanges(1)?.ranges;
-      if (ranges?.length === 1) selected = `${ranges[0][0] + 1}:${ranges[0][1] + 1}`;
-    }
+    const selected = selectedLineRange(id);
     const context = tabs.context(id);
     const label = name + (context ? " · " + context : "");
     const large = state.size > 64 * 1024 * 1024 || state.totalLines > 1_000_000;
@@ -4746,6 +4797,7 @@ function removeDocument(docId: number): void {
   tabs.remove(docId);
   docStates.delete(docId);
   compareDialog?.invalidate(docId);
+  timingDialog?.invalidate(docId);
   editors.delete(docId);
   lists.delete(docId);
   indexed.delete(docId);
@@ -5218,6 +5270,7 @@ const ACTION_DEFS: ActionDef[] = [
   },
   { id: "sidebar", title: "显示 / 隐藏侧栏", run: () => toggleSidebar() },
   { id: "inspector", title: "显示 / 隐藏文档信息栏", run: () => toggleInspector() },
+  { id: "can-timing", title: "CAN 周期检查（日志 / BLF）…", run: () => void openTiming() },
   { id: "can-panel", title: "报文面板：显示 / 隐藏", run: () => toggleCanDock() },
   { id: "parser-panel", title: "日志和插件解析为表格：JSONL / 键值对 / 时间与级别 / 正则", run: () => toggleParserDock() },
   { id: "regex-table", title: "自定义正则解析为表格：试跑与保存规则", run: openRegexParser },

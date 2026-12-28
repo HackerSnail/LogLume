@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-28 — 桌面 CAN 周期检查入口、异常钻取与原文往返
+
+**Files:** `app/frontend/src/{can-timing,can-timing-form,can-timing-grid,can-timing-model,can-timing-report,can-timing.test,ipc,keymap,main}.ts`、`app/frontend/src/can-timing.css`、`app/src-tauri/src/menu.rs`、`README.md`、`docs/features.md`。
+**Why:** 工控菜单、命令面板、可配置快捷键、报文面板直接进入检查，单独选取 BLF 无需预加载帧列表。用十进制毫秒输入、精确换算微秒，支持选区和行号范围。点异常次数按组及原因筛选，点间隔前后行号定位，再返回原页。每页 100 条，支持排序、页码、Page Up / Down、复制本页、整份或筛选后 CSV。原文改变或切换时释放旧报告，停止时丢弃临时导出。
+**验证:** `npm --prefix app/frontend run build` 通过，`vitest run --maxWorkers=3 --minWorkers=1` 89 文件 712 项通过。测试夹具修正类型声明后单独复跑 `can-timing.test.ts` 6 项通过。`cargo test --locked --workspace` 775 项通过、1 忽略，Clippy 全目标零警告。隔离 Windows WebView2 扫描 120 万帧文本，4 组、864 项异常，4 组汇总、单组 600 条、全部 864 条 CSV 均与 CLI 逐字节相同。第 6 页定位原文 1,196,405 行并返回，测试窄屏和暗色。BLF 1,199,999 条异常跳到第 12,000 页，实际停止扫描与导出、旧目标保留、截断 BLF 报错和未保存草稿选区跳转后编辑失效均通过。macOS 原生菜单未在真机运行。
+
 ## 2026-12-28 — 桌面 CAN 周期报告后端，按组和异常类型分页、受保护 CSV 导出
 
 **Files:** `app/src-tauri/src/{can_timing/{mod,scan,events,rows,tests},commands,lib,staged,plugins/builtin/export}.rs`、`crates/lumelog-can/src/{timing,timing/report,bin/timing/mod}.rs`、`crates/lumelog-core/src/doc/source.rs`。

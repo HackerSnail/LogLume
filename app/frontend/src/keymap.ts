@@ -35,6 +35,7 @@ export type ActionId =
   | "sidebar"
   | "inspector"
   | "can-panel"
+  | "can-timing"
   | "parser-panel"
   | "regex-table"
   | "can-import"
@@ -76,6 +77,7 @@ export const ACTION_IDS: ActionId[] = [
   "sidebar",
   "inspector",
   "can-panel",
+  "can-timing",
   "parser-panel",
   "regex-table",
   "can-import",

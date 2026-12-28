@@ -1,0 +1,115 @@
+.ct-dialog {
+  color: var(--fg);
+  background: var(--bg-panel);
+  padding: 0;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg, 10px);
+  box-shadow: var(--shadow-3);
+  width: min(714px, 96vw);
+  max-width: 96vw;
+  max-height: 94vh;
+  margin: auto;
+  --ct-note: color-mix(in srgb, var(--fg) 42%, var(--muted));
+  --ct-link: color-mix(in srgb, var(--accent) 79%, var(--fg));
+  --ct-alert: color-mix(in srgb, var(--danger) 72%, var(--fg));
+}
+.ct-dialog::backdrop { background: var(--overlay); }
+.ct-dialog[open], .ct-dialog .ct-report { display: flex; flex-direction: column; }
+.ct-dialog.has-report { width: min(1190px, 96vw); height: min(790px, 92vh); }
+.ct-dialog .ct-report { flex: 1; min-height: 245px; min-width: 0; }
+.ct-dialog[open] [hidden], .ct-dialog .ct-error:empty, .ct-return[hidden] { display: none; }
+.ct-dialog :is(header, footer, .ct-input, .ct-submit, .ct-switch, .ct-feedback, .ct-paging, .ct-breakdown) {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+}
+.ct-dialog header {
+  flex: none; flex-wrap: nowrap; padding: 12px 16px; border-bottom: 1px solid var(--border); background: var(--bg);
+}
+.ct-dialog h2 { font-size: 15px; font-weight: 600; margin: 0 8px 0 0; white-space: nowrap; }
+.ct-dialog .ct-source { flex: 1; min-width: 0; color: var(--ct-note); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ct-dialog :is(input, select, button), .ct-return button {
+  min-width: 0; color: inherit; background: var(--bg); font: inherit;
+  border: 1px solid var(--border); border-radius: var(--r-sm); height: auto; padding: 4px 8px; line-height: 1.4;
+}
+.ct-dialog :is(button, select), .ct-return button { cursor: pointer; white-space: nowrap; }
+.ct-dialog button:disabled { opacity: .55; cursor: default; }
+.ct-dialog button:hover:not(:disabled), .ct-return button:hover { color: var(--accent); border-color: var(--accent); }
+.ct-dialog :focus-visible, .ct-return button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.ct-dialog .ct-grid:focus-visible { outline: 1px solid color-mix(in srgb, var(--accent) 55%, transparent); }
+.ct-dialog [aria-invalid="true"] { border-color: var(--ct-alert); }
+.ct-dialog button.ct-primary { color: var(--bg); background: var(--ct-link); border-color: var(--ct-link); font-weight: 600; padding-inline: 14px; }
+.ct-dialog button.ct-primary:hover:not(:disabled) { color: var(--bg); background: var(--accent); }
+.ct-dialog button[data-action="close"] { font-size: 19px; padding: 0 6px; border-color: transparent; background: none; }
+.ct-dialog form { padding: 18px; }
+.ct-dialog fieldset { margin: 0; min-width: 0; border: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.ct-dialog fieldset:disabled { opacity: .7; }
+.ct-dialog label { display: grid; min-width: 0; gap: 5px; }
+.ct-dialog .ct-input label { display: flex; align-items: center; gap: 8px; }
+.ct-dialog :is(.ct-scope, .ct-limits) { display: grid; gap: 10px; grid-template-columns: 1fr 1fr 1.2fr; }
+.ct-dialog .ct-scope { grid-template-columns: .65fr 1fr 1fr 1.2fr; }
+.ct-dialog select { min-height: 28px; padding-block: 2px; }
+.ct-dialog .ct-feedback[hidden] { display: none; }
+.ct-dialog small { font-size: 12px; line-height: 1.55; color: var(--ct-note); }
+.ct-dialog .ct-input small { flex: 1 1 210px; }
+.ct-dialog .ct-submit { justify-content: flex-end; padding-top: 4px; }
+.ct-dialog .ct-stats { display: flex; gap: 5px 14px; flex-wrap: wrap; align-items: center; padding: 11px 16px 5px; }
+.ct-dialog .ct-metrics { display: flex; align-items: baseline; gap: 4px 23px; flex-wrap: wrap; width: 100%; color: var(--ct-note); }
+.ct-dialog .ct-metrics strong { color: var(--fg); font-size: 16px; font-weight: 600; }
+.ct-dialog .ct-stats small { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ct-dialog :is(.ct-metrics strong.ct-anomaly, .ct-anomaly, .ct-error) { color: var(--ct-alert); }
+.ct-dialog .ct-breakdown { gap: 3px; }
+.ct-dialog .ct-breakdown button { border: 0; padding: 2px 6px; font-size: 12px; color: var(--ct-link); background: none; }
+.ct-dialog .ct-breakdown button:hover { text-decoration: underline; }
+.ct-dialog .ct-switch { padding: 7px 16px 10px; }
+.ct-dialog .ct-switch button[aria-pressed="true"] { color: var(--ct-link); background: var(--accent-soft); border-color: var(--ct-link); }
+.ct-dialog .ct-switch [data-action="all"] { overflow: hidden; text-overflow: ellipsis; }
+.ct-dialog .ct-grid { flex: 1 1 0; min-height: 110px; overflow: auto; background: var(--bg); border-block: 1px solid var(--border); }
+.ct-dialog table { min-width: 100%; border-spacing: 0; color: var(--fg); font-size: inherit; white-space: nowrap; user-select: text; }
+.ct-dialog :is(th, td) { text-align: right; vertical-align: middle; padding: 7px 10px; border-bottom: 1px solid var(--border); }
+.ct-dialog th { position: sticky; top: 0; z-index: 2; background: var(--bg-panel); font-weight: 500; color: var(--ct-note); }
+.ct-dialog :is(th, td):first-child { text-align: left; position: sticky; left: 0; padding-left: 16px; }
+.ct-dialog th:first-child { z-index: 3; }
+.ct-dialog td:first-child { background: var(--bg); z-index: 1; }
+.ct-dialog tr:hover td { background: var(--hover); }
+.ct-dialog td small { display: block; font-size: 11px; }
+.ct-dialog td button { font: inherit; font-variant-numeric: tabular-nums; color: var(--ct-link); background: none; padding: 2px; border: 0; }
+.ct-dialog td button:hover { text-decoration: underline; text-underline-offset: 3px; }
+.ct-dialog td.ct-anomaly button { color: inherit; font-weight: 600; }
+.ct-dialog td.ct-zero { color: var(--muted); }
+.ct-dialog .ct-grid p { margin: 32px 12px; text-align: center; color: var(--ct-note); }
+.ct-dialog :is(.ct-paging, footer, .ct-feedback) { padding: 8px 16px; flex: none; }
+.ct-dialog .ct-paging { justify-content: flex-end; gap: 6px; }
+.ct-dialog .ct-count { margin-right: auto; color: var(--ct-note); }
+.ct-dialog [name="page"] { width: 65px; text-align: right; }
+.ct-dialog footer { border-top: 1px solid var(--border); justify-content: flex-end; }
+.ct-dialog footer small { margin-right: auto; }
+.ct-dialog .ct-feedback { border-top: 1px solid var(--border); }
+.ct-dialog .ct-feedback span { flex: 1; overflow-wrap: anywhere; min-width: 0; }
+.ct-dialog progress { width: 22%; accent-color: var(--accent); height: 8px; }
+.ct-dialog .ct-error { padding: 7px 16px 12px; overflow-wrap: anywhere; }
+.ct-return {
+  position: fixed; z-index: 42; left: 50%; bottom: 34px; transform: translateX(-50%);
+  display: flex; border: 1px solid var(--border); box-shadow: var(--shadow-2); border-radius: var(--r-sm);
+  font-size: 13px; background: var(--bg); color: var(--fg); padding: 3px;
+}
+.ct-return button { border-color: transparent; }
+.ct-return button:first-child { color: color-mix(in srgb, var(--accent) 78%, var(--fg)); }
+@media (max-width: 660px) {
+  .ct-dialog form { padding: 12px; }
+  .ct-dialog :is(.ct-limits, .ct-scope) { grid-template-columns: 1fr 1fr; gap: 6px; }
+  .ct-dialog .ct-limits label:last-child { grid-column: 1 / -1; }
+  .ct-dialog :is(header, footer, .ct-stats, .ct-paging, .ct-feedback, .ct-switch) { padding: 6px 10px; gap: 5px; }
+  .ct-dialog .ct-metrics { gap: 4px 10px; }
+  .ct-dialog .ct-metrics strong { font-size: 13px; }
+  .ct-dialog .ct-paging :is(button, input) { padding: 4px 6px; }
+  .ct-dialog .ct-count { width: 100%; }
+  .ct-dialog [name="page"] { width: 56px; }
+  .ct-dialog :is(th, td) { padding-inline: 6px; }
+  .ct-dialog :is(th, td):first-child { padding-left: 10px; }
+}
+@media (max-height: 630px) {
+  .ct-dialog.has-report { height: 94vh; }
+  .ct-dialog .ct-report { min-height: 380px; }
+  .ct-dialog footer small { display: none; }
+}

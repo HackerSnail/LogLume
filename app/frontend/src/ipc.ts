@@ -428,7 +428,7 @@ export function ocrImage(
 
 /** Some jobs start on a worker before their first progress message reaches
  * the webview. Remember early cancellation until the request id is known. */
-function runWithProgress<R, P extends { requestId: number }>(
+export function runWithProgress<R, P extends { requestId: number }>(
   command: string,
   args: Record<string, unknown>,
   onProgress: (progress: P) => void,

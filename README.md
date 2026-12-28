@@ -96,7 +96,11 @@ Windows 需要 10 及以上，这是 Tauri v2 与 WebView2 运行时的最低要
 
 方向键移动，`Shift` 扩选，点击原行号选整行，`Ctrl+A` 选中全部结果，`Ctrl+C` 复制单元格原值或选区 TSV。双击或按 `Enter` 定位到原文。斜纹表示该行缺少这一列。长单元格仅预览开头，提取仍读取完整值。在「提取 / 导出」选择全部结果或选区，填入 `3,1,5-8` 等列号即可重排列，再复制、新建文档或导出 UTF-8 CSV / TSV。复制和新建文档限 16 MiB。清空表格可释放索引。
 
-排查丢帧或周期抖动时，在「工控工具」中解析日志，点「ID 统计」查看同通道、同 ID、同格式和帧类型的数量、平均/最小/最大间隔和时间倒退次数。点一组查看明细，再点「返回统计」恢复原筛选。「复制统计」可直接粘贴到表格。明细表里用 ↑/↓ 选帧、空格展开与同组上一帧的字节差异、回车定位源行。可按通道、帧类型和连续字节（如 `DE AD`）等条件筛选后导出 CSV 或 JSONL。
+在「工控工具 → CAN 周期检查」中直接扫描当前日志、未保存草稿或单独选择的 BLF，无需先解码到面板。以 10 ms 周期、允许偏差 1 ms 为例，填下限 `9`、上限 `11`，ID 填 `0x123` 或 `0x120..0x12F`。限值含两端，可保留三位小数。两项留空时仍检查缺失时间戳和时间倒退。支持按原文行号或 BLF 帧序号限定范围，点「使用选区」可带入文本选区的起止行。
+
+分组汇总和明细以微秒显示，按通道、ID、标准 / 扩展及帧类型分别计算。为保持相邻关系，面板的字节、信号、消息名和时间筛选不参与检查。点异常次数查该组，点前后行号定位原文，「返回周期报告」恢复当前页。BLF 只显示帧序号。输入页码按回车或用 Page Up / Page Down 翻页，「复制本页」复制含表头的制表符文本，「导出 CSV」保存当前排序和筛选下的全部页。
+
+要逐帧查看数据，在「工控工具」中解析日志，点「ID 统计」查看同通道、同 ID、同格式和帧类型的数量、平均/最小/最大间隔和时间倒退次数。点一组查看明细，再点「返回统计」恢复原筛选。「复制统计」可直接粘贴到表格。明细表里用 ↑/↓ 选帧、空格展开与同组上一帧的字节差异、回车定位源行。可按通道、帧类型和连续字节（如 `DE AD`）等条件筛选后导出 CSV 或 JSONL。
 
 **从源码运行**：需要 Rust 1.89+ 与 Node.js 20+（开发环境实测 Node 24 / npm 11）。
 
@@ -350,7 +354,11 @@ Copy or extract up to 16 MiB in 100,000 separate ranges, including context. Use 
 
 Move with the arrow keys, extend a selection with `Shift`, or click a source line number to select its row. `Ctrl+A` selects all results and `Ctrl+C` copies the cell value or a TSV selection. Double-click or press `Enter` to jump to the original record. Hatching marks missing fields. Extraction uses complete values even when previews are shortened. Use 「提取 / 导出」 to copy, create a draft or export all results or a selection as UTF-8 CSV or TSV. A column list such as `3,1,5-8` sets the output order. Clipboard and draft extraction are limited to 16 MiB. Clear the table to release the index.
 
-For CAN timing checks, open ID statistics (「ID 统计」) after decoding a log. Each channel, ID, ID format and frame type has its own count, mean/min/max interval and clock reversal count. Open any group to inspect frames, return to restore the previous filters, or copy the summary into a spreadsheet. In the frame grid, use ↑/↓ to select a frame, Space to compare bytes with the previous visible frame in its group, and Enter to jump to the source. Channel, frame type and contiguous byte filters such as `DE AD` also apply to CSV and JSONL exports.
+Choose **CAN 周期检查** in the industrial tools menu to scan the open log, unsaved editor text, or a separate BLF directly. For a 10 ms period with a 1 ms tolerance, enter `9` and `11` as the inclusive bounds. Limits accept up to three decimal places in milliseconds. Leave them blank to check only for missing and reversed timestamps. Enter `0x123` or `0x120..0x12F` for the ID. You can restrict the scan to selected lines, a line range or BLF frame numbers.
+
+The report shows microseconds and separates each channel, ID, format and frame kind. It ignores payload, signal, message and time filters to keep adjacent frames together. Select a count to inspect anomalies, then either line number to jump to the source. Return to resume on the same page. BLF shows frame numbers only. Enter a page number or use Page Up and Page Down. Copy takes the current page with a tab-separated header. CSV exports every page in the current order and scope.
+
+For frame-by-frame inspection, open ID statistics (「ID 统计」) after decoding a log. Each channel, ID, ID format and frame type has its own count, mean/min/max interval and clock reversal count. Open any group to inspect frames, return to restore the previous filters, or copy the summary into a spreadsheet. In the frame grid, use ↑/↓ to select a frame, Space to compare bytes with the previous visible frame in its group, and Enter to jump to the source. Channel, frame type and contiguous byte filters such as `DE AD` also apply to CSV and JSONL exports.
 
 **Run from source**: Rust 1.89+ and Node.js 20+ (developed on Node 24 / npm 11).
 
