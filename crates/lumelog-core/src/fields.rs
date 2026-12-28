@@ -3,6 +3,7 @@
 
 mod json;
 mod pattern;
+pub mod stream;
 pub use pattern::{Parser, MAX_PATTERN_BYTES};
 use regex::Regex;
 use std::collections::HashSet;

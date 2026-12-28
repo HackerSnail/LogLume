@@ -63,10 +63,11 @@ const USAGE: &str = "usage: lumelog <open|search|filter|diff|fields|issues|table
               [--out PATH [--context N] [--overwrite]]\n\
               JSON counts and optional change ranges. --out writes UTF-8 LF unified diff.\n\
               Inclusive 1-based ranges, up to 1 million lines and 64 MiB per side. --check exits 3 if different.\n\
-       fields [--encoding LABEL] [--input auto|jsonl|logfmt|text|regex] [--pattern RE] [--field KEY]... [--strict] [--head N]\n\
+       fields [--encoding LABEL] [--input auto|jsonl|logfmt|text|regex] [--pattern RE] [--field KEY]... [--strict | --errors-only] [--head N]\n\
               [filter conditions, line and time bounds] [--out PATH [--format csv|tsv|jsonl] [--overwrite]]\n\
               Prints field names and totals. --head previews JSON rows. --out exports all parsed rows.\n\
               --pattern implies regex input. First match per line must be nonempty, columns from (?<name>...).\n\
+              --errors-only selects unparsed lines with reason and text. Blank lines are always skipped.\n\
               Nested JSON keys use dots. Repeat --field to select and order columns. Values remain strings.\n\
        issues [--encoding LABEL] [--min-level warn|error|fatal] [--group message|exact|fold] [--top N]\n\
               [filter conditions, line and time bounds] [--out report.csv [--overwrite]]\n\
@@ -155,7 +156,7 @@ impl Args {
                 ));
             }
             let switch = matches!(key.as_str(), "line-count" | "regex" | "ignore-case" | "stdin" | "any" | "keep-untimed" | "overwrite"
-                | "strict" | "no-header" | "desc" | "text-sort" | "line-numbers" | "no-bom" | "word" | "no-recursive" | "hidden-dirs"
+                | "strict" | "errors-only" | "no-header" | "desc" | "text-sort" | "line-numbers" | "no-bom" | "word" | "no-recursive" | "hidden-dirs"
                 | "check" | "ignore-space");
             if switch && value.is_some() {
                 return Err(format!("--{key} does not take a value"));

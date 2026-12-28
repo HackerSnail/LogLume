@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-28 — 流式字段导出与单独提取未识别日志
+
+**Files:** `crates/lumelog-core/src/{fields.rs,fields/stream.rs,fields/stream/tests.rs,bin/lumelog.rs,bin/lumelog/fields.rs}`、`crates/lumelog-core/tests/cli_fields.rs`、`README.md`、`docs/features.md`。
+**Why:** 把字段发现、精确值写出、电子表格公式防护和失败处理集中到内核。`lumelog fields --errors-only` 可按原始行号输出未识别原因与解码原文，支持预览、过滤、限列和原子导出。两次扫描时核对列与计数，没有有效输出、写入失败或超长异常原文时保护原有目标。
+**验证:** `cargo test --locked --workspace` 741 通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings` 通过。`cargo test --locked -p lumelog-core --lib fields::stream` 和 `cargo test --locked -p lumelog-core --test cli_fields` 共 15 项通过，覆盖断档、列及记录数变化、刷盘失败和错误行筛选。`cargo build --locked --release -p lumelog-core --bin lumelog` 后，120 万行样本导出 1,198,797 条 TSV 与重构前逐字节一致，另逐条核对 1,203 条未识别行的行号和文本。
+
 ## 2026-12-28 — 桌面自定义正则拆列、同引擎试跑、本机规则与本批异常回查
 
 **Files:** `app/src-tauri/src/{lib,menu,plugins/builtin,plugins/builtin/preview,plugins/builtin/tests}.rs`、`app/frontend/src/{ipc,keymap,keymap.test,main,parser-fields,parser-fields.test,pattern-rules,pattern-rules.test,pattern-dialog,pattern-dialog.test}.ts`、`pattern-dialog.css`、`README.md`、`docs/features.md`。

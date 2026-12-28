@@ -340,3 +340,83 @@ fn regex_diagnostics_protect_existing_files_and_leave_no_stages() {
         assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 2);
     }
 }
+
+#[test]
+fn errors_only_keeps_exact_decoded_text_reasons_and_original_line_numbers() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("log.txt");
+    let target = tmp.path().join("bad.tsv");
+    let body = format!(
+        "filtered\nid=1\n\n  =B2\nid=0004\n{}\n",
+        "温度".repeat(3000)
+    );
+    let mut bytes = body.into_bytes();
+    bytes.extend_from_slice(b"bad:\xff\n");
+    fs::write(&src, bytes).unwrap();
+    let output = ok(
+        &src,
+        &[
+            "--encoding",
+            "utf8",
+            "--errors-only",
+            "--pattern",
+            r"^id=(?<id>\d+)$",
+            "--from-line",
+            "2",
+            "--head",
+            "2",
+            "--out",
+            target.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(output.len(), 3);
+    assert_eq!(output[0]["line"], 4);
+    assert_eq!(output[0]["fields"]["text"], "  =B2");
+    assert_eq!(output[1]["fields"]["text"], "温度".repeat(3000));
+    assert_eq!(output[2]["keys"], serde_json::json!(["reason", "text"]));
+    assert_eq!(output[2]["malformed"], 3);
+    assert_eq!(output[2]["rows"], 3);
+    assert_eq!(output[2]["parsed"], 2);
+    assert_eq!(output[2]["blank"], 1);
+    assert_eq!(output[2]["invalid_lines"], 1);
+    let data = fs::read_to_string(target).unwrap();
+    assert!(
+        data.starts_with("\u{feff}原始行号\treason\ttext\r\n4\t未匹配正则表达式\t'  =B2\r\n6\t")
+    );
+    assert!(data.ends_with("7\t记录包含无效编码\tbad:�\r\n"));
+}
+
+#[test]
+fn errors_only_rejects_conflicts_and_protects_existing_outputs_when_no_lines_qualify() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("log.txt");
+    let target = tmp.path().join("bad.jsonl");
+    fs::write(&src, "id=0001\nlost\n").unwrap();
+    fs::write(&target, "old").unwrap();
+    let base = [
+        "--errors-only",
+        "--out",
+        target.to_str().unwrap(),
+        "--overwrite",
+    ];
+    for (code, extra) in [
+        (2, vec!["--strict"]),
+        (2, vec!["--field", "id"]),
+        (1, vec!["--to-line", "1"]),
+        (1, vec!["--exclude", "lost"]),
+    ] {
+        let mut args = base.to_vec();
+        args.extend(extra);
+        assert_eq!(run(&src, &args).status.code(), Some(code));
+        assert_eq!(fs::read_to_string(&target).unwrap(), "old");
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 2);
+    }
+    let mut args = base.to_vec();
+    args.extend(["--field", "text"]);
+    let result = ok(&src, &args);
+    assert_eq!(result[0]["rows"], 1);
+    assert_eq!(
+        fs::read_to_string(&target).unwrap(),
+        "{\"line\":2,\"fields\":{\"text\":\"lost\"}}\n"
+    );
+}
