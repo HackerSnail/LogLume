@@ -4,7 +4,7 @@ use super::{filter, open_doc, output, Args, CliError};
 use lumelog_core::csv::{spreadsheet_cell, Output};
 use lumelog_core::doc::{ReadSnapshot, MAX_TEXT_BYTES};
 use lumelog_core::error::CoreError;
-use lumelog_core::fields::{valid_key, Fields, Format, MAX_FIELDS};
+use lumelog_core::fields::{valid_key, Fields, Format, Parser, MAX_FIELDS};
 use lumelog_core::filter::LineFilter;
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
@@ -13,6 +13,7 @@ pub(super) const OPTIONS: &[&str] = &[
     "file",
     "encoding",
     "input",
+    "pattern",
     "field",
     "strict",
     "head",
@@ -35,7 +36,7 @@ pub(super) const OPTIONS: &[&str] = &[
 ];
 
 struct Scan {
-    format: Format,
+    parser: Parser,
     filter: LineFilter,
     last: u64,
     strict: bool,
@@ -57,14 +58,28 @@ struct Report {
 
 impl Scan {
     fn options(args: &Args) -> Result<Self, CliError> {
-        let format = match args.get("input").unwrap_or("auto") {
-            "auto" => Format::Auto,
-            "jsonl" => Format::Jsonl,
-            "logfmt" => Format::Logfmt,
-            "text" => Format::Text,
+        let pattern = args.get("pattern");
+        let kind = args
+            .get("input")
+            .unwrap_or(if pattern.is_some() { "regex" } else { "auto" });
+        if pattern.is_some() && kind != "regex" {
+            return Err(CliError::Usage(
+                "--pattern requires --input regex or no --input".into(),
+            ));
+        }
+        let parser = match kind {
+            "auto" => Parser::Builtin(Format::Auto),
+            "jsonl" => Parser::Builtin(Format::Jsonl),
+            "logfmt" => Parser::Builtin(Format::Logfmt),
+            "text" => Parser::Builtin(Format::Text),
+            "regex" => {
+                let pattern = pattern
+                    .ok_or_else(|| CliError::Usage("--input regex requires --pattern".into()))?;
+                Parser::regex(pattern, args.has("ignore-case")).map_err(CliError::Usage)?
+            }
             _ => {
                 return Err(CliError::Usage(
-                    "--input expects auto, jsonl, logfmt or text".into(),
+                    "--input expects auto, jsonl, logfmt, text or regex".into(),
                 ))
             }
         };
@@ -87,6 +102,13 @@ impl Scan {
             }
             selected.push(key.to_owned());
         }
+        if let Some(keys) = parser.fixed_keys() {
+            if let Some(key) = selected.iter().find(|key| !keys.contains(key)) {
+                return Err(CliError::Usage(format!(
+                    "--field `{key}` is not a named capture in --pattern"
+                )));
+            }
+        }
         let range = filter::line_range(args)?;
         let filter = LineFilter::build(
             filter::conditions(args)?,
@@ -97,7 +119,7 @@ impl Scan {
         .map_err(|e| CliError::Usage(e.to_string()))?
         .with_any(args.has("any"));
         Ok(Self {
-            format,
+            parser,
             filter,
             last: range.map_or(u64::MAX, |r| r.1),
             strict: args.has("strict"),
@@ -107,11 +129,16 @@ impl Scan {
     }
 
     fn visit(
-        &self,
+        &mut self,
         src: &mut ReadSnapshot,
         mut receive: impl FnMut(u64, u64, Fields) -> Result<(), CoreError>,
     ) -> Result<Report, CoreError> {
-        let mut report = Report::default();
+        let fixed = self.parser.fixed_keys();
+        let dynamic = fixed.is_none();
+        let mut report = Report {
+            keys: fixed.unwrap_or_default(),
+            ..Report::default()
+        };
         let mut seen = HashSet::new();
         let mut reader = src.records(MAX_TEXT_BYTES as usize)?;
         while report.scanned < self.last {
@@ -131,7 +158,7 @@ impl Scan {
                 report.invalid += 1;
                 Err("记录包含无效编码")
             } else {
-                self.format.parse(row.body())
+                self.parser.parse(row.body())
             };
             let fields = match result {
                 Ok(fields) => fields,
@@ -145,22 +172,25 @@ impl Scan {
                 }
             };
             report.parsed += 1;
-            for (key, _) in &fields {
-                if seen.contains(key) || (!self.selected.is_empty() && !self.selected.contains(key))
-                {
-                    continue;
+            if dynamic {
+                for (key, _) in &fields {
+                    if seen.contains(key)
+                        || (!self.selected.is_empty() && !self.selected.contains(key))
+                    {
+                        continue;
+                    }
+                    if seen.len() == MAX_FIELDS {
+                        report.more_keys = true;
+                        break;
+                    }
+                    seen.insert(key.clone());
+                    report.keys.push(key.clone());
                 }
-                if seen.len() == MAX_FIELDS {
-                    report.more_keys = true;
-                    break;
-                }
-                seen.insert(key.clone());
-                report.keys.push(key.clone());
             }
             receive(n, report.parsed, fields)?;
         }
         src.verify()?;
-        if let Some(missing) = self.selected.iter().find(|k| !seen.contains(*k)) {
+        if let Some(missing) = self.selected.iter().find(|k| dynamic && !seen.contains(*k)) {
             return Err(CoreError::Encoding(format!(
                 "未找到所选字段 `{missing}`，请检查字段名和过滤条件"
             )));
@@ -214,12 +244,14 @@ fn output_format(args: &Args) -> Result<&str, CliError> {
 
 pub(super) fn run(args: &Args, out: &mut impl Write) -> Result<(), CliError> {
     let format = output_format(args)?;
-    let scan = Scan::options(args)?;
+    let mut scan = Scan::options(args)?;
+    let head = scan.head;
+    let selected = scan.selected.clone();
     let mut src = open_doc(args)?.read_snapshot()?;
     let target = output::prepare(args, src.path())?;
     let mut preview = |line, ordinal, fields: &Fields| -> io::Result<()> {
-        if ordinal <= scan.head {
-            json_row(out, line, fields, &scan.selected)?;
+        if ordinal <= head {
+            json_row(out, line, fields, &selected)?;
         }
         Ok(())
     };
@@ -228,11 +260,15 @@ pub(super) fn run(args: &Args, out: &mut impl Write) -> Result<(), CliError> {
             let report = if format == "jsonl" {
                 scan.visit(&mut src, |line, ordinal, fields| {
                     preview(line, ordinal, &fields)?;
-                    json_row(writer, line, &fields, &scan.selected)?;
+                    json_row(writer, line, &fields, &selected)?;
                     Ok(())
                 })?
             } else {
-                let columns = if scan.selected.is_empty() {
+                let columns = if !selected.is_empty() {
+                    selected.clone()
+                } else if let Some(keys) = scan.parser.fixed_keys() {
+                    keys
+                } else {
                     let found = scan.visit(&mut src, |_, _, _| Ok(()))?;
                     if found.more_keys {
                         return Err(CoreError::Encoding(
@@ -240,8 +276,6 @@ pub(super) fn run(args: &Args, out: &mut impl Write) -> Result<(), CliError> {
                         ));
                     }
                     found.keys
-                } else {
-                    scan.selected.clone()
                 };
                 let csv = Output {
                     delimiter: if format == "tsv" { '\t' } else { ',' },
@@ -261,7 +295,7 @@ pub(super) fn run(args: &Args, out: &mut impl Write) -> Result<(), CliError> {
                         if let Some(&i) = positions.get(&key) {
                             spreadsheet_cell(&mut value);
                             cells[i] = value;
-                        } else if scan.selected.is_empty() {
+                        } else if selected.is_empty() {
                             return Err(CoreError::Encoding(
                                 "两次扫描间字段发生变化，请重新运行".into(),
                             ));

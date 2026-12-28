@@ -9,7 +9,7 @@
 //! lumelog find   --dir PATH --pattern STR [--include GLOB] [--exclude GLOB] [--word]
 //! lumelog filter --file PATH [--include TEXT] [--exclude TEXT] [--context N] [--out PATH]
 //! lumelog diff   --file PATH --against PATH [--head N] [--out PATH] [--check]
-//! lumelog fields --file PATH [--input auto|jsonl|logfmt|text] [--field KEY]... [--out PATH]
+//! lumelog fields --file PATH [--input auto|jsonl|logfmt|text|regex] [--pattern RE] [--field KEY]... [--out PATH]
 //! lumelog issues --file PATH [--min-level warn|error|fatal] [--group message|exact|fold] [--top N]
 //! lumelog table  --file PATH [--where 2:ge:10] [--sort 2] [--head N] [--out PATH]
 //! lumelog save   --file PATH [--encoding LABEL] [--eol LF|CRLF] [--out PATH]   (new text on stdin)
@@ -63,9 +63,10 @@ const USAGE: &str = "usage: lumelog <open|search|filter|diff|fields|issues|table
               [--out PATH [--context N] [--overwrite]]\n\
               JSON counts and optional change ranges. --out writes UTF-8 LF unified diff.\n\
               Inclusive 1-based ranges, up to 1 million lines and 64 MiB per side. --check exits 3 if different.\n\
-       fields [--encoding LABEL] [--input auto|jsonl|logfmt|text] [--field KEY]... [--strict] [--head N]\n\
+       fields [--encoding LABEL] [--input auto|jsonl|logfmt|text|regex] [--pattern RE] [--field KEY]... [--strict] [--head N]\n\
               [filter conditions, line and time bounds] [--out PATH [--format csv|tsv|jsonl] [--overwrite]]\n\
               Prints field names and totals. --head previews JSON rows. --out exports all parsed rows.\n\
+              --pattern implies regex input. First match per line must be nonempty, columns from (?<name>...).\n\
               Nested JSON keys use dots. Repeat --field to select and order columns. Values remain strings.\n\
        issues [--encoding LABEL] [--min-level warn|error|fatal] [--group message|exact|fold] [--top N]\n\
               [filter conditions, line and time bounds] [--out report.csv [--overwrite]]\n\

@@ -2,6 +2,8 @@
 //! decimal timestamps and exponents are never round-tripped through f64.
 
 mod json;
+mod pattern;
+pub use pattern::{Parser, MAX_PATTERN_BYTES};
 use regex::Regex;
 use std::collections::HashSet;
 use std::sync::LazyLock;

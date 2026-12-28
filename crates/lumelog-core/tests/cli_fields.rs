@@ -218,3 +218,125 @@ fn wide_logs_need_explicit_csv_columns_but_jsonl_keeps_every_key() {
     assert_eq!(report[0]["more_keys"], false);
     assert!(fs::read_to_string(&target).unwrap().ends_with("300,ok\r\n"));
 }
+
+#[test]
+fn regex_first_match_declares_stable_columns_and_keeps_raw_values() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("诊断.log");
+    let out = tmp.path().join("设备.tsv");
+    let text = "header\r\n\r\n  Ecu%0038(电机)  ECU%9\r\n  ECU%007\r\nother\r\n  ECU%4(=B2)\r\n";
+    let pattern = r"^  ECU%(?<id>[0-9]+)(?:\((?<名称>[^)]+)\))?";
+    for encoding in [Utf8, Utf8Bom, Utf16Le, Utf16Be, Gbk, Gb18030] {
+        let bytes = encode_all(encoding, text).bytes;
+        fs::write(&src, &bytes).unwrap();
+        let lines = ok(
+            &src,
+            &[
+                "--pattern",
+                pattern,
+                "--ignore-case",
+                "--encoding",
+                encoding.as_str(),
+                "--head",
+                "2",
+                "--from-line",
+                "2",
+                "--out",
+                out.to_str().unwrap(),
+                "--overwrite",
+            ],
+        );
+        assert_eq!(lines.len(), 3);
+        assert_eq!(
+            lines[0],
+            serde_json::json!({"line":3,"fields":{"id":"0038","名称":"电机"}})
+        );
+        assert_eq!(
+            lines[1],
+            serde_json::json!({"line":4,"fields":{"id":"007","名称":""}})
+        );
+        assert_eq!(lines[2]["keys"], serde_json::json!(["id", "名称"]));
+        assert_eq!(lines[2]["parsed"], 3);
+        assert_eq!(lines[2]["blank"], 1);
+        assert_eq!(lines[2]["malformed"], 1);
+        assert_eq!(lines[2]["first_error"]["line"], 5);
+        assert_eq!(
+            fs::read_to_string(&out).unwrap(),
+            "\u{feff}原始行号\tid\t名称\r\n3\t0038\t电机\r\n4\t007\t\r\n6\t4\t'=B2\r\n"
+        );
+        assert_eq!(fs::read(&src).unwrap(), bytes);
+    }
+}
+
+#[test]
+fn regex_filters_before_parsing_and_reorders_without_rounding() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("raw.log");
+    let out = tmp.path().join("data.jsonl");
+    fs::write(
+        &src,
+        "irrelevant\n01:02:03 ECU/90071992547409931234:-0.00040 ECU/1:2\n01:02:04 ecu/9:0\n",
+    )
+    .unwrap();
+    let stats = ok(
+        &src,
+        &[
+            "--input",
+            "regex",
+            "--pattern",
+            r"ECU/(?<seq>[0-9]+):(?<v>[-0-9.]+)",
+            "--field",
+            "v",
+            "--field",
+            "seq",
+            "--strict",
+            "--time-format",
+            "clock",
+            "--since",
+            "01:02:03",
+            "--include",
+            "ECU/",
+            "--out",
+            out.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(stats[0]["keys"], serde_json::json!(["v", "seq"]));
+    assert_eq!(stats[0]["parsed"], 1);
+    assert_eq!(
+        fs::read_to_string(out).unwrap(),
+        "{\"line\":2,\"fields\":{\"v\":\"-0.00040\",\"seq\":\"90071992547409931234\"}}\n"
+    );
+    let none = ok(&src, &["--pattern", "(?<id>missing)"]);
+    assert_eq!(none[0]["keys"], serde_json::json!(["id"]));
+    assert_eq!(none[0]["malformed"], 3);
+}
+
+#[test]
+fn regex_diagnostics_protect_existing_files_and_leave_no_stages() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("sample.log");
+    let target = tmp.path().join("report.csv");
+    fs::write(&src, "number=12\nprivate-line\n").unwrap();
+    fs::write(&target, "keep me").unwrap();
+    let pat = r"number=(?<id>[0-9]+)";
+    for (code, extras) in [
+        (2, vec!["--input", "regex"]),
+        (2, vec!["--input", "jsonl", "--pattern", pat]),
+        (2, vec!["--input", "auto", "--pattern", pat]),
+        (2, vec!["--pattern", "(abc)"]),
+        (2, vec!["--pattern", "(?<id>"]),
+        (2, vec!["--pattern", pat, "--field", "missing"]),
+        (2, vec!["--pattern", pat, "--pattern", pat]),
+        (1, vec!["--pattern", pat, "--strict"]),
+        (1, vec!["--pattern", "(?<zero>^)"]),
+        (1, vec!["--pattern", "(?<none>missing)"]),
+    ] {
+        let mut args = vec!["--out", target.to_str().unwrap(), "--overwrite"];
+        args.extend(extras);
+        let result = run(&src, &args);
+        assert_eq!(result.status.code(), Some(code), "{args:?}");
+        assert!(!String::from_utf8_lossy(&result.stderr).contains("private-line"));
+        assert_eq!(fs::read_to_string(&target).unwrap(), "keep me");
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 2);
+    }
+}

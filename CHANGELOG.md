@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-28 — 按自定义正则命名组逐行拆列及单遍导出
+
+**Files:** `crates/lumelog-core/src/{fields.rs,fields/pattern.rs,bin/lumelog.rs,bin/lumelog/fields.rs}`、`crates/lumelog-core/tests/cli_fields.rs`、`README.md`、`docs/features.md`。
+**Why:** 设备自定义行格式也可直接用 `lumelog fields --pattern` 解析。复用编译结果和捕获位置，按原文首次匹配及命名组声明顺序提取，保留空格、前导零及精确小数。支持选列、条件、严格模式、未识别统计和受保护的 CSV、TSV、JSONL 导出。预知列名时一次扫描即可导出。捕获组数量、表达式长度和单行捕获值合计均有限制。
+**验证:** `cargo test --locked --workspace` 731 通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings` 通过。`cargo test --locked -p lumelog-core --test cli_fields` 9 项覆盖六种编码、可选组、精确文本、无效参数和原目标保护。`cargo build --release --locked -p lumelog-core --bin lumelog` 后在 Windows 用 120 万行合成日志实测统计约 1.09 秒、导出约 1.44 秒，逐格核对 1,198,797 条 TSV 记录和 1,203 条未匹配统计。
+
 ## 2026-12-28 — XML 结构校验、保留原始标记的排版与多选区定位
 
 **Files:** `app/frontend/{package.json,package-lock.json}`、`app/frontend/src/{xml-format,xml-format.test,format-plan,format-view,format.worker,formatters,formatters.test,main}.ts`、`README.md`、`docs/features.md`。

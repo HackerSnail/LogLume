@@ -145,6 +145,7 @@ lumelog issues --file ecu.log --min-level error --time-format clock --since 23:5
 lumelog fields --file events.jsonl --input jsonl --head 5
 lumelog fields --file events.jsonl --field level --field ecu.rpm --field msg --out events.tsv
 lumelog fields --file bench.log --input logfmt --include WARN --strict --out warnings.jsonl
+lumelog fields --file bench.log --input regex --pattern "ECU(?<id>[0-9]+) +RPM:(?<rpm>[0-9.]+)" --head 3 --out rpm.tsv
 lumelog diff --file before.log --against after.log --head 10 --out changes.diff
 lumelog diff --file a.log --against b.log --left-range 21:200 --right-range 35:214 --ignore-space --check
 lumelog table --file sensors.csv --head 5
@@ -168,7 +169,9 @@ CRLF 和 LF 视为相同，末行有没有换行仍会比较。`--ignore-case` �
 
 `fields` 可逐行识别 JSON 对象、logfmt 键值对和行首带时间或级别的文本，也可用 `--input` 固定格式。默认只列字段和统计，`--head` 加印样例，`--out` 导出全部解析结果并保留原始行号。重复 `--field` 可指定字段和顺序。嵌套 JSON 用点号分层，键名中的点写作 `\.`，反斜杠写作 `\\`。数组保留为单个值，长编号及小数按原文转成字符串。logfmt 支持双引号、JSON 转义及 `@prefix` 前缀。可复用行查询的筛选和时间范围。
 
-CSV 和 TSV 自动发现全文字段，显式选列或导出 JSONL 时只需扫描一遍。CSV 和 TSV 用 UTF-8 BOM，并保护可能被当作公式的文本。JSONL 每行包含 `line` 和 `fields`，缺失的键省略。空行另计，格式和编码异常默认跳过并报告首行，`--strict` 遇错立即停止。单行限 16 MiB、256 个字段，单个字段名或路径限 256 字节。总字段超过 256 个时可选列或导出 JSONL。
+自定义格式可用 `--pattern`，可省略 `--input regex`。例如 `ECU07 RPM:0012.50` 按上例拆成 `id=07`、`rpm=0012.50`。按 Rust 正则语法写命名捕获组 `(?<字段名>...)`，不支持前后断言或反向引用。匹配原行时保留首尾空白，每行取第一次匹配，可用 `^` 和 `$` 约束整行。未匹配或首次匹配为空按异常行计，可选组未参与时该列留空。`--ignore-case` 同时作用于拆列和原文筛选。表达式限一行、8192 字节、256 个捕获组，单行捕获值合计不超过 16 MiB。
+
+CSV 和 TSV 自动发现全文字段，使用正则、显式选列或导出 JSONL 时只需扫描一遍。CSV 和 TSV 用 UTF-8 BOM，并保护可能被当作公式的文本。JSONL 每行包含 `line` 和 `fields`，缺失的键省略。空行另计，格式和编码异常默认跳过并报告首行，`--strict` 遇错立即停止。单行限 16 MiB、256 个字段，单个字段名或路径限 256 字节。总字段超过 256 个时可选列或导出 JSONL。
 
 `filter` 按行查找。`--include`、`--include-regex` 可以重复，默认要求全部命中，`--any` 改为任一命中。`--exclude`、`--exclude-regex`、从 1 开始的 `--from-line` / `--to-line` 和时间范围也会约束上下文。`--context N` 取前后各 N 行，也可以分别给 `--before` 和 `--after`。重叠只取一次。
 
@@ -372,6 +375,7 @@ lumelog issues --file ecu.log --min-level error --time-format clock --since 23:5
 lumelog fields --file events.jsonl --input jsonl --head 5
 lumelog fields --file events.jsonl --field level --field ecu.rpm --field msg --out events.tsv
 lumelog fields --file bench.log --input logfmt --include WARN --strict --out warnings.jsonl
+lumelog fields --file bench.log --input regex --pattern "ECU(?<id>[0-9]+) +RPM:(?<rpm>[0-9.]+)" --head 3 --out rpm.tsv
 lumelog diff --file before.log --against after.log --head 10 --out changes.diff
 lumelog diff --file a.log --against b.log --left-range 21:200 --right-range 35:214 --ignore-space --check
 lumelog table --file sensors.csv --head 5
@@ -395,7 +399,9 @@ JSONL reports the first match on each line with both paths, one-based line and c
 
 `fields` recognises JSON objects, logfmt key-value pairs and log lines beginning with a timestamp or severity. Use `--input` to require one format. The default output lists keys and totals. Add `--head` for previews or `--out` for all parsed rows with source numbers. Repeat `--field` to select columns in order. Nested object names use dots. Escape literal dots as `\.` and backslashes as `\\`. Arrays stay in one cell. Numbers retain their original spelling as strings. Logfmt supports double quotes, JSON escapes and an optional `@prefix`. Line and time filters apply to the original input.
 
-CSV and TSV discover keys across the whole input. Explicit columns and JSONL exports take one pass. CSV and TSV include a UTF-8 BOM and protect formula-like text. JSONL rows have `line` and `fields`, omitting absent keys. Blank lines count separately. Malformed and undecodable lines are skipped with the first error reported. Use `--strict` to stop on error. Limits are 16 MiB and 256 fields per record, with 256 bytes per key or path. For more than 256 distinct keys across the log, select columns or export JSONL.
+Use `--pattern` for a custom log layout. It implies `--input regex`. The example splits `ECU07 RPM:0012.50` into `id=07` and `rpm=0012.50`. Use Rust regex syntax with named groups such as `(?<rpm>...)`. Lookaround and backreferences are unsupported. The first match on each original, untrimmed line supplies the fields. Anchor with `^` and `$` for full lines. Missing or zero-width matches count as malformed. Optional groups that did not participate produce empty strings. `--ignore-case` applies to both the parser and text filters. Patterns are limited to one line, 8,192 bytes and 256 capture groups. Captured values together may use up to 16 MiB per line.
+
+CSV and TSV discover keys across the whole input. Regex patterns, explicit columns and JSONL exports take one pass. CSV and TSV include a UTF-8 BOM and protect formula-like text. JSONL rows have `line` and `fields`, omitting absent keys. Blank lines count separately. Malformed and undecodable lines are skipped with the first error reported. Use `--strict` to stop on error. Limits are 16 MiB and 256 fields per record, with 256 bytes per key or path. For more than 256 distinct keys across the log, select columns or export JSONL.
 
 `filter` combines repeated `--include` or `--include-regex` clauses with AND, or OR with `--any`. Exclusions (`--exclude` or `--exclude-regex`), one-based `--from-line` / `--to-line` and time bounds also apply to context. Use `--context N` for both directions or `--before` and `--after` separately. Overlapping context is emitted once.
 
