@@ -69,21 +69,24 @@ export function* scanMatches(text: string, re: RegExp): IterableIterator<RegExpE
   yield* text.matchAll(global);
 }
 
-function expansion(match: RegExpExecArray, template: string, budget: number): string {
+/** Replacement keeps JS fallback semantics. Extraction reports a bad
+ * reference so a misspelled group cannot silently produce blank output. */
+export function expansion(match: RegExpExecArray, template: string, budget: number,
+  strict?: { limitMessage: string }): string {
   if (!template.includes("$")) {
-    if (template.length > budget) throw new Error(LIMIT_MESSAGE);
+    if (template.length > budget) throw new Error(strict?.limitMessage ?? LIMIT_MESSAGE);
     return template;
   }
   let pos = 0;
   const pieces: string[] = [];
   const add = (piece: string) => {
     budget -= piece.length;
-    if (budget < 0) throw new Error(LIMIT_MESSAGE);
+    if (budget < 0) throw new Error(strict?.limitMessage ?? LIMIT_MESSAGE);
     pieces.push(piece);
   };
   // JavaScript GetSubstitution, without re-running the expression on an
   // isolated match (which would lose lookaround, captures and context).
-  const tokens = match.groups ? /\$([$&'\x60]|\d{1,2}|<[^>]*>)/g : /\$([$&'\x60]|\d{1,2})/g;
+  const tokens = strict || match.groups ? /\$([$&'\x60]|\d{1,2}|<[^>]*>)/g : /\$([$&'\x60]|\d{1,2})/g;
   for (const token of template.matchAll(tokens)) {
     const start = token.index!;
     add(template.slice(pos, start));
@@ -94,11 +97,16 @@ function expansion(match: RegExpExecArray, template: string, budget: number): st
     else if (ref === "\x60") add(match.input.slice(0, match.index));
     else if (ref === "'") add(match.input.slice(match.index + match[0].length));
     else if (ref.startsWith("<")) {
-      add(match.groups![ref.slice(1, -1)] ?? "");
+      const name = ref.slice(1, -1);
+      if (strict && (!match.groups || !Object.prototype.hasOwnProperty.call(match.groups, name))) {
+        throw new Error(`没有名为「${name}」的捕获组，请检查提取模板`);
+      }
+      add(match.groups?.[name] ?? "");
     } else {
       const n = Number(ref);
       const first = Number(ref[0]);
       if (n && n < match.length) add(match[n] ?? "");
+      else if (strict) throw new Error(`没有第 ${n} 个捕获组，请检查提取模板`);
       else if (first && first < match.length) {
         add(match[first] ?? "");
         add(ref.slice(1));

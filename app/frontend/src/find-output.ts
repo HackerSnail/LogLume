@@ -2,6 +2,7 @@ import type { Text } from "@codemirror/state";
 import type { MatchIndex } from "./find-index";
 import { BOOKMARKS_PER_DOC_MAX } from "./bookmarks-store";
 import { clipboardLine } from "./parser-results";
+import { HitText, HIT_LIMIT_MESSAGE, MAX_HIT_BYTES } from "./hit-text";
 
 /** Zero-based, half-open ordinal ranges. Even "check all" on a very dense
  * search needs just one pair. Captured arrays are immutable during output. */
@@ -63,8 +64,7 @@ export class HitChecks {
 }
 
 export type HitFormat = "matches" | "lines" | "tsv";
-const MAX_BYTES = 16 * 1024 * 1024;
-const tooLong = () => new Error("结果超过 16 MiB，请勾选部分命中或缩小查找范围");
+const tooLong = () => new Error(HIT_LIMIT_MESSAGE);
 
 /** Each original line occurs at most once. A newline belongs to its
  * preceding line. Skip straight over runs that fit on an emitted line,
@@ -99,34 +99,22 @@ export function hitBookmarks(doc: Text, hits: MatchIndex, ranges: HitRanges, exi
 /** Build bounded pieces, never an array containing millions of JS strings.
  * Byte accounting is in UTF-8, including separators and the TSV header. */
 export async function hitOutput(doc: Text, hits: MatchIndex, ranges: HitRanges, mode: HitFormat,
-  signal: AbortSignal, progress?: (n: number) => void, limit = MAX_BYTES) {
+  signal: AbortSignal, progress?: (n: number) => void, limit = MAX_HIT_BYTES, unique = false) {
   signal.throwIfAborted();
-  const encoder = new TextEncoder();
-  const parts: string[] = [];
-  let bytes = 0, count = 0;
-  let buffer = mode === "tsv" ? "行号\t列号\t匹配文本" : "";
-  const flush = () => {
-    bytes += encoder.encode(buffer).length;
-    if (bytes > limit) throw tooLong();
-    parts.push(buffer);
-    buffer = "";
-  };
+  const output = mode === "tsv" ? new HitText(false,limit,"\r\n","行号\t列号\t匹配文本")
+    : new HitText(unique && mode === "matches",limit);
   const append = (from: number, to: number, rows: number) => {
-    if (mode === "tsv") buffer += "\r\n";
-    else if (count) buffer += "\n";
-    if (to - from > limit - bytes - buffer.length) throw tooLong();
+    if (to - from > limit) throw tooLong();
     const value = doc.sliceString(from,to);
     if (mode === "tsv") {
       const line = doc.lineAt(from);
-      buffer += clipboardLine([String(line.number), String(from - line.from + 1), value]);
-    } else buffer += value;
-    count += rows;
-    if (buffer.length >= 64 * 1024) flush();
+      output.append(clipboardLine([String(line.number), String(from - line.from + 1), value]));
+    } else output.append(value, rows);
   };
   let last = performance.now(), checks = 0;
   const due = () => (++checks & 255) === 0 && performance.now() - last >= 10;
   const pause = async () => {
-    progress?.(count);
+    progress?.(output.count);
     await new Promise(resolve => setTimeout(resolve,0));
     signal.throwIfAborted();
     last = performance.now();
@@ -138,7 +126,7 @@ export async function hitOutput(doc: Text, hits: MatchIndex, ranges: HitRanges, 
     }
   } else {
     const n = ranges.reduce((sum,[a,b]) => sum + b - a, 0);
-    if (n * 2 - 1 > limit) throw tooLong();
+    if ((!unique || mode !== "matches") && n * 2 - 1 > limit) throw tooLong();
     for (const [start,end] of ranges) {
       for (let i = start; i < end; i++) {
         const { from, to } = hits.at(i);
@@ -148,7 +136,5 @@ export async function hitOutput(doc: Text, hits: MatchIndex, ranges: HitRanges, 
     }
   }
   signal.throwIfAborted();
-  if (!count) throw new Error("没有可提取的命中");
-  flush();
-  return { text: parts.join(""), count };
+  return output.finish();
 }

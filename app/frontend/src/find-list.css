@@ -13,7 +13,7 @@
   display: flex;
   flex-direction: column;
   flex: 1 1 auto;
-  min-height: min-content;
+  min-height: 0;
   border-top: 1px solid var(--border-soft);
 }
 .ef-tools {
@@ -27,6 +27,22 @@
 .ef-tools :is(button,select) { font: inherit; height: 24px; padding: 0 6px; white-space: nowrap; }
 .ef-tools select { max-width: 100%; }
 .ef-tools [data-hit=stop] { color: var(--danger); }
+.ef-unique, .ef-template, .ef-template label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+.ef-unique { margin-right: 3px; }
+.ef-unique input { margin: 0; }
+.ef-template { padding: 0 8px 5px; flex-wrap: wrap; }
+.ef-template label { flex: 1 1 130px; min-width: 0; }
+.ef-template input {
+  flex: 1;
+  min-width: 0;
+  font: 13px var(--font-mono);
+}
+.ef-template small { width: 100%; white-space: normal; font-size: inherit; color: var(--muted); }
 .ef-target {
   margin-right: auto;
   font-variant-numeric: tabular-nums;
@@ -34,13 +50,20 @@
   white-space: nowrap;
   color: var(--muted);
 }
-.ef-info:not(:empty) { overflow-wrap: anywhere; padding: 0 9px 4px; }
+.ef-info:not(:empty) {
+  flex: none;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  padding: 0 9px 4px;
+  max-height: 7em;
+  overflow: auto;
+}
 .ef-rows {
   flex: 1 1 auto;
   position: relative;
   overflow: hidden auto;
-  height: clamp(84px, 19vh, 208px);
-  min-height: 55px;
+  height: min(var(--ef-content), clamp(84px, 19vh, 208px));
+  min-height: min(var(--ef-content), 55px);
   background: var(--bg);
   border-top: 1px solid var(--border-soft);
   overscroll-behavior: contain;
@@ -101,7 +124,11 @@
   min-width: 2px;
 }
 @container log-find (max-width: 470px) {
-  .ef-tools :is(button,select) { padding-inline: 4px; }
+  .ef-tools { gap: 3px; padding-inline: 5px; }
+  .ef-tools :is(button,select) { padding-inline: 3px; }
+  .ef-tools select { max-width: 115px; }
+  .ef-template small { display: none; }
+  .ef-info:not(:empty) { max-height: 4.4em; }
   .ef-target { padding: 0; }
   .ef-rows b { min-width: 4ch; }
 }

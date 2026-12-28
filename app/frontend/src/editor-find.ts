@@ -240,7 +240,7 @@ export class EditorFindBar {
     const results = this.results = new FindList((index, focus) => {
       this.display(index);
       if (focus) this.view.focus();
-    }, this.actions);
+    }, this.actions, () => ({ inputs: this.inputs(), options: this.options() }));
     const button = this.button("results");
     button.setAttribute("aria-expanded", "true");
     button.setAttribute("aria-controls", results.elementId);
@@ -371,7 +371,7 @@ export class EditorFindBar {
     this.get(".lf-count").hidden = !n;
     this.get(".lf-total").textContent = `/ ${n.toLocaleString()}`;
     this.ordinal.size = Math.min(10, Math.max(3, String(n).length));
-    this.results?.load(this.view.state.doc, this.matches, this.matches?.exact(this.view.state.selection.main));
+    this.results?.load(this.view.state.doc, this.matches, this.matches?.exact(this.view.state.selection.main), this.mode("regex"));
     this.showOrdinal();
     this.button("stop").hidden = !this.job;
     this.get("progress").hidden = !this.job;

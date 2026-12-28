@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-28 — 编辑器按正则捕获组试取、组合字段和精确去重
+
+**Files:** `app/frontend/src/{capture-job,editor-find,editor-find.test,find-capture,find-capture.test,find-capture.worker,find-index,find-list,find-output,hit-text,replacetools}.ts`、`app/frontend/src/find-list.css`、`README.md`、`docs/features.md`。
+**Why:** 从日志多处取值时可直接用编号组、命名组和转义符组成模板，保留原始精度且不替换源文档。单独的 Worker 按原选区和命中位置核对捕获，支持勾选、试取前三项及停止。缺失组、结果全空、超限均不给出部分文件。匹配原文和模板都能按原序去重，按 UTF-8 字节检查实际输出。缩小窄窗预览占用。
+**验证:** `npm --prefix app/frontend run build` 通过，`npm --prefix app/frontend test` 88 个文件、697 项通过。`find-capture.test.ts` 和 `editor-find.test.ts` 覆盖独立选区、前后文、精度、空组、停止、旧位置及去重容量。隔离 Windows WebView2 中试取、勾选、提取草稿和错误组名提示通过。100 万行按组号去重得到 101 个值，完整模板导出 14,999,999 字节逐行核对通过，停止不改测试剪贴板，超 16 MiB 不覆盖目标。440×610 下试取与列表同时可见。
+
 ## 2026-12-28 — 编辑器虚拟查找结果列表、勾选提取与批量书签
 
 **Files:** `app/frontend/src/{editor-find,editor-find.test,find-list,find-output,find-output.test,main}.ts`、`app/frontend/src/find-list.css`、`README.md`、`docs/features.md`。

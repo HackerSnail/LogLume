@@ -56,6 +56,10 @@ export class MatchIndex {
     this.skipped = skipped;
   }
 
+  /** Structured-cloned by postMessage. The original index stays usable
+   * for navigation and selection while a capture job runs. */
+  snapshot(): MatchData { return { words: this.data, skipped: this.skipped }; }
+
   /** Zero-based ordinal. No scan through previous pages. */
   at(index: number): MatchSpan {
     if (!Number.isInteger(index) || index < 0 || index >= this.count) throw new RangeError("命中序号超出范围");

@@ -5,6 +5,7 @@ import { EditorView } from "@codemirror/view";
 import { history, undo } from "@codemirror/commands";
 import { EditorFindBar } from "./editor-find";
 import { indexMatches } from "./find-index";
+import { captureValues, type CaptureRequest } from "./find-capture";
 import { reviewReplacements, type ReplaceRequest } from "./replacetools";
 import type { TextInput } from "./text-job";
 
@@ -31,8 +32,9 @@ afterEach(() => {
 });
 
 function setup(text: string, selected?: EditorSelection) {
-  jobs.run.mockImplementation(async (_start, input: TextInput[], options: ReplaceRequest) => {
+  jobs.run.mockImplementation(async (_start, input: TextInput[], options: ReplaceRequest | CaptureRequest) => {
     const slices = input.map(({ doc, from, to }) => ({ from, text: doc.sliceString(from, to) }));
+    if ("template" in options) return captureValues(slices, options);
     return options.only ? reviewReplacements(slices, options) : indexMatches(slices, options);
   });
   const state = EditorState.create({ doc: text, selection: selected, extensions: [history(), EditorState.allowMultipleSelections.of(true)] });
@@ -273,6 +275,70 @@ describe("editable document find bar", () => {
     type("new");
     await Promise.resolve();
     expect(actions.create).not.toHaveBeenCalled();
+  });
+
+  it("previews the checked groups, deduplicates expanded values and keeps text and scope intact", async () => {
+    const { actions, bar, view, mode, type, done, get, cmd, key } = setup("V=12 V=34 V=12 V=56",
+      EditorSelection.create([EditorSelection.range(0,4), EditorSelection.range(10,19)]));
+    mode("regex");
+    type("(?<=V=)(?<rpm>\\d+)");
+    get<HTMLInputElement>(".lf-scope input").click();
+    bar.step(1);
+    await done();
+    cmd("results").click();
+    const format = get<HTMLSelectElement>(".ef-tools select");
+    expect(format.querySelector<HTMLOptionElement>("[value=template]")?.hidden).toBe(false);
+    format.value = "template";
+    format.dispatchEvent(new Event("change"));
+    const input = get<HTMLInputElement>(".ef-template input");
+    expect(document.activeElement).toBe(input);
+    input.value = "$<rpm>\\t$&";
+    key(input);
+    await vi.waitFor(() => expect(get(".ef-info").textContent).toContain("试取 3 处"));
+    expect(get(".ef-info").textContent).toContain("12⇥12");
+    get<HTMLInputElement>(".ef-unique input").click();
+    get("[data-hit=draft]").click();
+    await vi.waitFor(() => expect(actions.create).toHaveBeenCalledWith("12\t12\n56\t56","捕获组.txt"));
+    expect(get(".ef-info").textContent).toContain("已去除 1");
+    expect(view.state.doc.toString()).toBe("V=12 V=34 V=12 V=56");
+    get("[data-index='2'] .ef-box").click();
+    input.value = "$1";
+    key(input);
+    await vi.waitFor(() => expect(get(".ef-info").textContent).toContain("试取 1 处"));
+    expect(get(".ef-info").textContent).toContain("56");
+    mode("regex");
+    expect(format.value).toBe("matches");
+    expect(get(".ef-template").hidden).toBe(true);
+  });
+
+  it("doesn't publish stale, stopped or invalid capture templates", async () => {
+    const { actions, bar, mode, type, done, get, cmd } = setup("AA 007");
+    mode("regex");
+    type("AA (\\d+)");
+    bar.step(1);
+    await done();
+    cmd("results").click();
+    const format = get<HTMLSelectElement>(".ef-tools select");
+    format.value = "template";
+    format.dispatchEvent(new Event("change"));
+    const input = get<HTMLInputElement>(".ef-template input");
+    input.value = "$<wrong>";
+    get("[data-hit=draft]").click();
+    await vi.waitFor(() => expect(get(".ef-info").textContent).toContain("没有名为"));
+    let resolve!: (v: object) => void;
+    jobs.run.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+    input.value = "$1";
+    get("[data-hit=draft]").click();
+    await vi.waitFor(() => expect(resolve).toBeTypeOf("function"));
+    expect(input.readOnly).toBe(true);
+    const signal = jobs.run.mock.lastCall![3];
+    get("[data-hit=stop]").click();
+    expect(signal.aborted).toBe(true);
+    expect(input.readOnly).toBe(false);
+    resolve({ kind:"text", text:"007", count:1 });
+    await Promise.resolve();
+    expect(actions.create).not.toHaveBeenCalled();
+    expect(get(".ef-info").textContent).toContain("已停止");
   });
 
   it("shows invalid and empty regex results without enabling destructive actions", async () => {

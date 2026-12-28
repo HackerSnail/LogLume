@@ -3,13 +3,15 @@ import { save } from "@tauri-apps/plugin-dialog";
 import { exportText, IpcError } from "./ipc";
 import { changePreview } from "./replace-job";
 import type { MatchIndex } from "./find-index";
+import type { CaptureSource } from "./find-capture";
 import { HitChecks, hitBookmarks, hitOutput, type HitFormat, type HitRanges } from "./find-output";
 import { VirtualScroll } from "./virtualscroll";
 import "./find-list.css";
 
 const HEIGHT = 27;
 let serial = 0;
-type Action = "copy" | "draft" | "export";
+type Action = "copy" | "draft" | "export" | "preview";
+type Output = HitFormat | "template";
 
 export interface FindActions {
   create(text: string, name: string): Promise<boolean>;
@@ -26,12 +28,19 @@ const template = `
       <option value="matches">匹配文本</option>
       <option value="lines">所在行（行号去重）</option>
       <option value="tsv">行列与匹配 TSV</option>
+      <option value="template" hidden>捕获组模板</option>
     </select>
+    <label class="ef-unique" title="完全相同的值只取第一个，区分大小写，最多 20 万个不同值"><input type="checkbox">去重</label>
     <button data-hit="copy" title="复制勾选项，未勾选时复制全部命中">复制</button>
     <button data-hit="draft" title="提取为新文档，保留原文">提取</button>
     <button data-hit="export" title="另存为 UTF-8 文件，最多 16 MiB">导出…</button>
     <button data-hit="marks" title="给匹配所在的原始行添加书签，最多 2,000 条">加书签</button>
     <button data-hit="stop" hidden>停止</button>
+  </div>
+  <div class="ef-template" hidden>
+    <label>模板<input type="text" spellcheck="false" aria-label="提取模板" placeholder="例如 $1\\t$&lt;rpm&gt;"></label>
+    <button data-hit="preview" title="试取前 3 处，显示可用组名（Enter）">试取</button>
+    <small>$1 编号组 · $&lt;名称&gt; 命名组 · $&amp; 整个匹配 · $$ 美元符 · \\t 制表 · \\n 换行</small>
   </div>
   <div class="ef-info" role="status"></div>
   <div class="ef-rows" role="listbox" aria-label="查找结果，空格勾选，回车定位原文" aria-multiselectable="true" tabindex="0"></div>`;
@@ -46,6 +55,9 @@ export class FindList {
   private readonly scroll: VirtualScroll;
   private readonly mode: HTMLSelectElement;
   private readonly info: HTMLElement;
+  private readonly unique: HTMLInputElement;
+  private readonly template: HTMLInputElement;
+  private readonly formatRow: HTMLElement;
   private index = 0;
   private checks = new HitChecks(0);
   private hits?: MatchIndex;
@@ -53,11 +65,33 @@ export class FindList {
   private job?: AbortController;
   private committing = false;
 
-  constructor(private readonly go: (index: number, focus: boolean) => void, private readonly actions?: FindActions) {
+  constructor(private readonly go: (index: number, focus: boolean) => void, private readonly actions?: FindActions,
+    private readonly capture?: () => CaptureSource) {
     this.root.className = "ef-results";
     this.root.innerHTML = template;
     this.mode = this.root.querySelector("select")!;
     this.info = this.root.querySelector(".ef-info")!;
+    this.unique = this.root.querySelector(".ef-unique input")!;
+    this.formatRow = this.root.querySelector(".ef-template")!;
+    this.template = this.formatRow.querySelector("input")!;
+    this.template.value = "$1";
+    this.template.title = this.formatRow.querySelector("small")!.textContent!;
+    this.template.oninput = this.unique.onchange = () => this.tell("");
+    this.template.onkeydown = e => {
+      if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        void this.output("preview");
+      }
+    };
+    this.template.onpaste = e => {
+      const text = e.clipboardData?.getData("text/plain");
+      if (!text || !/[\r\n\t]/.test(text) || this.template.readOnly) return;
+      e.preventDefault();
+      this.template.setRangeText(text.replace(/\r\n?|\n/g, "\\n").replaceAll("\t","\\t"),
+        this.template.selectionStart ?? 0, this.template.selectionEnd ?? 0, "end");
+      this.tell("");
+    };
     this.list = this.root.querySelector(".ef-rows")!;
     this.list.id = this.id;
     this.list.style.setProperty("--ef-height", HEIGHT + "px");
@@ -83,8 +117,12 @@ export class FindList {
     this.button("clear").onclick = () => this.all(false);
     this.button("marks").onclick = () => this.bookmark();
     this.button("stop").onclick = () => this.stop();
-    for (const key of ["copy", "draft", "export"] as const) this.button(key).onclick = () => void this.output(key);
-    this.mode.onchange = () => this.tell("");
+    for (const key of ["copy", "draft", "export", "preview"] as const) this.button(key).onclick = () => void this.output(key);
+    this.mode.onchange = () => {
+      this.tell("");
+      this.update();
+      if (this.mode.value === "template") { this.template.focus(); this.template.select(); }
+    };
     if (!actions) this.button("draft").hidden = this.button("marks").hidden = true;
     this.update();
   }
@@ -97,12 +135,19 @@ export class FindList {
 
   focus(): void { this.list.focus({ preventScroll: true }); }
 
-  load(doc: Text, hits: MatchIndex | undefined, current?: number): void {
+  load(doc: Text, hits: MatchIndex | undefined, current?: number, regex = false): void {
+    const option = this.mode.querySelector<HTMLOptionElement>("[value=template]")!;
+    option.hidden = !regex || !this.capture;
+    if (option.hidden && this.mode.value === "template") {
+      this.mode.value = "matches";
+      this.update();
+    }
     if (this.hits === hits && this.doc === doc) return;
     this.resetJob();
     this.hits = hits;
     this.doc = doc;
     this.checks = new HitChecks(hits?.count ?? 0);
+    this.list.style.setProperty("--ef-content", this.checks.total * HEIGHT + 2 + "px");
     this.index = current ?? 0;
     this.tell("");
     this.update();
@@ -123,6 +168,7 @@ export class FindList {
 
   private tell(text: string, error = false): void {
     this.info.textContent = text;
+    this.info.title = text;
     this.info.classList.toggle("lf-error", error);
   }
 
@@ -130,6 +176,11 @@ export class FindList {
     const { count, total } = this.checks;
     const disabled = !total || !!this.job;
     this.mode.disabled = disabled;
+    this.formatRow.hidden = this.mode.value !== "template";
+    this.template.readOnly = !!this.job;
+    this.unique.disabled = disabled;
+    this.unique.parentElement!.hidden = this.mode.value !== "matches" && this.mode.value !== "template";
+    this.button("preview").disabled = disabled;
     this.button("check").disabled = disabled || count === total;
     this.button("clear").disabled = disabled || !count;
     this.button("stop").hidden = !this.job || this.committing;
@@ -221,18 +272,37 @@ export class FindList {
     } catch (err) { this.tell(String((err as Error).message), true); }
   }
 
-  private async output(action: Action, ranges: HitRanges = this.checks.targets, mode = this.mode.value as HitFormat) {
+  private async output(action: Action, ranges: HitRanges = this.checks.targets, mode = this.mode.value as Output) {
     const { hits, doc } = this;
     if (!hits?.count || !doc || this.job) return;
     const job = this.job = new AbortController();
     const { signal } = job;
-    const name = mode === "tsv" ? "查找结果.tsv" : mode === "lines" ? "命中行.txt" : "匹配文本.txt";
-    this.focus();
+    const name = mode === "tsv" ? "查找结果.tsv" : mode === "lines" ? "命中行.txt" :
+      mode === "template" ? "捕获组.txt" : "匹配文本.txt";
+    const unique = (mode === "matches" || mode === "template") && this.unique.checked;
+    const template = this.template.value;
+    if (action !== "preview" || document.activeElement !== this.template) this.focus();
     this.update();
     this.tell("正在提取…");
     try {
-      const { text, count } = await hitOutput(doc, hits, ranges, mode, signal,
-        n => this.tell(`已提取 ${n.toLocaleString()} ${mode === "lines" ? "行" : "处"}，可随时停止`));
+      let output: { text: string; count: number; skipped?: number };
+      if (mode === "template") {
+        if (!this.capture) throw new Error("请先开启正则查找");
+        const source = this.capture();
+        const { captureJob } = await import("./capture-job");
+        const result = await captureJob(source, hits, ranges, template, unique, action === "preview", signal,
+          (sent,total) => this.tell(sent < total ? `正在准备 ${Math.floor(sent / total * 100)}%` : "正在核对捕获组，可随时停止"));
+        signal.throwIfAborted();
+        if (result.kind === "preview") {
+          this.tell(`${result.groups} · 试取 ${result.samples.length} 处（去重前）\n${result.samples.join("  │  ")}`);
+          return;
+        }
+        output = result;
+      } else {
+        output = await hitOutput(doc, hits, ranges, mode, signal,
+          n => this.tell(`已提取 ${n.toLocaleString()} ${mode === "lines" ? "行" : "处"}，可随时停止`), undefined, unique);
+      }
+      const { text, count, skipped } = output;
       signal.throwIfAborted();
       const target = action === "export" ? await save({ defaultPath: name }) : undefined;
       signal.throwIfAborted();
@@ -246,7 +316,8 @@ export class FindList {
       else throw new Error("请选择有效的导出路径");
       if (this.job !== job) return;
       const actionName = action === "copy" ? "已复制" : action === "draft" ? "已提取" : "已导出";
-      this.tell(`${actionName} ${count.toLocaleString()} ${mode === "lines" ? "行" : "处"}`);
+      this.tell(`${actionName} ${count.toLocaleString()} ${mode === "lines" ? "行" : "处"}` +
+        (skipped ? ` · 已去除 ${skipped.toLocaleString()} 处重复值` : ""));
     } catch (err) {
       if (this.job === job) this.tell(err instanceof IpcError ? err.zh : err instanceof Error ? err.message : String(err), true);
     } finally {
