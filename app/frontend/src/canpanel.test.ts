@@ -136,7 +136,7 @@ describe("CAN frames and statistics", () => {
   });
 
   it("targets the actual DBC position in a sparse signal menu and ignores a replaced store", async () => {
-    const { panel, host, store, key } = setup();
+    const { panel, host, store, key, opts } = setup();
     store.push([{ ...frame(1), lineNumber: 7, signals: [
       { name: "Mode", raw: 1, physical: 1, unit: "" },
       { name: "Speed", raw: 4, physical: 8, unit: "rpm", dbcIndex: 3 },
@@ -148,6 +148,10 @@ describe("CAN frames and statistics", () => {
     const commands = panel.signalActions(host.querySelector<HTMLElement>(".can-signals tbody tr:last-child td")!);
     commands.find(x => x.label.includes("趋势图"))!.run();
     await vi.waitFor(() => expect(document.querySelector<HTMLSelectElement>(".can-trace [name=field]")?.value).toBe("s3"));
+    commands.find(x => x.label.endsWith("有此信号"))!.run();
+    expect(opts.onFilterChange).toHaveBeenLastCalledWith(expect.objectContaining({
+      signalName: "Speed", signalPosition: 4, signalOp: "present",
+    }));
     panel.attachStore(new FrameStore());
     expect(document.querySelector(".can-trace")).toBeNull();
     panel.destroy();
@@ -251,7 +255,7 @@ describe("CAN frames and statistics", () => {
     commands.find(x => x.label.endsWith("原始值相同"))!.run();
     expect(opts.onFilterChange).toHaveBeenLastCalledWith({
       idFrom: 0x108, idTo: 0x108, frameKind: "classic", channel: 1, extended: false, dataHex: "DE",
-      signalName: "Counter", signalRaw: "18446744073709551615", signalOp: "==",
+      signalName: "Counter", signalPosition: 1, signalRaw: "18446744073709551615", signalOp: "==",
     });
     panel.attachStore(new FrameStore());
     commands.find(x => x.label.endsWith("枚举相同"))!.run();
@@ -310,6 +314,31 @@ describe("CAN frames and statistics", () => {
     expect(host.querySelector(".can-row")!.getAttribute("data-line-number")).toBe("43");
     panel.destroy();
   });
+});
+
+it("round-trips a definition number until the message or signal identity is edited", () => {
+  const apply = vi.fn();
+  const bar = new CanFilterBar(apply);
+  const get = (name: string) => bar.element.querySelector<HTMLInputElement>("[name=" + name + "]")!;
+  const filter = { idFrom: 0x123, idTo: 0x123, signalName: "Speed", signalPosition: 3, signalOp: "present" } as const;
+  bar.restore(filter);
+  const more = bar.element.querySelector("button")!;
+  more.click();
+  more.click();
+  expect(get("signalPosition").value).toBe("3");
+  get("channel").value = "1";
+  get("channel").dispatchEvent(new Event("input", { bubbles: true }));
+  expect(bar.commit()).toBe(true);
+  expect(apply).toHaveBeenLastCalledWith({ ...filter, channel: 1 });
+  get("signalPosition").value = "0";
+  expect(bar.commit()).toBe(false);
+  expect(apply).toHaveBeenCalledTimes(1);
+  expect(get("signalPosition").getAttribute("aria-invalid")).toBe("true");
+  for (const key of ["signalName", "idFrom", "idTo", "extended", "msgName"]) {
+    bar.restore(filter);
+    get(key).dispatchEvent(new Event("input", { bubbles: true }));
+    expect(get("signalPosition").value).toBe("");
+  }
 });
 
 it("restores raw, enum, presence and physical controls without leaking old values or operators", () => {

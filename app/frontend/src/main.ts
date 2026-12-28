@@ -2762,18 +2762,21 @@ function replaceDbc(next?: import("./dbc-model").Catalog): boolean {
   if (canJob) invalidateCan(canJob.owner);
   for (const id of canStores.keys()) invalidateCan(id);
   blfView?.store.clear();
-  if (!next) {
-    // A removed database can no longer satisfy any message or signal condition.
-    for (const [key, old] of canFilters) {
-      const filter = { ...old };
+  // Declaration numbers are local to one version of the DBC. Keep the
+  // name on reload, and discard every DBC predicate on removal.
+  for (const [key, old] of canFilters) {
+    if (next && old.signalPosition === undefined) continue;
+    const filter = { ...old };
+    delete filter.signalPosition;
+    if (!next) {
       delete filter.msgName;
       delete filter.signalName;
       delete filter.signalOp;
       delete filter.signalValue;
       delete filter.signalEnum;
       delete filter.signalRaw;
-      canFilters.set(key, filter);
     }
+    canFilters.set(key, filter);
   }
   switchCanView();
   updateDbcBadge();

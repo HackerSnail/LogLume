@@ -40,7 +40,10 @@ export class CanFilterBar {
       ["present", "有此信号"], ["missing", "缺少信号"], ["nonfinite", "物理值无效"],
     ]);
     signalKind.addEventListener("change", () => this.syncSignal());
-    signal.append(this.input("signalName", "信号名称", "信号名称"), signalKind,
+    const position = this.input("signalPosition", "DBC 中的信号定义序号（从 1 开始），留空匹配所有同名定义", "定义序号");
+    position.inputMode = "numeric";
+    const name = this.input("signalName", "信号名称", "信号名称");
+    signal.append(name, position, signalKind,
       this.select("signalOp", "信号比较方式", [">", "<", ">=", "<=", "==", "!="].map((s) => [s, s])),
       this.input("signalValue", "信号值", "值"));
     this.syncSignal();
@@ -53,6 +56,10 @@ export class CanFilterBar {
       this.input("dataHex", "包含数据字节", "数据 DE AD"), this.input("msgName", "消息名称", "消息名称"),
       signal, time,
     );
+    // The position only makes sense in the original message definition.
+    for (const key of ["idFrom", "idTo", "extended", "msgName", "signalName"]) {
+      this.fields.get(key)!.addEventListener("input", () => { position.value = ""; });
+    }
     this.error.className = "can-filter-error";
     this.error.setAttribute("role", "alert");
     this.error.hidden = true;

@@ -104,6 +104,42 @@ describe("applyCanFilter (spec §7.4 view filter)", () => {
 });
 
 describe("exact DBC signal comparisons", () => {
+  it("matches the DBC declaration even when a branch is absent and the decoded array shrinks", () => {
+    const a = sig("Speed", 3);
+    const b = { ...sig("Speed", 8), raw: 4, enumText: "Run", dbcIndex: 2 };
+    const left = frame({ signals: [a] });
+    const right = frame({ signals: [b] });
+    const both = frame({ signals: [a, b] });
+    for (const condition of [{ signalValue: 8 }, { signalEnum: "Run" }, { signalRaw: "4" }]) {
+      const any: CanFilter = { signalName: "Speed", signalOp: "==", ...condition };
+      expect(frameMatches(both, any)).toBe(true);
+      expect(frameMatches(both, { ...any, signalPosition: 1 })).toBe(false);
+      expect(frameMatches(right, { ...any, signalPosition: 3 })).toBe(true);
+      expect(frameMatches(left, { ...any, signalPosition: 3 })).toBe(false);
+    }
+    const third: CanFilter = { signalName: "Speed", signalPosition: 3, signalOp: "present" };
+    expect(frameMatches(left, third)).toBe(false);
+    expect(frameMatches(right, third)).toBe(true);
+    expect(frameMatches(right, { ...third, signalName: "Other" })).toBe(false);
+    expect(frameMatches(left, { ...third, signalOp: "missing" })).toBe(true);
+    expect(frameMatches(right, { ...third, signalOp: "missing" })).toBe(false);
+    const bad = frame({ signals: [a, { ...b, physical: null }] });
+    expect(frameMatches(bad, { ...third, signalOp: "nonfinite" })).toBe(true);
+    expect(frameMatches(bad, { ...third, signalOp: "nonfinite", signalPosition: 1 })).toBe(false);
+  });
+
+  it("only accepts positive integral definition numbers together with a name", () => {
+    const base = { signalKind: "present", signalName: "Speed" };
+    expect(parseCanFilter({ ...base, signalPosition: " 03 " }))
+      .toEqual({ filter: { signalName: "Speed", signalOp: "present", signalPosition: 3 } });
+    expect(parseCanFilter({ ...base, signalPosition: " " }))
+      .toEqual({ filter: { signalName: "Speed", signalOp: "present" } });
+    for (const value of ["0", "-1", "1.5", "NaN", "2x", "0x01", "9007199254740992"]) {
+      expect(parseCanFilter({ ...base, signalPosition: value })).toMatchObject({ field: "signalPosition" });
+    }
+    expect(parseCanFilter({ signalKind: "nonfinite", signalPosition: "1" })).toMatchObject({ field: "signalName" });
+  });
+
   it("accepts signed decimal and signed hexadecimal within the union of i64 and u64", () => {
     expect(signalInteger(" +00001 ")).toBe("1");
     expect(signalInteger("-0x0")).toBe("0");

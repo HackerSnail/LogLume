@@ -409,6 +409,9 @@ pub struct CanFilterJson {
     pub msg_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub signal_name: Option<String>,
+    /// One-based position in the DBC message, independent of multiplexing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub signal_position: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub signal_op: Option<SignalOp>,
     #[serde(skip_serializing_if = "Option::is_none")]

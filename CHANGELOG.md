@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-28 — 同名复用信号按定义筛选并同步导出
+
+**Files:** `app/frontend/src/{canfields,canfilter,canpanel,dbc-model,dbc-browser,main}.ts`、`styles.css`、`{canfilter,canpanel,dbc-model,dbc-browser}.test.ts`、`app/src-tauri/src/{dto,can_export}.rs`、`README.md`、`docs/features.md`。
+**Why:** 从 DBC 浏览器选择 `Speed m1` 时，原先会连同 `Speed m0` 一起选中。现按报文内从 1 开始的定义序号匹配，兼容短帧和复用分支造成的解码位置变化。清空序号可查所有同名定义，任一满足数值或枚举比较即可命中。换库及手动修改报文、信号标识会清掉旧序号。
+**验证:** `cargo test --locked --workspace` 807 通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings` 和 `npm --prefix app/frontend run build` 通过。`vitest run --maxWorkers=3 --minWorkers=1` 99 文件 780 通过。Windows WebView2 用同一日志复现修复前混入第 4 行，修复后面板、CSV、JSONL 均只命中第 5 行，物理值 8。缺少该定义命中第 4 行，清空序号或重载后再解析命中两行。右击两分支分别填入序号 2 和 3。
+
 ## 2026-12-28 — DBC 浏览器、位图、枚举筛选和导入告警原文定位
 
 **Files:** `crates/lumelog-can/src/{dbc,dbc/parse,dbc/parse/types,decode}.rs`、`tests/floats.rs`、`app/src-tauri/src/{dbc_browser,commands,dto,state,lib,menu}.rs`、`app/frontend/src/{dbc-model,dbc-browser,dbc-detail,canpanel,ipc,keymap,main}.ts`、`{dbc-browser,styles}.css`、`{dbc-model,dbc-browser}.test.ts`、`README.md`、`docs/features.md`。

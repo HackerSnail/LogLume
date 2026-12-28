@@ -15,7 +15,7 @@ use lumelog_core::doc::DocFile;
 
 use crate::commands::build_frame_source;
 use crate::input::DocLines;
-use crate::dto::{frame_json_with_message, tidy_can_decimal, CanFilterJson, FrameJson, SignalOp};
+use crate::dto::{frame_json_with_message, tidy_can_decimal, CanFilterJson, FrameJson, SignalOp, SignalValueJson};
 
 /// Keep the seven metadata columns ahead of DBC signals in declaration order.
 const CSV_META: [&str; 7] = [
@@ -246,21 +246,26 @@ pub fn export_can<W: Write>(
 }
 
 fn matches_signal(frame: &FrameJson, f: &CanFilterJson) -> bool {
-    if f.signal_op == Some(SignalOp::NonFinite) {
-        return frame.signals.iter().any(|s| {
-            !s.physical.is_finite() && f.signal_name.as_ref().is_none_or(|name| name == &s.name)
-        });
-    }
-    let (Some(name), Some(op)) = (&f.signal_name, f.signal_op) else {
+    let Some(op) = f.signal_op else { return true };
+    if f.signal_name.is_none() && op != SignalOp::NonFinite {
         return true;
-    };
-    let hit = frame.signals.iter().find(|s| &s.name == name);
-    let Some(signal) = hit else {
-        return op == SignalOp::Missing;
-    };
-    if matches!(op, SignalOp::Present | SignalOp::Missing) {
-        return op == SignalOp::Present;
     }
+    let any = frame.signals.iter().enumerate().any(|(i, s)| {
+        if f.signal_position.is_some_and(|p| p != s.dbc_index.unwrap_or(i) + 1)
+            || f.signal_name.as_ref().is_some_and(|name| name != &s.name)
+        {
+            return false;
+        }
+        match op {
+            SignalOp::NonFinite => !s.physical.is_finite(),
+            SignalOp::Present | SignalOp::Missing => true,
+            _ => signal_comparison(s, f, op),
+        }
+    });
+    if op == SignalOp::Missing { !any } else { any }
+}
+
+fn signal_comparison(signal: &SignalValueJson, f: &CanFilterJson, op: SignalOp) -> bool {
     if let Some(label) = &f.signal_enum {
         return signal.enum_text.as_ref().is_some_and(|text| match op {
             SignalOp::Eq => text == label,
@@ -355,7 +360,6 @@ pub fn frame_matches(fj: &FrameJson, f: &CanFilterJson) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dto::SignalValueJson;
 
     fn sig(name: &str, physical: f64) -> SignalValueJson {
         SignalValueJson {
@@ -435,6 +439,49 @@ mod tests {
         assert!(!frame_matches(&sample, &filter));
         filter.signal_name = Some("B".into());
         assert!(frame_matches(&sample, &filter));
+    }
+
+    #[test]
+    fn repeated_names_use_any_matching_signal_or_the_exact_one_based_definition() {
+        let a = sig("Speed", 3.0);
+        let mut b = sig("Speed", 8.0);
+        b.dbc_index = Some(2);
+        b.raw = 4;
+        b.enum_text = Some("Run".to_string());
+        let both = frame(1, None, None, vec![a.clone(), b.clone()]);
+        let left = frame(1, None, None, vec![a]);
+        let right = frame(1, None, None, vec![b]);
+        let mut filter = CanFilterJson {
+            signal_name: Some("Speed".to_string()),
+            signal_op: Some(SignalOp::Eq),
+            signal_value: Some(8.0),
+            ..f()
+        };
+        assert!(frame_matches(&both, &filter));
+        filter.signal_position = Some(3);
+        assert!(frame_matches(&right, &filter));
+        assert!(!frame_matches(&left, &filter));
+        filter.signal_value = None;
+        filter.signal_raw = Some(crate::dto::RawLimit(4));
+        assert!(frame_matches(&both, &filter));
+        filter.signal_raw = None;
+        filter.signal_enum = Some("Run".into());
+        assert!(frame_matches(&right, &filter));
+        filter.signal_enum = None;
+        filter.signal_op = Some(SignalOp::Missing);
+        assert!(frame_matches(&left, &filter));
+        assert!(!frame_matches(&right, &filter));
+        filter.signal_position = Some(2);
+        assert!(frame_matches(&both, &filter));
+        filter.signal_position = Some(1);
+        assert!(!frame_matches(&left, &filter));
+        let json = serde_json::to_value(&filter).unwrap();
+        assert_eq!(json["signalPosition"], 1);
+        filter.signal_op = Some(SignalOp::NonFinite);
+        let invalid = frame(1, None, None, vec![sig("Speed", 1.0), sig("Speed", f64::INFINITY)]);
+        assert!(!frame_matches(&invalid, &filter));
+        filter.signal_position = Some(2);
+        assert!(frame_matches(&invalid, &filter));
     }
 
     #[test]

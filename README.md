@@ -107,6 +107,8 @@ Windows 需要 10 及以上，这是 Tauri v2 与 WebView2 运行时的最低要
 
 **查 DBC 定义和告警**。从「工控工具 → DBC 浏览器与导入告警」或 `Ctrl+Shift+P` 打开。已导入时也可以点报文面板上的 DBC 文件名。双击报文查看信号，或在「信号」里跨报文搜索，例如 `0x123 rpm`。可按复用、浮点、枚举或超出声明长度分类。详情显示比例、偏移、单位、收发节点和字节位图。格内数字从原始值最低位 0 起，深色格标出 DBC 起始位。
 
+选择信号或枚举筛选报文时，会一起填入该信号在报文中的定义序号（从 1 开始）。比如 `Speed m0` 和 `Speed m1` 共用名称，选 `m1` 后，「有此信号」只保留解码出该定义的帧。「缺少信号」也会找出只解码出 `m0` 的帧。清空「定义序号」即可查所有同名分支，任一同名读数满足比较即可命中。报文详情中右击信号和导出 CSV、JSONL 遵循同一条件。改动 ID、ID 格式、报文名、信号名或重载 DBC 时会清空序号。
+
 点行号打开 DBC 并按导入时的行号定位。在 BLF 视图打开原文将离开当前 BLF。点枚举值复制完整整数，点「筛选」按该原始值替换当前报文条件。告警可搜索和跨页复制。修好并保存文件后点「重新载入」。成功换库会清空旧的报文结果，需要重新解析。导入失败或没有可用报文时保留旧库。移除 DBC 不删除文件。
 
 **查看 CAN 趋势**。在报文或 ID 统计表中选一行，按 `T` 或点击「趋势图」。也可右击信号或直接点击展开区的字节。图中只含打开时已通过筛选的同组帧。可查看 DBC 物理值、字节、DLC 和相邻可见帧的间隔。时间缺失、倒退或全部相同时用组内序号，缺值处断线。
@@ -391,6 +393,8 @@ The report shows microseconds and separates each channel, ID, format and frame k
 For frame-by-frame inspection, open ID statistics (「ID 统计」) after decoding a log. Each channel, ID, ID format and frame type has its own count, mean/min/max interval and clock reversal count. Open any group to inspect frames, return to restore the previous filters, or copy the summary into a spreadsheet. In the frame grid, use ↑/↓ to select a frame, Space to compare bytes with the previous visible frame in its group, and Enter to jump to the source. Channel, frame type and contiguous byte filters such as `DE AD` also apply to CSV and JSONL exports.
 
 **Browse DBC definitions** from Industrial Tools, the command palette (「DBC 浏览器与导入告警」), or the DBC filename in the frame panel. Double-click a message to inspect its signals, or search across messages with terms such as `0x123 rpm`. Filters cover multiplexing, enums, floating-point values and signals that extend beyond the declared payload. The byte layout numbers raw bits from the least significant bit at zero and marks the DBC start bit.
+
+Filtering from a signal, enum or frame detail uses the signal’s one-based position within the message. For example, when `Speed m0` and `Speed m1` share a name, selecting `m1` excludes frames carrying only `m0`. A missing-signal query includes them. Clear the position to compare across all branches. Any matching reading qualifies the frame, including for CSV and JSONL export. Editing the ID, ID format, message or signal name, or reloading the DBC clears that position.
 
 Click a line number to open the source at its imported position. Opening it leaves the BLF view. Click an enum integer to copy it exactly or use 「筛选」 to replace frame filters with that raw value. Search or copy import warnings across pages. Save fixes to disk before choosing 「重新载入」. A successful replacement clears decoded rows for a fresh run. A failed import or one with no usable messages keeps the previous database. Removing a DBC leaves the file intact.
 

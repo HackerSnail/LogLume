@@ -3,7 +3,7 @@
 // simply not applied. All active axes combine with AND. This is the headless,
 // fully-testable half of the filter; the toolbar lives in canfields.ts.
 
-import type { FrameJson } from "./ipc";
+import type { FrameJson, SignalValueJson } from "./ipc";
 
 export type FrameKind = "classic" | "fd" | "remote" | "error";
 
@@ -25,6 +25,8 @@ export interface CanFilter {
   msgName?: string;
   /** Presence checks need just a name. Comparisons have exactly one operand. */
   signalName?: string;
+  /** One-based DBC declaration position. Absence matches across branches. */
+  signalPosition?: number;
   signalOp?: ">" | "<" | ">=" | "<=" | "==" | "!=" | "present" | "missing" | "nonfinite";
   signalValue?: number;
   /** Canonical decimal across the IPC boundary, including unsigned 64-bit values. */
@@ -69,16 +71,23 @@ function compareInteger(a: string, b: string): number {
 }
 
 function matchesSignal(frame: FrameJson, f: CanFilter): boolean {
-  const { signalName, signalOp: op, signalRaw, signalEnum, signalValue } = f;
-  if (op === "nonfinite") {
-    return frame.signals.some(s => (signalName === undefined || s.name === signalName) &&
-      (s.physical == null || !Number.isFinite(s.physical)));
+  const { signalName, signalPosition, signalOp: op } = f;
+  if (!op || (signalName === undefined && op !== "nonfinite")) return true;
+  for (let i = 0; i < frame.signals.length; i++) {
+    const hit = frame.signals[i];
+    if (signalPosition !== undefined && (hit.dbcIndex ?? i) + 1 !== signalPosition) continue;
+    if (signalName !== undefined && hit.name !== signalName) continue;
+    if (op === "missing") return false;
+    if (op === "present") return true;
+    if (op === "nonfinite" ? hit.physical == null || !Number.isFinite(hit.physical) :
+        signalComparison(hit, f, op)) return true;
   }
-  if (signalName === undefined || op === undefined) return true;
-  const hit = frame.signals.find(s => s.name === signalName);
-  if (op === "missing") return !hit;
-  if (!hit) return false;
-  if (op === "present") return true;
+  return op === "missing";
+}
+
+function signalComparison(hit: SignalValueJson, f: CanFilter,
+  op: ">" | "<" | ">=" | "<=" | "==" | "!="): boolean {
+  const { signalRaw, signalEnum, signalValue } = f;
   if (signalEnum !== undefined) {
     if (hit.enumText === undefined) return false;
     return op === "==" ? hit.enumText === signalEnum : op === "!=" && hit.enumText !== signalEnum;
@@ -192,6 +201,14 @@ export function parseCanFilter(values: Record<string, string>): CanFilterResult 
     return { field: "timeToMs", message: "结束时间不能早于起始时间" };
   }
   const name = read("signalName");
+  const position = read("signalPosition");
+  if (position) {
+    if (!/^\d+$/.test(position) || !Number.isSafeInteger(Number(position)) || Number(position) < 1) {
+      return { field: "signalPosition", message: "信号定义序号从 1 开始，留空可匹配全部同名定义" };
+    }
+    if (!name) return { field: "signalName", message: "指定定义序号时请同时填写信号名称" };
+    f.signalPosition = Number(position);
+  }
   const mode = read("signalKind") || "physical";
   if (mode === "nonfinite") {
     if (name) f.signalName = name;

@@ -53,6 +53,7 @@ export function entryFilter(entry: Exclude<Entry, { type: "warnings" }>, value?:
   const filter: CanFilter = { idFrom: id, idTo: id, extended: extended(entry.msg) };
   if (entry.type === "messages") return filter;
   filter.signalName = entry.signal.name;
+  filter.signalPosition = entry.signal.position + 1;
   filter.signalOp = value ? "==" : "present";
   if (value) filter.signalRaw = value.raw;
   return filter;

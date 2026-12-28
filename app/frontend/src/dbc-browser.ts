@@ -61,7 +61,7 @@ const template = `
     <button data-act="all" hidden>复制筛选告警</button>
     <button data-act="copy">复制条目</button>
     <button data-act="inspect">查看信号</button>
-    <button data-act="filter" class="dbc-primary" title="用当前定义的 ID、帧格式和可选的信号名替换报文筛选">筛选报文</button>
+    <button data-act="filter" class="dbc-primary" title="用当前定义的 ID、帧格式和可选的信号定义替换报文筛选">筛选报文</button>
   </footer>`;
 
 const hints = {
@@ -344,7 +344,7 @@ export class DbcBrowser {
     this.btn("inspect").disabled = !row || row.type === "messages" && !row.msg.signalCount;
     this.btn("filter").hidden = warnings || !this.host.active;
     this.btn("filter").disabled = !row;
-    this.btn("filter").textContent = this.mode === "messages" ? "按 ID 筛选报文" : "按信号名筛选";
+    this.btn("filter").textContent = this.mode === "messages" ? "按 ID 筛选报文" : "按信号定义筛选";
   }
 
   private inspect(): void {

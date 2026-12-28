@@ -31,7 +31,7 @@ describe("DBC browser metadata", () => {
     const row: Entry = { type: "signals", msg: ext, signal: sig };
     expect(entryFilter(row).signalOp).toBe("present");
     expect(entryFilter(row, { raw: "18446744073709551615", label: "Top" })).toEqual({
-      idFrom: 291, idTo: 291, extended: true, signalName: "Counter", signalOp: "==", signalRaw: "18446744073709551615",
+      idFrom: 291, idTo: 291, extended: true, signalName: "Counter", signalPosition: 2, signalOp: "==", signalRaw: "18446744073709551615",
     });
     expect(entryText(row)).toContain("18446744073709551615\t'+cmd bad\tECU");
     expect(formula(sig)).toBe("原始值 × 0.5 − 3.5");

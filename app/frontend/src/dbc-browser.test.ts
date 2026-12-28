@@ -70,7 +70,7 @@ describe("DBC browser", () => {
     expect(detail.textContent).toContain("需要 2 字节");
     detail.querySelector<HTMLButtonElement>(".dbc-value button:last-child")!.click();
     expect(host.filter).toHaveBeenCalledWith({ idFrom: 291, idTo: 291, extended: true,
-      signalName: "State", signalOp: "==", signalRaw: raw });
+      signalName: "State", signalPosition: 4, signalOp: "==", signalRaw: raw });
   });
 
   it("drops a late query response after returning to messages", async () => {
