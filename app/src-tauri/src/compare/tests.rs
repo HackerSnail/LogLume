@@ -53,6 +53,43 @@ fn page(start: usize, count: usize, compact: bool, block: Option<usize>) -> Wind
 }
 
 #[test]
+fn selected_blocks_use_unclipped_records_origin_and_insertion_points() {
+    let docs = AppDocs::default();
+    let long = format!("{}差异末尾\n", "🚗".repeat(10_000));
+    let mut left = side(&docs, None, Some("old\nsame\nend\nold tail"));
+    let mut right = side(&docs, None, Some(&format!("{long}same\nnew line\nend\n")));
+    left.first = 120;
+    right.first = 6;
+    let s = make(&docs, req(left, right));
+    let blocks = s.blocks(&[0, 1, 2]).unwrap();
+    assert_eq!(blocks[0].left.text, "old\n");
+    assert_eq!(blocks[0].right.text, long);
+    assert_eq!((blocks[1].left.line, blocks[1].left.count), (122, 0));
+    assert_eq!((blocks[1].right.line, blocks[1].right.count), (8, 1));
+    assert_eq!(blocks[2].left.text, "old tail");
+    assert_eq!(blocks[2].right.line, 10);
+    assert_eq!(blocks[2].right.text, "");
+    for invalid in [&[][..], &[1, 0], &[0, 0], &[3], &vec![0; 10_001]] {
+        assert!(s.blocks(invalid).is_err());
+    }
+    assert_eq!(s.blocks(&[0, 2]).unwrap().len(), 2);
+}
+
+#[test]
+fn refuses_oversized_merges_before_transferring_the_full_text() {
+    let docs = AppDocs::default();
+    let text = "x".repeat(crate::export_file::MAX_TEXT / 2);
+    let s = make(
+        &docs,
+        req(
+            side(&docs, None, Some(&text)),
+            side(&docs, None, Some(&format!("{text}!"))),
+        ),
+    );
+    assert!(s.blocks(&[0]).unwrap_err().message.contains("16 MiB"));
+}
+
+#[test]
 fn unindexed_disk_and_editor_slices_keep_independent_original_line_numbers() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("source.txt");

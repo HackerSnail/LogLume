@@ -3438,6 +3438,12 @@ async function openCompare(other?: number): Promise<void> {
     if (compareDialog || document.querySelector("dialog[open]")) return;
     compareDialog = new CompareDialog({
       active, other, sources: compareSources,
+      editor: id => editors.get(id)?.view,
+      merged: (id, count) => {
+        tabs.activate(id);
+        editors.get(id)?.focus();
+        toastMsg(`合并完成，已更新 ${count.toLocaleString()} 个片段，可一步撤销`);
+      },
       open: async () => {
         const path = await open({ multiple: false, filters: [{ name: "日志/文本", extensions: ["*"] }] });
         if (typeof path !== "string") return;

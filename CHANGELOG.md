@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-28 — 文件对比按处勾选合并与一次撤销
+
+**Files:** `app/frontend/src/{compare-edit,compare-edit.test,compare-list,compare-view,compare.test,ipc,main}.ts`、`compare.css`、`app/src-tauri/src/{compare,compare/blocks,compare/tests,lib}.rs`、`README.md`、`docs/features.md`。
+**Why:** 空格勾选一处或多处完整差异，核对源版本、原始行号、目标片段及可编辑状态后，选择合并方向。一次最多 1 万处、两侧文本合计 16 MiB。按完整行处理增删和缺失的末尾换行，保留范围外的相邻行及未勾选内容。单次编辑操作可撤销，不写磁盘。已保存版本与只读日志不能作为写入目标。
+**验证:** `cargo test --locked --workspace` 725 通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings`、`npm --prefix app/frontend run build` 通过。前端首次全量测试语言加载与助手预览 4 项超时或受影响，定向 47 项、限 3 个 worker 和默认 `npm --prefix app/frontend test` 复跑均通过，全量 609 项。隔离 Windows WebView2 实测双向、只改勾选的首尾两处、取消、一步撤销与重做、已保存版本、窄窗、增删和末尾换行、局部合并保留相邻行、确认中外部改写拒绝旧合并。直接比对两份原始文件字节未改变。未测其他平台。
+
 ## 2026-12-28 — 桌面并排文件对比、差异定位及导出
 
 **Files:** `app/src-tauri/src/{compare,compare/rows,compare/tests,commands,export_file,lib,menu,table}.rs`、`app/frontend/src/{compare-model,compare-list,compare-view,compare.test,ipc,keymap,keymap.test,main}.ts`、`compare.css`、`crates/lumelog-core/src/compare/{align,tests}.rs`、`README.md`、`docs/features.md`。

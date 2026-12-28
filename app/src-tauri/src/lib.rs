@@ -209,6 +209,7 @@ pub fn run() {
             fif::fif_run,
             compare::compare_open,
             compare::compare_rows,
+            compare::compare_blocks,
             compare::compare_output,
             compare::compare_close,
             table::table_open,

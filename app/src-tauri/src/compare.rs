@@ -1,5 +1,6 @@
 //! One modal comparison at a time. Only visible rows and explicitly requested
 //! copies cross IPC. A superseded scan cannot replace a newer comparison.
+mod blocks;
 mod rows;
 #[cfg(test)]
 mod tests;
@@ -397,6 +398,24 @@ pub async fn compare_rows(app: AppHandle, page: rows::Window) -> Result<rows::Pa
         let result = session.page(page)?;
         session.check(&docs, false)?;
         Ok(result)
+    })
+    .await
+    .map_err(worker_error)?
+}
+
+#[tauri::command]
+pub async fn compare_blocks(
+    app: AppHandle,
+    session_id: u64,
+    blocks: Vec<usize>,
+) -> Result<Vec<blocks::Block>, IpcError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let session = app.state::<Sessions>().get(session_id)?;
+        let docs = app.state::<AppDocs>();
+        session.check(&docs, true)?;
+        let edits = session.blocks(&blocks)?;
+        session.check(&docs, true)?;
+        Ok(edits)
     })
     .await
     .map_err(worker_error)?

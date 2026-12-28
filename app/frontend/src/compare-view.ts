@@ -1,5 +1,7 @@
 import { save } from "@tauri-apps/plugin-dialog";
-import { compareOpen, compareOutput, compareClose, IpcError, type CompareInfo, type CompareProgress } from "./ipc";
+import { compareOpen, compareOutput, compareClose, compareBlocks, IpcError, type CompareInfo, type CompareProgress } from "./ipc";
+import type { EditorView } from "@codemirror/view";
+import { MAX_MERGE, applyMerge, chooseDestination, target } from "./compare-edit";
 import { initialKeys, prepareSide, sameSource, sides, type CompareSource, type Side } from "./compare-model";
 import { appendExcerpt, CompareList } from "./compare-list";
 import "./compare.css";
@@ -8,6 +10,8 @@ interface Host {
   active?: number;
   other?: number;
   sources(): CompareSource[];
+  editor(id: number): EditorView | undefined;
+  merged(id: number, edits: number): void;
   open(): Promise<number | undefined>;
   reveal(id: number, line: number, column: number, length: number): void;
   closed(): void;
@@ -51,9 +55,14 @@ const template = `
   <div class="cmp-status" role="status"></div>
   <footer>
     <button data-act="left">定位左侧</button><button data-act="right">定位右侧</button>
+    <div class="cmp-merge-tools">
+      <label title="勾选整处差异，包括此处所有相邻增删行（空格）"><input name="checked" type="checkbox">勾选此处</label>
+      <button data-act="all">全选</button>
+      <button data-act="merge" title="选择目标侧，在编辑器内合并当前或勾选的整处差异">合并…</button>
+    </div>
     <label title="在统一差异中附带相邻行">上下文<input name="context" type="number" value="3" min="0" max="1000">行</label>
-    <button data-act="copy">复制差异</button>
-    <button data-act="export" title="导出 UTF-8 / LF 统一差异文件">导出 .diff…</button>
+    <button data-act="copy" title="复制全部差异，含未勾选项">复制全部差异</button>
+    <button data-act="export" title="导出全部差异，含未勾选项（UTF-8 / LF）">导出 .diff…</button>
   </footer>`;
 
 function message(e: unknown): string {
@@ -71,6 +80,7 @@ export class CompareDialog {
   private pending?: AbortController;
   private picking = false;
   private lastDetail?: object;
+  private readonly checks = new Set<number>();
 
   constructor(private host: Host) {
     const root = this.root;
@@ -79,6 +89,7 @@ export class CompareDialog {
     root.innerHTML = template;
     this.list = new CompareList(this.el(".cmp-list"), {
       changed: () => this.sync(), reveal: side => this.reveal(side),
+      checked: n => this.checks.has(n), check: n => this.check(n),
       failed: e => this.reset(message(e), true),
     });
     const sources = host.sources();
@@ -114,6 +125,12 @@ export class CompareDialog {
     this.action("stop").onclick = () => this.stop();
     this.action("prev").onclick = () => this.list.step(-1);
     this.action("next").onclick = () => this.list.step(1);
+    this.input("checked").onchange = () => {
+      const block = this.list.current?.block;
+      if (block != null) this.check(block);
+    };
+    this.action("all").onclick = () => this.checkAll();
+    this.action("merge").onclick = () => void this.merge();
     this.action("copy").onclick = () => void this.output(false);
     this.action("export").onclick = () => void this.output(true);
     this.action("close").onclick = () => this.close();
@@ -255,6 +272,7 @@ export class CompareDialog {
     this.pending = undefined;
     if (this.info) release(this.info.sessionId);
     this.info = undefined;
+    this.checks.clear();
     this.pair = undefined;
     this.el(".cmp-totals").textContent = "";
     this.list.reset();
@@ -357,6 +375,14 @@ export class CompareDialog {
     this.action("swap").disabled = locked || !canRun;
     for (const key of ["prev", "next"]) this.action(key).disabled = !s?.blocks;
     for (const key of ["copy", "export"]) this.action(key).disabled = !s?.blocks || pending || this.picking;
+    const writable = !!s?.blocks && (!!this.destination("left") || !!this.destination("right"));
+    this.el(".cmp-merge-tools").hidden = !writable;
+    this.input("checked").disabled = locked || row?.block == null;
+    this.input("checked").checked = row?.block != null && this.checks.has(row.block);
+    this.action("all").disabled = locked;
+    this.action("all").textContent = this.checks.size ? "清空" : "全选";
+    this.action("merge").textContent = this.checks.size ? `合并 ${this.checks.size} 处…` : "合并此处…";
+    this.action("merge").disabled = locked || (!this.checks.size && row?.block == null);
     this.input("context").disabled = locked;
     const block = this.input("block");
     block.disabled = !s?.blocks;
@@ -387,6 +413,65 @@ export class CompareDialog {
     if (source.saved) return this.tell("已保存版本没有独立标签，请切换到编辑中的版本后定位");
     this.close();
     this.host.reveal(source.id, cell.line, cell.column, cell.mark ? cell.mark[1] - cell.mark[0] : 0);
+  }
+
+  private destination(side: Side) {
+    const s = this.pair?.[side];
+    return s && !s.saved ? target(this.host.editor(s.id)) : undefined;
+  }
+
+  private check(index: number): void {
+    if (!this.info || index < 0 || index >= this.info.blocks || this.pending || this.picking ||
+        this.el(".cmp-merge-tools").hidden) return;
+    if (this.checks.has(index)) this.checks.delete(index);
+    else if (this.checks.size < MAX_MERGE) this.checks.add(index);
+    else { this.sync(); return this.tell("一次最多合并 10,000 处差异，请分批勾选", true); }
+    this.list.paintChecks();
+    this.sync();
+  }
+
+  private checkAll(): void {
+    if (!this.info || this.pending || this.picking) return;
+    if (this.checks.size) this.checks.clear();
+    else {
+      if (this.info.blocks > MAX_MERGE) return this.tell("差异超过 10,000 处，请缩小范围或分批勾选", true);
+      for (let i = 0; i < this.info.blocks; i++) this.checks.add(i);
+    }
+    this.list.paintChecks();
+    this.sync();
+  }
+
+  private async merge(): Promise<void> {
+    if (this.picking || this.pending || !this.info || !this.pair || !this.valid()) return;
+    const info = this.info;
+    const pair = this.pair;
+    const current = this.list.current?.block;
+    const checked = this.checks.size > 0;
+    const indices = checked ? [...this.checks].sort((a, b) => a - b) : current != null ? [current] : [];
+    if (!indices.length) return;
+    const targets = { left: this.destination("left"), right: this.destination("right") };
+    if (!targets.left && !targets.right) return this.tell("请在一侧选择可编辑的文档", true);
+    this.picking = true;
+    this.sync();
+    this.tell("正在核对完整差异…");
+    try {
+      const blocks = await compareBlocks(info.sessionId, indices);
+      if (this.info !== info || !this.valid()) return;
+      if (blocks.length !== indices.length) throw new Error("差异数据不完整，请重新对比");
+      const dest = await chooseDestination(pair, targets, blocks, checked);
+      if (this.info !== info || !this.valid()) return;
+      if (dest === "cancel") return this.describe();
+      const editor = targets[dest];
+      if (!editor || this.destination(dest)?.view !== editor.view) throw new Error("目标文档已关闭或只读");
+      const edits = applyMerge(editor, dest, blocks);
+      this.close();
+      this.host.merged(pair[dest].id, edits);
+    } catch (e) {
+      if (this.root.isConnected && this.info === info) this.tell(message(e), true);
+    } finally {
+      this.picking = false;
+      if (this.root.isConnected) this.sync();
+    }
   }
 
   private async output(file: boolean): Promise<void> {

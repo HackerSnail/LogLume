@@ -77,7 +77,7 @@ describe("difference navigation", () => {
       if (cmd === "compare_rows") return { start: 0, anchor: 0, rows: [row(0)] };
     });
     const dialog = new CompareDialog({ active: 2, sources: () => [source(1), { ...source(2), revision }],
-      open: vi.fn(), reveal: vi.fn(), closed: vi.fn() });
+      open: vi.fn(), reveal: vi.fn(), editor: vi.fn(), merged: vi.fn(), closed: vi.fn() });
     try {
       const button = (name: string) => document.querySelector<HTMLButtonElement>('[data-act="' + name + '"]')!;
       await vi.waitFor(() => expect(button("copy").disabled).toBe(false));
@@ -121,7 +121,7 @@ describe("difference navigation", () => {
     ipc.invoke.mockImplementation(() => new Promise(resolve => pending.push(resolve)));
     const root = document.createElement("div");
     document.body.append(root);
-    const events = { changed: vi.fn(), failed: vi.fn(), reveal: vi.fn() };
+    const events = { changed: vi.fn(), failed: vi.fn(), reveal: vi.fn(), checked: () => false, check: vi.fn() };
     const grid = new CompareList(root, events);
     const info = { sessionId: 1, blocks: 1, rows: 1, changedRows: 1 } as CompareInfo;
     grid.reset(info);

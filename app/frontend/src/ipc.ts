@@ -2331,6 +2331,13 @@ export interface CompareWindow {
 
 export interface ComparePage { start: number; anchor: number | null; rows: CompareRow[] }
 
+export interface ComparePart { line: number; count: number; text: string }
+export interface CompareBlock { left: ComparePart; right: ComparePart }
+
+export function compareBlocks(sessionId: number, blocks: number[]): Promise<CompareBlock[]> {
+  return call("compare_blocks", { sessionId, blocks });
+}
+
 export function compareOpen(request: CompareRequest, progress: (p: CompareProgress) => void,
   signal?: AbortSignal): Promise<CompareInfo> {
   return runWithProgress("compare_open", { request }, progress, signal);

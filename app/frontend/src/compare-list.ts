@@ -30,6 +30,8 @@ export function appendExcerpt(root: HTMLElement, cell: CompareCell, prefixLimit?
 }
 
 interface Callbacks {
+  checked(index: number): boolean;
+  check(index: number): void;
   changed(): void;
   reveal(side: Side): void;
   failed(e: unknown): void;
@@ -157,6 +159,7 @@ export class CompareList {
     if (!this.length || e.isComposing || e.metaKey || e.ctrlKey || e.altKey) return;
     const page = Math.max(1, Math.floor(this.scroll.height / HEIGHT) - 1);
     switch (e.key) {
+      case " ": if (this.row?.block != null) this.host.check(this.row.block); break;
       case "Enter": this.host.reveal(this.side); break;
       case "ArrowUp": this.choose(this.index - 1, this.side); break;
       case "ArrowDown": this.choose(this.index + 1, this.side); break;
@@ -171,11 +174,21 @@ export class CompareList {
     e.preventDefault();
   }
 
+  paintChecks(): void {
+    for (const item of this.slice.querySelectorAll<HTMLElement>("[data-block]")) {
+      const checked = this.host.checked(Number(item.dataset.block));
+      item.classList.toggle("checked", checked);
+      if (checked) item.setAttribute("aria-description", "已勾选用于合并");
+      else item.removeAttribute("aria-description");
+    }
+  }
+
   private paint(): void {
     this.root.removeAttribute("aria-activedescendant");
     for (const item of this.slice.querySelectorAll<HTMLElement>("[data-index]")) {
       const current = Number(item.dataset.index) === this.index;
       item.setAttribute("aria-selected", String(current));
+      item.classList.toggle("active-block", this.row?.block != null && item.dataset.block === String(this.row.block));
       if (current) this.root.setAttribute("aria-activedescendant", item.id);
       for (const cell of item.children) {
         cell.classList.toggle("picked", current && (cell as HTMLElement).dataset.side === this.side);
@@ -209,6 +222,7 @@ export class CompareList {
       item.setAttribute("role", "option");
       item.setAttribute("aria-posinset", String(i + 1));
       item.setAttribute("aria-setsize", String(this.length));
+      if (row.block !== null) item.dataset.block = String(row.block);
       item.classList.toggle("changed", row.block !== null);
       item.classList.toggle("boundary", this.compact && row.first);
       item.classList.toggle("ignored", row.ignored);
@@ -229,6 +243,7 @@ export class CompareList {
       frag.append(item);
     }
     this.slice.replaceChildren(frag);
+    this.paintChecks();
     this.paint();
   }
 

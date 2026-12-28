@@ -99,6 +99,7 @@
 .cmp-dialog mark:empty { border-left: 2px solid var(--accent); }
 .cmp-dialog code small { font: 11px var(--font-ui); color: var(--cmp-muted); }
 .cmp-list [role=option]:hover { background: var(--hover); }
+.cmp-list .active-block [data-side] > span { background: var(--accent-soft); }
 .cmp-list [aria-selected=true] [data-side] { outline: 1px solid var(--accent); outline-offset: -1px; position: relative; }
 .cmp-list [aria-selected=true] [data-side].picked > span { box-shadow: inset 4px 0 var(--accent); }
 .cmp-detail { max-height: 105px; overflow: auto; background: var(--bg-panel); flex: none; user-select: text; }
@@ -106,7 +107,20 @@
 .cmp-dialog .cmp-status { font-size: 12px; color: var(--cmp-muted); overflow-wrap: anywhere; padding-bottom: 0; }
 .cmp-status.error { color: var(--danger); }
 .cmp-dialog footer { flex-wrap: wrap; }
-.cmp-dialog footer label { margin-left: auto; }
+.cmp-dialog footer > label { margin-left: auto; }
+.cmp-merge-tools { display: flex; align-items: center; gap: 6px; }
+.cmp-merge-tools button[data-act=merge]:enabled { color: var(--accent); border-color: var(--accent); }
+.cmp-list [role=option].checked [data-side=left] { position: relative; }
+.cmp-list [role=option].checked [data-side=left]::before {
+  content: "✓";
+  position: absolute;
+  left: 3px;
+  top: 0;
+  color: var(--accent);
+  font: 700 12px/var(--cmp-row) var(--font-ui);
+}
+#cmp-merge-files { display: grid; gap: 8px; margin-bottom: 14px; overflow-wrap: anywhere; }
+#cmp-merge-files span { display: block; color: var(--muted); font-size: 12px; }
 @media (max-width: 1000px) {
   .cmp-sources { grid-template-columns: minmax(0, 1fr) 34px; gap: 6px; }
   .cmp-sources [data-act=swap] { grid-column: 2; grid-row: 1 / 3; align-self: center; }
@@ -121,7 +135,7 @@
   .cmp-dialog :is(.cmp-nav, .cmp-source, .cmp-totals, footer) { gap: 5px; }
   .cmp-totals span { padding-inline: 4px; }
   .cmp-detail { max-height: 70px; }
-  .cmp-dialog footer label { margin-left: 0; }
+  .cmp-dialog footer > label { margin-left: 0; }
 }
 @media (max-width: 540px) {
   .cmp-dialog { --cmp-gutter: 65px; }
