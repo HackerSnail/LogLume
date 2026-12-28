@@ -254,6 +254,10 @@ pub struct FrameJson {
     pub is_extended: bool,
     pub is_remote: bool,
     pub is_fd: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brs: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub esi: Option<bool>,
     pub error_frame: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub msg_name: Option<String>,
@@ -646,7 +650,7 @@ pub fn frame_json(f: &Frame, db: Option<&Database>) -> FrameJson {
     };
     FrameJson {
         line_number: f.line_number,
-        timestamp_ms: f.timestamp.map(|s| s * 1000.0),
+        timestamp_ms: f.timestamp.map(|s| s * 1000.0).filter(|ms| ms.is_finite()),
         channel: f.channel,
         can_id: f.can_id,
         can_id_hex: format!("0x{:X}", f.can_id),
@@ -655,6 +659,8 @@ pub fn frame_json(f: &Frame, db: Option<&Database>) -> FrameJson {
         is_extended: f.flags.is_extended,
         is_remote: f.flags.is_remote,
         is_fd: f.flags.is_fd,
+        brs: f.flags.is_fd.then_some(f.flags.brs),
+        esi: f.flags.is_fd.then_some(f.flags.esi),
         error_frame: f.flags.is_error_frame,
         msg_name,
         signals,
@@ -733,6 +739,19 @@ mod can_tests {
         assert_eq!(j.timestamp_ms, Some(1500.0));
         assert!(j.signals.is_empty());
         assert_eq!(j.msg_name, None);
+    }
+
+    #[test]
+    fn frame_json_exposes_fd_status_bits_only_for_fd_frames() {
+        let flags = FrameFlags { is_fd: true, brs: true, ..Default::default() };
+        let fd = frame_json(&frame(1, [0; 64], 0, Some(f64::MAX), flags), None);
+        assert_eq!(fd.timestamp_ms, None);
+        let json = serde_json::to_value(fd).unwrap();
+        assert_eq!(json["brs"], true);
+        assert_eq!(json["esi"], false);
+        let classic = frame_json(&frame(1, [0; 64], 0, None, FrameFlags::default()), None);
+        let json = serde_json::to_value(classic).unwrap();
+        assert!(json.get("brs").is_none() && json.get("esi").is_none());
     }
 
     #[test]

@@ -1,4 +1,5 @@
 import type { CanFilter } from "./canfilter";
+import { CAN_REGEX_HINT } from "./can-regex";
 import { FieldError, initialIds, readTiming, type TimingOptions } from "./can-timing-model";
 
 export const layout = `
@@ -21,7 +22,7 @@ export const layout = `
         <small>无需导入 DBC 或预先解析报文</small>
       </div>
       <label class="ct-pattern" hidden>正则表达式
-        <input name="regex" spellcheck="false" placeholder="命名组 ts（秒）、id（十六进制）和 data">
+        <input name="regex" spellcheck="false" placeholder="${CAN_REGEX_HINT}">
       </label>
       <div class="ct-limits">
         <label>周期下限（ms）<input name="lower" inputmode="decimal" placeholder="不限" maxlength="26"></label>
@@ -103,7 +104,7 @@ export function fillScope(form: HTMLFormElement, filter: CanFilter): void {
 export function readForm(form: HTMLFormElement): TimingOptions {
   const entries = Object.fromEntries(new FormData(form)) as Record<string, string>;
   if (entries.format === "regex" && !entries.regex?.trim()) {
-    throw new FieldError("regex", "请填写含 id 和 data 命名组的正则表达式，用 ts 提取秒数");
+    throw new FieldError("regex", CAN_REGEX_HINT);
   }
   return readTiming(entries);
 }

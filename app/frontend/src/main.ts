@@ -22,6 +22,7 @@ import {
   canCancel,
   canDecodeSnippet,
   docLinesAt,
+  docLinePage,
   docSelectionText,
   type RecordSelection,
   exportCsv,
@@ -115,6 +116,8 @@ import { CanPanel, FrameStore } from "./canpanel";
 import { lineInput, StreamJob } from "./lineinput";
 import { CanFilterBar } from "./canfields";
 import { type CanFilter } from "./canfilter";
+import { kindLabel } from "./canseries";
+import { CAN_REGEX_HINT, CAN_REGEX_TITLE, SNIPPET_LIMIT, SNIPPET_TOO_LARGE, snippetLine } from "./can-regex";
 import { TabStrip } from "./tabs";
 import { selectionSize, Statusbar } from "./statusbar";
 import { extOf } from "./encoding-menu";
@@ -1456,7 +1459,10 @@ function buildCanDock(): HTMLElement {
   canRegexRow.style.display = "none";
   canRegexInput = document.createElement("input");
   canRegexInput.type = "text";
-  canRegexInput.placeholder = "命名组 (?<id>...) 与 (?<data>...)";
+  canRegexInput.spellcheck = false;
+  canRegexInput.setAttribute("aria-label", "CAN 报文正则表达式");
+  canRegexInput.placeholder = "命名组 (?<id>...) 和 (?<data>...)";
+  canRegexInput.title = CAN_REGEX_TITLE;
   canRegexInput.addEventListener("input", rememberCanSource);
   canRegexRow.append(document.createTextNode("正则 "), canRegexInput);
 
@@ -1467,7 +1473,7 @@ function buildCanDock(): HTMLElement {
 
   canRunBtn = mkBtn("解析报文", "解码当前文档为报文表格", () => void onCanRunClick());
   canRunBtn.classList.add("can-run");
-  const decodeBtn = mkBtn("识别选中", "把编辑器选中文本识别为一条报文", () => void decodeSelection());
+  const decodeBtn = mkBtn("识别选中", "识别选中文本、光标所在行或只读日志选中行", () => void decodeSelection());
   const timingBtn = mkBtn("周期检查", "扫描日志或 BLF，检查周期和异常间隔", () => void openTiming());
   const blfBtn = mkBtn("打开 BLF…", "打开 Vector BLF 二进制日志（压缩/未压缩）", () => void openBlfFile());
   const csvBtn = mkBtn("导出 CSV", "把当前过滤的报文导出为宽表 CSV", () => void onCanExport("csv"));
@@ -2982,33 +2988,44 @@ async function parseActive(): Promise<void> {
   }
 }
 
-/** Editor-selection → one frame, surfaced as a toast ("识别为报文"). */
+/** Use the document's own source even if the dock is hidden or showing BLF. */
 async function decodeSelection(): Promise<void> {
-  const a = tabs.active();
-  if (!a) {
-    toastMsg("请先打开一个文档");
-    return;
-  }
-  const handle = editors.get(a.info.docId);
-  if (!handle) {
-    toastMsg("只读视图不支持选中文本识别");
-    return;
-  }
-  const sel = handle.view.state.selection.main;
-  const text = handle.view.state.sliceDoc(sel.from, sel.to).trim();
-  if (text === "") {
-    toastMsg("请先在编辑器中选中一行报文");
-    return;
-  }
+  const active = tabs.active()?.info;
+  if (!active) return toastMsg("请先打开一个文档");
+  const { docId, path } = active;
+  const source = canSources.get(docId);
+  const sourceKind = source?.kind ?? (extOf(path) === "asc" ? "asc" : "candump");
+  const regex = sourceKind === "regex" ? source?.regex : undefined;
+  if (sourceKind === "regex" && !regex?.trim()) return toastMsg(CAN_REGEX_HINT);
+  const handle = editors.get(docId);
+  const dbcId = lastDbcId;
   try {
-    // Pass the active source kind so an ASC selection decodes as ASC (mirrors
-    // the dock's `源` select); a regex selection is rejected by the shell with a
-    // clear `source_format` toast rather than silently mis-parsed as candump.
-    const f = await canDecodeSnippet({ text, dbcId: lastDbcId, sourceKind: canSrcSel?.value ?? null });
+    let text: string;
+    if (handle) {
+      const { state } = handle.view;
+      const sel = state.selection.main;
+      const { from, to } = sel.empty ? state.doc.lineAt(sel.from) : sel;
+      if (to - from > SNIPPET_LIMIT) return toastMsg(SNIPPET_TOO_LARGE);
+      text = state.sliceDoc(from, to);
+    } else {
+      const selected = lists.get(docId)?.selectionRanges(1);
+      if (selected?.count !== 1 || !selected.ranges) return toastMsg("请在只读日志中选中一行报文");
+      const record = recordSnapshot(docId, selected.ranges, 1);
+      if (!record) return;
+      const page = await docLinePage(record.selection, 0);
+      if (page.pages > 1) return toastMsg(SNIPPET_TOO_LARGE);
+      text = page.text;
+    }
+    if (tabs.active()?.info.docId !== docId) return;
+    const f = await canDecodeSnippet({ text: snippetLine(text), dbcId, sourceKind, regex });
+    if (tabs.active()?.info.docId !== docId) return;
     const sig = f.signals.length ? `，${f.signals.length} 信号` : "";
-    toastMsg(`报文 ${f.canIdHex}${f.msgName ? " " + f.msgName : ""}：${f.dlc} 字节${sig}`);
+    const length = f.isRemote ? `请求 ${f.dlc} 字节` : `${f.dlc} 字节`;
+    toastMsg(`通道 ${f.channel} · ${kindLabel(f)} ${f.canIdHex}${f.msgName ? " " + f.msgName : ""} · ${length}${sig}`);
   } catch (err) {
-    reportError(err);
+    if (tabs.active()?.info.docId === docId) {
+      toastMsg(err instanceof IpcError ? err.zh : err instanceof Error ? err.message : String(err));
+    }
   }
 }
 

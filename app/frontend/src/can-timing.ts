@@ -1,6 +1,7 @@
 import { open, save } from "@tauri-apps/plugin-dialog";
 import type { CanFilter } from "./canfilter";
 import { IpcError, revealInFolder, type LineInput } from "./ipc";
+import { CAN_REGEX_TITLE } from "./can-regex";
 import { fillScope, layout, readForm } from "./can-timing-form";
 import { FieldError, timing, type Progress, type Query, type TimingSource } from "./can-timing-model";
 import { number } from "./can-timing-grid";
@@ -53,6 +54,7 @@ export class TimingDialog {
     this.path = host.blf?.path;
     this.format = host.doc?.kind ?? "candump";
     this.field("regex").value = host.doc?.regex ?? "";
+    this.field("regex").title = CAN_REGEX_TITLE;
     this.back.className = "ct-return";
     this.back.innerHTML = '<button></button><button aria-label="关闭周期报告" title="关闭周期报告">×</button>';
     this.back.hidden = true;

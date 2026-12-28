@@ -898,14 +898,12 @@ pub(crate) fn validate_source_kind_regex(
     }
 }
 
-/// Build a `FrameSource` over `lines` for the given source kind. `validate_source_kind_regex`
-/// must have run first (the regex is compile-checked there). Created and consumed
-/// entirely on one blocking thread, so the returned `Box<dyn FrameSource>` never
-/// needs to be `Send`. Shared by `can_parse` and the export commands.
+/// Decode snippets, document scans, timing and exports through the same
+/// source. Streaming commands additionally validate before starting their job.
 pub(crate) fn build_frame_source<'a>(
     kind: &str,
     regex: &Option<String>,
-    lines: &'a mut DocLines,
+    lines: impl Iterator<Item = Line> + 'a,
 ) -> Result<Box<dyn FrameSource + 'a>, IpcError> {
     match kind {
         "asc" => Ok(Box::new(AscSource::new(lines))),
@@ -928,6 +926,17 @@ pub(crate) fn build_frame_source<'a>(
 #[cfg(test)]
 mod source_validation_tests {
     use super::*;
+
+    #[test]
+    fn single_line_sources_preserve_whitespace_and_require_the_regex() {
+        let pat = Some(r"^  (?<channel>can\d+) (?<ts_ms>\d+) (?<id>\w+)#(?<data>.*)$".to_string());
+        let line = (1, "  can3 1250 123#FE".to_owned());
+        assert!(build_frame_source("regex", &None, std::iter::once(line.clone())).is_err());
+        let mut source = build_frame_source("regex", &pat, std::iter::once(line)).unwrap();
+        let frame = source.next_frame().unwrap();
+        assert_eq!((frame.channel, frame.can_id, frame.timestamp), (3, 0x123, Some(1.25)));
+        assert_eq!(frame.payload(), &[0xfe]);
+    }
 
     #[test]
     fn candump_and_asc_ok() {
@@ -1094,19 +1103,10 @@ pub fn can_decode_snippet(
     text: String,
     dbc_id: Option<u64>,
     source_kind: Option<String>,
+    regex: Option<String>,
 ) -> Result<FrameJson, IpcError> {
     let kind = source_kind.unwrap_or_else(|| "candump".to_string());
-    let lines = vec![(1u64, text)];
-    let mut src: Box<dyn FrameSource> = match kind.as_str() {
-        "candump" => Box::new(CandumpSource::new(lines.into_iter())),
-        "asc" => Box::new(AscSource::new(lines.into_iter())),
-        other => {
-            return Err(IpcError::new(
-                "source_format",
-                format!("snippet decode supports candump/asc, not '{other}'"),
-            ))
-        }
-    };
+    let mut src = build_frame_source(&kind, &regex, std::iter::once((1, text)))?;
     match src.next_frame() {
         Some(f) => {
             let db = dbc_id.and_then(|i| state.get_dbc(i));

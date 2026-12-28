@@ -33,6 +33,9 @@ const USAGE: &str = "usage:
                      [--min-us N] [--max-us N] [--events N|all] [--out jsonl|csv] [--check]
 
 Use --log - for UTF-8 lines from stdin. BLF requires a file.
+--regex captures: id and data (hex) required. Optional channel, extended, kind
+(classic|fd|remote|error), fd, brs, esi, dlc (RTR only), and one time field:
+ts (seconds), ts_ms, ts_us or ts_ns. Use 0/1 or false/true for flags.
 decode: default preview is 20 frames.
 --out prints all frames unless --limit is given. --limit 0 prints no frames.
 Totals always cover the whole input (stderr for CSV, last line for JSON).
@@ -344,6 +347,9 @@ fn frame_json(f: &Frame, msg: Option<&Message>) -> String {
     }
     if f.flags.is_remote {
         s.push_str(",\"is_remote\":true");
+    }
+    if f.flags.is_error_frame {
+        s.push_str(",\"is_error_frame\":true");
     }
     if f.flags.is_extended {
         s.push_str(",\"is_extended\":true");

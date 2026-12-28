@@ -382,6 +382,8 @@ mod tests {
             is_extended: false,
             is_remote: false,
             is_fd: false,
+            brs: None,
+            esi: None,
             error_frame: false,
             msg_name: msg_name.map(|s| s.to_string()),
             signals,

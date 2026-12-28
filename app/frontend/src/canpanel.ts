@@ -393,6 +393,7 @@ export class CanPanel {
       note += ` · ${dt < 0 ? "时间倒退" : "间隔"} ${this.duration(Math.abs(dt))} ${this.micros ? "µs" : "ms"}`;
     }
     if (before && before.dlc !== f.dlc) note += ` · DLC ${before.dlc} → ${f.dlc}`;
+    if (f.isFd && f.brs !== undefined && f.esi !== undefined) note += ` · BRS ${Number(f.brs)} · ESI ${Number(f.esi)}`;
     box.append(div("can-detail-note", note));
     for (let p = 0; p < f.dataHex.length; p += 2) {
       const byte = f.dataHex.slice(p, p + 2);

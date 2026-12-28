@@ -3266,6 +3266,10 @@ html[data-tauri-platform="mac"] .win-btns {
   padding: 2px 6px;
   color: var(--text);
 }
+.can-regex-row input {
+  width: clamp(23ch, 21vw, 44ch);
+  font-family: var(--font-mono);
+}
 .can-regex-row {
   display: inline-flex;
   align-items: center;

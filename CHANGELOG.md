@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-28 — CAN 正则识别多通道、帧格式和时间单位，单行识别覆盖编辑器和只读日志
+
+**Files:** `crates/lumelog-can/src/{source/regex_source,bin/lumelog-can}.rs`、`tests/regex_fields.rs`、`app/src-tauri/src/{commands,dto,can_export}.rs`、`app/frontend/src/{can-regex,can-regex.test,can-timing-form,can-timing,canpanel,canpanel.test,ipc,main}.ts`、`styles.css`、`README.md`、`docs/features.md`。
+**Why:** 自定义日志一律落在通道 0，低 ID 扩展帧和短 FD 帧会和标准帧混算。增加可选通道、格式、类型、FD 标记、远程请求长度和四种时间单位，冲突行计入跳过，固定 64 字节解码。报文详情和 JSONL 保留 FD 状态位。选中识别共用当前文档的解析器，保持首尾空格，拒绝跨行和只读截断记录。
+**验证:** `cargo test --locked --workspace` 784 通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings`、`npm --prefix app/frontend run build` 通过，`vitest run --maxWorkers=3 --minWorkers=1` 93 文件 742 通过。Windows WebView2 和 README 的 `lumelog-can timing --format regex` 示例均得到 9 帧、5 组、4 个 10,000 µs 间隔、0 异常。逐条对照桌面 JSONL 和输入，核对当前行、选区、205 MiB 只读日志识别，多行及超长行均有提示。
+
 ## 2026-12-28 — 重载语法插件更新所有打开的编辑器，支持中文关键词与加载报告
 
 **Files:** `app/frontend/src/{editor.test,ipc,main,statusbar,statusbar.test,syntax-catalog,syntax-catalog.test,syntax-report}.ts`、`app/frontend/src/styles.css`、`app/src-tauri/src/plugins.rs`、`README.md`、`docs/features.md`。

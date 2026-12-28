@@ -95,6 +95,8 @@ export interface FrameJson {
   isExtended?: boolean;
   isRemote: boolean;
   isFd: boolean;
+  brs?: boolean;
+  esi?: boolean;
   errorFrame: boolean;
   msgName?: string;
   signals: SignalValueJson[];
@@ -266,7 +268,7 @@ const IPC_ERROR_ZH: Record<IpcErrorCode, string> = {
   invalid_config: "配置文件格式错误，设置未保存%s",
   indexing: "文档索引尚未完成，请稍后重试",
   dbc_syntax: "DBC 解析出错%s",
-  bad_regex: "解析正则无效（需含命名组 id/data）%s",
+  bad_regex: "报文正则需含命名组 id、data，时间组最多一个。%s",
   regex_compile: "正则编译失败%s",
   source_format: "日志源格式无法识别%s",
   plugin_not_found: "解析插件不存在（可能已被删除）%s",
@@ -876,11 +878,13 @@ export function canDecodeSnippet(args: {
   text: string;
   dbcId?: number | null;
   sourceKind?: string | null;
+  regex?: string | null;
 }): Promise<FrameJson> {
   return call<FrameJson>("can_decode_snippet", {
     text: args.text,
     dbcId: args.dbcId ?? null,
     sourceKind: args.sourceKind ?? null,
+    regex: args.regex ?? null,
   });
 }
 

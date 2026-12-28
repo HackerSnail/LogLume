@@ -89,6 +89,20 @@ function setup() {
 }
 
 describe("CAN frames and statistics", () => {
+  it("shows the per-frame FD flags without splitting a series when they change", async () => {
+    const { host, store, panel, key } = setup();
+    store.push([{ ...frame(4), isFd: true, brs: false, esi: true },
+      { ...frame(4), isFd: true, brs: true, esi: false, lineNumber: 5 }]);
+    await new Promise(requestAnimationFrame);
+    key("End");
+    key(" ");
+    await new Promise(requestAnimationFrame);
+    const note = host.querySelector(".can-detail-note")!.textContent;
+    expect(note).toContain("上一帧在第 4 行");
+    expect(note).toContain("BRS 1 · ESI 0");
+    panel.destroy();
+  });
+
   it("reveals the last detail cleanly beyond the spacer limit and keeps keyboard selection", async () => {
     const { host, store, panel } = setup();
     const grid = host.querySelector<HTMLElement>(".can-scroll")!;
