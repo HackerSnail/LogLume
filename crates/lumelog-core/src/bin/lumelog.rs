@@ -8,6 +8,7 @@
 //! lumelog search --file PATH --pattern STR [--encoding LABEL] [--regex] [--ignore-case] [--max N]
 //! lumelog find   --dir PATH --pattern STR [--include GLOB] [--exclude GLOB] [--word]
 //! lumelog filter --file PATH [--include TEXT] [--exclude TEXT] [--context N] [--out PATH]
+//! lumelog diff   --file PATH --against PATH [--head N] [--out PATH] [--check]
 //! lumelog fields --file PATH [--input auto|jsonl|logfmt|text] [--field KEY]... [--out PATH]
 //! lumelog issues --file PATH [--min-level warn|error|fatal] [--group message|exact|fold] [--top N]
 //! lumelog table  --file PATH [--where 2:ge:10] [--sort 2] [--head N] [--out PATH]
@@ -16,8 +17,10 @@
 //!
 //! `open` prints a single JSON summary object. `search` prints newline-delimited
 //! JSON (one object per hit, then a stats object). Exit codes: `0` ok, `1` a
-//! runtime/engine error, `2` a usage error (missing/unknown arguments).
+//! runtime/engine error, `2` a usage error, `3` differences with `diff --check`.
 
+#[path = "lumelog/diff.rs"]
+mod diff;
 #[path = "lumelog/fields.rs"]
 mod fields;
 #[path = "lumelog/filter.rs"]
@@ -42,7 +45,7 @@ use lumelog_core::search::{search_stream_capped, Match, Mode, SearchQuery};
 
 use lumelog_core::doc::file::MAX_DOCUMENT_BYTES as SIZE_LIMIT;
 
-const USAGE: &str = "usage: lumelog <open|search|filter|fields|issues|table|save> --file PATH [options]\n\
+const USAGE: &str = "usage: lumelog <open|search|filter|diff|fields|issues|table|save> --file PATH [options]\n\
        lumelog find --dir PATH --pattern STR [--regex] [--ignore-case] [--word] [--encoding LABEL]\n\
               [--include GLOB]... [--exclude GLOB]... [--no-recursive] [--hidden-dirs] [--max N] [--max-mib N]\n\
               JSONL, first hit per line, 1-based lines and UTF-16 columns. Default cap 10000 lines.\n\
@@ -55,6 +58,11 @@ const USAGE: &str = "usage: lumelog <open|search|filter|fields|issues|table|save
               [--time-format iso|clock|epoch_s|epoch_ms] [--time-pattern RE]\n\
               [--since TIME] [--until TIME] [--keep-untimed]\n\
               Prints JSON counts. --out writes original records. Time regex requires (?<ts>...).\n\
+       diff   --against PATH [--encoding LABEL] [--against-encoding LABEL] [--left-range START:END]\n\
+              [--right-range START:END] [--ignore-case] [--ignore-space] [--head N] [--check]\n\
+              [--out PATH [--context N] [--overwrite]]\n\
+              JSON counts and optional change ranges. --out writes UTF-8 LF unified diff.\n\
+              Inclusive 1-based ranges, up to 1 million lines and 64 MiB per side. --check exits 3 if different.\n\
        fields [--encoding LABEL] [--input auto|jsonl|logfmt|text] [--field KEY]... [--strict] [--head N]\n\
               [filter conditions, line and time bounds] [--out PATH [--format csv|tsv|jsonl] [--overwrite]]\n\
               Prints field names and totals. --head previews JSON rows. --out exports all parsed rows.\n\
@@ -80,6 +88,7 @@ const USAGE: &str = "usage: lumelog <open|search|filter|fields|issues|table|save
 enum CliError {
     Usage(String),
     Engine(CoreError),
+    Differences,
 }
 
 impl From<CoreError> for CliError {
@@ -116,6 +125,7 @@ impl Args {
     /// encoding aliases are unaffected — only flag names are checked.
     fn validate(&self) -> Result<(), String> {
         let allowed: &[&str] = match self.sub.as_str() {
+            "diff" => diff::OPTIONS,
             "fields" => fields::OPTIONS,
             "filter" => filter::OPTIONS,
             "find" => find::OPTIONS,
@@ -144,7 +154,8 @@ impl Args {
                 ));
             }
             let switch = matches!(key.as_str(), "line-count" | "regex" | "ignore-case" | "stdin" | "any" | "keep-untimed" | "overwrite"
-                | "strict" | "no-header" | "desc" | "text-sort" | "line-numbers" | "no-bom" | "word" | "no-recursive" | "hidden-dirs");
+                | "strict" | "no-header" | "desc" | "text-sort" | "line-numbers" | "no-bom" | "word" | "no-recursive" | "hidden-dirs"
+                | "check" | "ignore-space");
             if switch && value.is_some() {
                 return Err(format!("--{key} does not take a value"));
             }
@@ -166,7 +177,7 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
     if matches!(argv[0].as_str(), "help" | "-h" | "--help")
-        || (matches!(argv[0].as_str(), "open" | "search" | "find" | "filter" | "fields" | "issues" | "table" | "save")
+        || (matches!(argv[0].as_str(), "open" | "search" | "find" | "filter" | "diff" | "fields" | "issues" | "table" | "save")
             && argv[1..].iter().any(|s| matches!(s.as_str(), "-h" | "--help")))
     {
         print!("{USAGE}");
@@ -188,6 +199,7 @@ fn main() -> ExitCode {
     let result = match args.sub.as_str() {
         "open" => cmd_open(&args, &mut lock),
         "search" => cmd_search(&args, &mut lock),
+        "diff" => diff::run(&args, &mut lock),
         "fields" => fields::run(&args, &mut lock),
         "filter" => filter::run(&args, &mut lock),
         "find" => find::run(&args, &mut lock),
@@ -201,6 +213,7 @@ fn main() -> ExitCode {
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
+        Err(CliError::Differences) => ExitCode::from(3),
         Err(CliError::Usage(msg)) => {
             eprintln!("lumelog: {msg}\n{USAGE}");
             ExitCode::from(2)
@@ -252,19 +265,23 @@ fn is_negative_integer(s: &str) -> bool {
 }
 
 fn open_doc(args: &Args) -> Result<DocFile, CliError> {
+    open_named_doc(args, "file", "encoding")
+}
+
+fn open_named_doc(args: &Args, file: &str, label: &str) -> Result<DocFile, CliError> {
     let path = args
-        .get("file")
-        .ok_or_else(|| CliError::Usage("missing --file".to_string()))?;
+        .get(file)
+        .ok_or_else(|| CliError::Usage(format!("missing --{file}")))?;
     if path.is_empty() {
-        return Err(CliError::Usage("--file must not be empty".to_string()));
+        return Err(CliError::Usage(format!("--{file} must not be empty")));
     }
-    let encoding = args.get("encoding").map(|label| {
+    let encoding = args.get(label).map(|label| {
         EncodingLabel::from_label(label)
             .ok_or_else(|| CliError::Usage(format!("unknown encoding '{label}'")))
     }).transpose()?;
     // Streaming commands derive line numbers while scanning. Skipping the initial index
     // pass also keeps count-only runs independent of the number of lines.
-    let doc = if matches!(args.sub.as_str(), "search" | "filter" | "fields" | "issues" | "table") {
+    let doc = if matches!(args.sub.as_str(), "search" | "filter" | "diff" | "fields" | "issues" | "table") {
         let mut doc = DocFile::open_deferred(Path::new(path), SIZE_LIMIT)?;
         if let Some(label) = encoding {
             doc.set_encoding(label)?;

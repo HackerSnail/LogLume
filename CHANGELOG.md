@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-28 — 两份日志逐行对比、差异检查及统一差异导出
+
+**Files:** `crates/lumelog-core/{src/lib.rs,src/compare.rs,src/compare/{align,unified,tests}.rs,src/bin/lumelog.rs,src/bin/lumelog/{diff,output}.rs,tests/cli_diff.rs}`、`README.md`、`docs/features.md`。
+**Why:** `lumelog diff` 分别指定编码、行范围，统计插入、删除、修改和忽略行。裁掉相同首尾后用有界编辑路径和唯一行锚点对齐，过密的剩余差异整段标出。保留末行换行状态，支持检查退出码、原始行号及 UTF-8 / LF 统一差异。导出检查两份源文件及硬链接，核验源版本后原子发布。每侧最多 100 万行、64 MiB 解码文本。
+**验证:** `cargo test --locked --workspace` 717 通过、1 忽略，含 `compare::tests` 8 项和 `cli_diff` 5 项，随机重复行对照独立最长公共子序列并重建右侧。`cargo clippy --locked --workspace --all-targets -- -D warnings`、`cargo build --locked --release -p lumelog-core --bin lumelog` 通过。Windows 临时目录 75 组随机样本用 `git apply --no-index --unidiff-zero` 回放并比对字节。合成 999999 行中间加一行耗时 0.161 秒，分散修改 1 万行 0.800 秒，开启两项忽略规则 1.446 秒。超过上限报错，限定尾段可比较。未测其他系统。
+
 ## 2026-12-27 — 桌面内置日志转表格、选列与坏行核对
 
 **Files:** `app/src-tauri/src/{commands,menu,parser_export,plugins,plugins/catalog,plugins/builtin,plugins/builtin/tests}.rs`、`app/frontend/src/{main,ipc,ipc-doc.test,parser-fields,parser-fields.test,parser-export,parser-export.test}.ts`、`parser-tools.css`、`README.md`、`docs/features.md`。

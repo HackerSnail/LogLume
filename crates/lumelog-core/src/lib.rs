@@ -1,6 +1,7 @@
 //! LumeLog core engine: line indexing, encoding, chunked decode, search, save.
 //! Pure Rust, no Tauri dependency — reusable from CLI and the app shell.
 
+pub mod compare;
 pub mod doc;
 pub mod csv;
 pub mod encoding;

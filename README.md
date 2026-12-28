@@ -139,12 +139,18 @@ lumelog issues --file ecu.log --min-level error --time-format clock --since 23:5
 lumelog fields --file events.jsonl --input jsonl --head 5
 lumelog fields --file events.jsonl --field level --field ecu.rpm --field msg --out events.tsv
 lumelog fields --file bench.log --input logfmt --include WARN --strict --out warnings.jsonl
+lumelog diff --file before.log --against after.log --head 10 --out changes.diff
+lumelog diff --file a.log --against b.log --left-range 21:200 --right-range 35:214 --ignore-space --check
 lumelog table --file sensors.csv --head 5
 lumelog table --file sensors.csv --where "2:equals:CAN1" --where "4:ge:90" --sort 4 --desc --columns 1,4,5 --line-numbers --out hot.tsv
 lumelog-can decode --log bus.log --format candump --out csv --limit 100 > sample.csv
 lumelog-can decode --log bench.blf --format blf --dbc bench.dbc --out jsonl > frames.jsonl
 lumelog-can decode --log - --format candump --limit 0 < bus.log
 ```
+
+`diff` 按行比较两份文本，`--encoding` 和 `--against-encoding` 可分别指定编码。两侧范围从 1 开始，含结束行，`20:` 表示从第 20 行到末尾，`20` 只取一行。默认输出 JSON 统计，`--head N` 在统计前列出前 N 处的起始行和行数。行数为 0 时，行号指插入位置。`--check` 在存在差异时以 3 退出。
+
+CRLF 和 LF 视为相同，末行有没有换行仍会比较。`--ignore-case` 按小写比较，`--ignore-space` 忽略首尾空白并合并连续空白。`ignored` 是按规则视为相同的行数，已包含在 `unchanged` 内。`--out` 导出 UTF-8 / LF 统一差异，默认上下文 3 行，可用 `--context N` 调整。差异文件只包含选定范围和规则下的改动，旧编码及 CRLF 原件需先转换再应用。每侧限 100 万行、64 MiB 解码文本。`coarse` 为真表示部分差异过于密集，已整段列出，可缩小范围再比。
 
 `search` 按文档编码分块匹配，支持 UTF-16 大小端和 GBK 等编码的中文正则。输出行号和行内原文件字节偏移从 0 开始，长度按源文件字节计算。`--max 0` 只计数，`--pattern=-ERR` 可查以短横线开头的内容。跨窗口正则保留 64 KiB 解码文本，超过这个跨度的跨块匹配可能遗漏。
 
@@ -351,12 +357,18 @@ lumelog issues --file ecu.log --min-level error --time-format clock --since 23:5
 lumelog fields --file events.jsonl --input jsonl --head 5
 lumelog fields --file events.jsonl --field level --field ecu.rpm --field msg --out events.tsv
 lumelog fields --file bench.log --input logfmt --include WARN --strict --out warnings.jsonl
+lumelog diff --file before.log --against after.log --head 10 --out changes.diff
+lumelog diff --file a.log --against b.log --left-range 21:200 --right-range 35:214 --ignore-space --check
 lumelog table --file sensors.csv --head 5
 lumelog table --file sensors.csv --where "2:equals:CAN1" --where "4:ge:90" --sort 4 --desc --columns 1,4,5 --line-numbers --out hot.tsv
 lumelog-can decode --log bus.log --format candump --out csv --limit 100 > sample.csv
 lumelog-can decode --log bench.blf --format blf --dbc bench.dbc --out jsonl > frames.jsonl
 lumelog-can decode --log - --format candump --limit 0 < bus.log
 ```
+
+`diff` compares two decoded files. Force the encodings separately with `--encoding` and `--against-encoding`. Ranges are one-based and inclusive. Use `20:` for the rest of a file or `20` for a single line. `--head N` lists the first N change ranges before the JSON totals. A zero count marks an insertion point. `--check` exits with 3 on differences.
+
+LF and CRLF compare equal. A missing final newline still counts. `--ignore-case` compares lowercase text and `--ignore-space` trims and collapses whitespace. The `ignored` count is included in `unchanged`. `--out` writes a unified diff with three context lines by default (`--context N`). The patch describes the selected ranges and excludes ignored edits. Convert legacy or CRLF originals to UTF-8 with LF before applying. Each side is limited to one million lines and 64 MiB of decoded text. If `coarse` is true, some dense changes are shown as whole blocks. Narrow the range for a finer comparison.
 
 `search` matches decoded text in windows, including regexes over UTF-16 and legacy encodings. Line numbers and byte offsets within lines start at zero. Offsets and lengths refer to the original bytes. Use `--max 0` to count only and `--pattern=-ERR` for a leading dash. Regex matches spanning more than the 64 KiB decoded overlap may be missed at a window boundary.
 

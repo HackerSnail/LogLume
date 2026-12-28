@@ -17,13 +17,22 @@ pub(super) fn validate(args: &Args) -> Result<(), CliError> {
 
 /// Capture the target before scanning, even if opening a staged file can wait.
 pub(super) fn prepare(args: &Args, source: &Path) -> Result<Option<OutputTarget>, CliError> {
+    prepare_sources(args, &[source])
+}
+
+pub(super) fn prepare_sources(
+    args: &Args,
+    sources: &[&Path],
+) -> Result<Option<OutputTarget>, CliError> {
     let Some(path) = args.get("out").map(Path::new) else {
         return Ok(None);
     };
     let target = OutputTarget::prepare(path)?;
     if target.disk_meta().is_some() {
-        if same_file::is_same_file(source, path)? {
-            return Err(CliError::Usage("--out refers to the input file".into()));
+        for source in sources {
+            if same_file::is_same_file(source, path)? {
+                return Err(CliError::Usage("--out refers to the input file".into()));
+            }
         }
         if !args.has("overwrite") {
             return Err(CliError::Usage(
