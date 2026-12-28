@@ -2,8 +2,9 @@ import { isolateHistory } from "@codemirror/commands";
 import { EditorView } from "@codemirror/view";
 import { runTextJob } from "./text-job";
 import { selectionInputs } from "./replace-job";
-import type { JsonCommand, JsonIssue, JsonPlan } from "./json-format";
-import JsonWorker from "./json-format.worker?worker&inline";
+import type { JsonCommand } from "./json-format";
+import type { FormatIssue, FormatPlan } from "./format-plan";
+import FormatWorker from "./format.worker?worker&inline";
 import "./format-view.css";
 
 interface Host {
@@ -63,7 +64,7 @@ export class FormatBar {
     return !this.abort.signal.aborted && this.host.current() && this.host.view.state.doc === this.doc;
   }
 
-  async run(kind: JsonCommand): Promise<void> {
+  async run(kind: JsonCommand | "sql"): Promise<void> {
     const { view, notify } = this.host;
     const input = selectionInputs(view.state);
     if (!input.length && this.selection.ranges.length > 1) {
@@ -74,12 +75,12 @@ export class FormatBar {
     const scope = input.length ? `${input.length} 个选区` : "全文";
     if (!input.length) input.push({ doc: this.doc, from: 0, to: this.doc.length });
     const check = kind.endsWith("-check");
-    const label = kind.startsWith("jsonl") ? "JSON Lines" : "JSON";
-    const action = check ? "校验" : kind === "json" ? "格式化" : "压缩";
+    const label = kind === "sql" ? "SQL" : kind.startsWith("jsonl") ? "JSON Lines" : "JSON";
+    const action = check ? "校验" : kind === "sql" ? "排版" : kind === "json" ? "格式化" : "压缩";
     this.reveal = setTimeout(() => { this.root.hidden = false; }, 150);
     try {
       const options = { kind, anchors: check ? [] : this.host.anchors() };
-      const plan = await runTextJob<typeof options, JsonPlan>(() => new JsonWorker(), input, options, this.abort.signal,
+      const plan = await runTextJob<typeof options, FormatPlan>(() => new FormatWorker(), input, options, this.abort.signal,
         (sent, total) => {
           const status = sent < total ? `正在准备 ${Math.floor(sent / total * 100)}%` : `正在${action} ${label}`;
           this.note.textContent = `${scope} · ${status}`;
@@ -103,20 +104,21 @@ export class FormatBar {
       view.focus();
       notify(`已${action} ${count} 条 ${label}，可一步撤销`);
     } catch (e) {
-      if (!this.abort.signal.aborted) notify(e instanceof Error ? e.message : String(e));
+      if (!(e instanceof DOMException && e.name === "AbortError")) notify(e instanceof Error ? e.message : String(e));
       this.close();
     }
   }
 
-  private problems({ issues, invalid, records }: JsonPlan, label: string): void {
+  private problems({ issues, invalid, records }: FormatPlan, label: string): void {
     clearTimeout(this.reveal);
     const view = this.host.view;
-    const describe = ({ at, message }: JsonIssue) => {
+    const describe = ({ at, message }: FormatIssue) => {
       const line = this.doc.lineAt(at);
       return `第 ${line.number} 行第 ${at - line.from + 1} 列 · ${message}`;
     };
     const limit = invalid > issues.length ? `，列出前 ${issues.length} 条` : "";
-    const summary = `${label} · ${records.toLocaleString()} 条中有 ${invalid.toLocaleString()} 条无效${limit}`;
+    const reason = label === "SQL" ? "无法处理" : "无效";
+    const summary = `${label} · ${records.toLocaleString()} 条中有 ${invalid.toLocaleString()} 条${reason}${limit}`;
     let index = 0;
     const jump = (step: number) => {
       if (!this.current()) { this.close(); return; }

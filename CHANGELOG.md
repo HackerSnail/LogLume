@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-28 — SQL 排版保留注释边界、引用文本、参数与批次
+
+**Files:** `app/frontend/src/{format-plan,format.worker,format-view,format-view.test,formatters,formatters.test,json-format,json-format.test,sql-format,sql-format.test,main}.ts`、移除原 `json-format.worker.ts`、`README.md`、`docs/features.md`。
+**Why:** 防止把 `--` 后一行拼入注释、拆开带前缀字面量、误改引用标识符或参数。保留普通引号、方括号、反引号、美元引用、q 引用和嵌套注释。子查询缩进，保留函数参数。复用本地后台任务、按段核对、可停止、定位和单次撤销，遇到歧义或未闭合内容时不提交局部修改。
+**验证:** `npm --prefix app/frontend run build` 通过，`npm --prefix app/frontend test` 82 个文件、650 项通过。用 Python 内存 SQLite 比较 1,507 条本地生成的查询，排版前后各行结果一致、重复排版稳定。隔离 Windows WebView2 验证注释后的 WHERE、带前缀字面量、命名参数、子查询、未闭合引号定位、选区单独处理和撤销。其他方言仅词法保留测试，未连接数据库服务。
+
 ## 2026-12-28 — JSON 精确格式化与 JSON Lines 逐行压缩、校验和定位
 
 **Files:** `app/frontend/src/{json-format,json-format.worker,json-format.test,format-view,format-view.test,formatters,main,navigation}.ts`、`format-view.css`、`README.md`、`docs/features.md`。

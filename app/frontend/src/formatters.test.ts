@@ -54,7 +54,8 @@ describe("SQL", () => {
         "SELECT a,",
         "b",
         "FROM t",
-        "WHERE a = 'keep lower From' -- note: select /* order by nothing */",
+        "WHERE a = 'keep lower From' -- note: select",
+        "/* order by nothing */",
       ].join("\n"),
     );
   });

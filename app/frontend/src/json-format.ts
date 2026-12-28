@@ -1,72 +1,9 @@
 import type { TextSlice } from "./text-job";
-import type { Replacement } from "./replacetools";
+import { formattedText, Layout, MAX_ISSUES, OUTPUT_GROWTH, SyntaxIssue, type FormatPlan } from "./format-plan";
 
 export type JsonCommand = "json" | "json-min" | "json-check" | "jsonl-check" | "jsonl-min";
-export interface JsonIssue { at: number; message: string }
-export interface JsonPlan {
-  records: number;
-  invalid: number;
-  issues: JsonIssue[];
-  changes: Replacement[];
-}
-
-const MAX_ISSUES = 1000;
-const OUTPUT_GROWTH = 64 * 1024 * 1024;
 const isSpace = (c: string) => c === " " || c === "\n" || c === "\r" || c === "\t";
 const digit = (c: string) => c >= "0" && c <= "9";
-
-class SyntaxIssue {
-  constructor(readonly at: number, readonly message: string) {}
-}
-
-/** Keep edits on whitespace boundaries to map selections and bookmarks.
- * For dense changes, coalesce later edits into bounded runs so the UI does
- * not have to deserialize a separate object for every space in a large file. */
-class Layout {
-  private pending: string[] = [];
-  private start = 0;
-  private last = 0;
-  private span = 0;
-  private base = 0;
-  private text = "";
-  private growth = 0;
-
-  private anchor = 0;
-
-  constructor(readonly changes: Replacement[], private limit: number, private anchors: number[]) {}
-
-  begin(part: TextSlice): void {
-    this.flush();
-    this.text = part.text;
-    this.base = part.from;
-  }
-
-  gap(from: number, to: number, insert: string): void {
-    if (to - from === insert.length && this.text.startsWith(insert, from)) return;
-    this.growth += insert.length - (to - from);
-    if (this.growth > this.limit) throw new Error("缩进后文本增长超过 67,108,864 个 UTF-16 码元，请缩小选区");
-    if (this.changes.length < 8192) {
-      this.changes.push({ from: this.base + from, to: this.base + to, insert });
-      return;
-    }
-    if (this.pending.length && (from - this.last > 4096 || this.span > 32768 || to - this.start > 65536 ||
-        this.anchors[this.anchor] <= this.base + to)) this.flush();
-    if (!this.pending.length) {
-      this.start = from;
-      while (this.anchors[this.anchor] < this.base + from) this.anchor++;
-    } else this.pending.push(this.text.slice(this.last, from));
-    this.pending.push(insert);
-    this.last = to;
-    this.span += insert.length;
-  }
-
-  flush(): void {
-    if (!this.pending.length) return;
-    this.changes.push({ from: this.base + this.start, to: this.base + this.last, insert: this.pending.join("") });
-    this.pending = [];
-    this.span = 0;
-  }
-}
 
 function stringEnd(text: string, i: number, end: number): number {
   while (++i < end) {
@@ -124,7 +61,7 @@ function parse(text: string, pos: number, end: number, pretty: boolean, layout?:
     const closing = depth === 0 ? "" : (stack[top >>> 5] & (1 << (top & 31))) ? "}" : "]";
     if (phase === "after" && !closing) {
       if (c) throw new SyntaxIssue(i, "根值之后还有多余内容");
-      layout?.gap(previous, end, end > pos && text[end - 1] === "\n" ? "\n" : "");
+      layout?.edit(previous, end, end > pos && text[end - 1] === "\n" ? "\n" : "");
       return;
     }
     if (!c) {
@@ -134,33 +71,33 @@ function parse(text: string, pos: number, end: number, pretty: boolean, layout?:
     }
     if (phase === "colon") {
       if (c !== ":") throw new SyntaxIssue(i, "字段名后需要冒号");
-      layout?.gap(previous, i, "");
+      layout?.edit(previous, i, "");
       i++;
       phase = "value";
       continue;
     }
     if ((phase === "object" || phase === "array" || phase === "after") && c === closing) {
       depth--;
-      layout?.gap(previous, i, phase === "after" ? newline() : "");
+      layout?.edit(previous, i, phase === "after" ? newline() : "");
       i++;
       phase = "after";
       continue;
     }
     if (phase === "after") {
       if (c !== ",") throw new SyntaxIssue(i, `需要逗号或 ${closing}`);
-      layout?.gap(previous, i, "");
+      layout?.edit(previous, i, "");
       i++;
       phase = closing === "}" ? "key" : "item";
       continue;
     }
     if (phase === "object" || phase === "key") {
       if (c !== '"') throw new SyntaxIssue(i, "对象字段名需要双引号");
-      layout?.gap(previous, i, newline());
+      layout?.edit(previous, i, newline());
       i = stringEnd(text, i, end);
       phase = "colon";
       continue;
     }
-    layout?.gap(previous, i, phase === "value" ? (pretty && depth ? " " : "") : newline());
+    layout?.edit(previous, i, phase === "value" ? (pretty && depth ? " " : "") : newline());
     if (c === "[" || c === "{") {
       const word = depth >>> 5, bit = 1 << (depth & 31);
       stack[word] = c === "{" ? (stack[word] | bit) : (stack[word] & ~bit);
@@ -185,8 +122,8 @@ function parse(text: string, pos: number, end: number, pretty: boolean, layout?:
 
 /** Each nonblank JSON Lines record is independent. All selected ranges
  * must succeed before any changes can be applied to the document. */
-export function jsonPlan(input: Iterable<TextSlice>, kind: JsonCommand, growth = OUTPUT_GROWTH, anchors: number[] = []): JsonPlan {
-  const result: JsonPlan = { changes: [], issues: [], records: 0, invalid: 0 };
+export function jsonPlan(input: Iterable<TextSlice>, kind: JsonCommand, growth = OUTPUT_GROWTH, anchors: number[] = []): FormatPlan {
+  const result: FormatPlan = { changes: [], issues: [], records: 0, invalid: 0 };
   const lines = kind.startsWith("jsonl");
   let writer = kind.endsWith("-check") ? undefined : new Layout(result.changes, growth, [...anchors].sort((a, b) => a - b));
   let previous = 0;
@@ -228,14 +165,7 @@ export function jsonText(text: string, kind: JsonCommand) {
       const { at, message } = issues[0];
       return { ok: false as const, error: `JSON 无效，位置 ${at + 1}，${message}` };
     }
-    let from = 0;
-    const out: string[] = [];
-    for (const c of changes) {
-      out.push(text.slice(from, c.from), c.insert);
-      from = c.to;
-    }
-    out.push(text.slice(from));
-    return { ok: true as const, text: out.join("") };
+    return { ok: true as const, text: formattedText(text, changes) };
   } catch (e) {
     return { ok: false as const, error: e instanceof Error ? e.message : String(e) };
   }

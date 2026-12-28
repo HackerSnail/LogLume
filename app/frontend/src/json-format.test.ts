@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { jsonPlan, jsonText, type JsonPlan } from "./json-format";
+import { jsonPlan, jsonText } from "./json-format";
+import type { FormatPlan } from "./format-plan";
 
-function apply(text: string, plan: JsonPlan): string {
+function apply(text: string, plan: FormatPlan): string {
   const pieces: string[] = [];
   let i = 0;
   for (const { from, to, insert } of plan.changes) {

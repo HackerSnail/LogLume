@@ -4,7 +4,8 @@ import { EditorSelection, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { history, undo } from "@codemirror/commands";
 import { FormatBar } from "./format-view";
-import { jsonPlan, type JsonCommand, type JsonPlan } from "./json-format";
+import { jsonPlan, type JsonCommand } from "./json-format";
+import type { FormatPlan } from "./format-plan";
 import type { TextInput } from "./text-job";
 
 const jobs = vi.hoisted(() => vi.fn());
@@ -59,7 +60,7 @@ describe("formatting a captured document", () => {
 
   it.each(["stop", "edit", "change selection", "switch tab"])("ignores late results after %s", async what => {
     const { view, panel, host, button } = setup("[ 1 ]");
-    let finish!: (plan: JsonPlan) => void;
+    let finish!: (plan: FormatPlan) => void;
     jobs.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
     const task = panel.run("json-min");
     if (what === "stop") button("close").click();

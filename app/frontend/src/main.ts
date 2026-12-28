@@ -138,7 +138,7 @@ import { showContextMenu, type CtxRow } from "./contextmenu";
 import { editorClipboardRows, fieldClipboardRows } from "./clipboard";
 import { isLogDocument } from "./docKind";
 import { BOOKMARK_LIMIT_MESSAGE, parseBookmarkStore, serializeBookmarkStore, type BookmarkStore } from "./bookmarks-store";
-import { formatSql, formatXml, type FormatResult } from "./formatters";
+import { formatXml } from "./formatters";
 import type { JsonCommand } from "./json-format";
 import { macroForAccel, parseMacroBindings, serializeMacroBindings, type MacroBindings } from "./macrokeys";
 import { ClosedFiles, historyKey, parseSession, serializeSession, type FileLocation } from "./session";
@@ -3042,7 +3042,7 @@ function applyFormatter(kind: JsonCommand | "xml" | "sql"): void {
   formatBar?.close();
   h.focus();
   const request = ++formatRequest;
-  if (kind !== "xml" && kind !== "sql") {
+  if (kind !== "xml") {
     const { doc, selection } = h.view.state;
     const current = () => request === formatRequest && activeEditor() === h && h.view.state.doc === doc &&
       !document.querySelector("dialog[open], .palette-overlay, .modal-3way");
@@ -3066,15 +3066,13 @@ function applyFormatter(kind: JsonCommand | "xml" | "sql"): void {
     toastMsg("选区为空");
     return;
   }
-  let r: FormatResult;
-  if (kind === "xml") r = formatXml(src);
-  else r = { ok: true, text: formatSql(src) };
+  const r = formatXml(src);
   if (!r.ok) {
     toastMsg(r.error);
     return;
   }
   h.view.dispatch({ changes: { from, to, insert: r.text } });
-  toastMsg(kind === "sql" ? "已排版" : "已格式化");
+  toastMsg("已格式化");
 }
 
 /** Index progress tick (Plan 37): non-done ticks move the 待索引 boundary and
