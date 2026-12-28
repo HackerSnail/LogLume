@@ -36,7 +36,7 @@ export class CanFilterBar {
     const signal = document.createElement("span");
     signal.className = "can-field-group";
     const signalKind = this.select("signalKind", "信号条件", [
-      ["physical", "物理值"], ["raw", "原始值"], ["enum", "枚举"],
+      ["physical", "物理值"], ["raw", "原始值"], ["enum", "枚举"], ["enumCode", "枚举代码"], ["unmapped", "未定义枚举"],
       ["present", "有此信号"], ["missing", "缺少信号"], ["nonfinite", "物理值无效"],
     ]);
     signalKind.addEventListener("change", () => this.syncSignal());
@@ -105,19 +105,20 @@ export class CanFilterBar {
     const op = this.fields.get("signalOp") as HTMLSelectElement;
     const input = this.fields.get("signalValue") as HTMLInputElement;
     const binary = mode === "enum";
-    const unary = mode === "present" || mode === "missing" || mode === "nonfinite";
+    const any = mode === "nonfinite" || mode === "unmapped";
+    const unary = mode === "present" || mode === "missing" || any;
     const name = this.fields.get("signalName") as HTMLInputElement;
-    name.placeholder = mode === "nonfinite" ? "任意信号" : "信号名称";
-    name.title = mode === "nonfinite" ? "留空可找出任意信号为 NaN、无穷大或物理值溢出的帧" : "信号名称";
+    name.placeholder = any ? "任意信号" : "信号名称";
+    name.title = mode === "unmapped" ? "查找有枚举表但读数未定义的信号，留空匹配任意信号" : mode === "nonfinite" ? "留空可找出任意信号为 NaN、无穷大或物理值溢出的帧" : "信号名称";
     for (const option of op.options) {
       option.disabled = option.hidden = binary && !["==", "!="].includes(option.value);
     }
     if (binary && !["==", "!="].includes(op.value)) op.value = "==";
     op.hidden = input.hidden = unary;
-    input.placeholder = mode === "raw" ? "整数 / 0x" : binary ? "枚举文本" : "值";
-    input.title = mode === "raw" ? "精确原始整数，浮点信号比较无符号原始位，支持十进制和 0x 十六进制"
+    input.placeholder = mode === "raw" || mode === "enumCode" ? "整数 / 0x" : binary ? "枚举文本" : "值";
+    input.title = mode === "enumCode" ? "仅比较已定义的枚举代码，浮点信号取缩放前的整数值" : mode === "raw" ? "精确原始整数，浮点信号比较无符号原始位，支持十进制和 0x 十六进制"
       : binary ? "枚举文本完全匹配，区分大小写和空格" : "双精度物理值";
-    input.classList.toggle("can-wide-value", mode === "raw" || binary);
+    input.classList.toggle("can-wide-value", mode === "raw" || mode === "enumCode" || binary);
   }
 
   showSignal(): void {
@@ -126,7 +127,7 @@ export class CanFilterBar {
   }
 
   private updateState(): void {
-    const active = this.fields.get("signalKind")!.value === "nonfinite" || Array.from(this.fields.values()).some((el) =>
+    const active = ["nonfinite", "unmapped"].includes(this.fields.get("signalKind")!.value) || Array.from(this.fields.values()).some((el) =>
       this.extra.contains(el) && !el.hidden && el.name !== "signalKind" &&
       el.name !== "signalOp" && el.value.trim() !== "");
     this.more.classList.toggle("has-filter", active);
@@ -156,13 +157,13 @@ export class CanFilterBar {
   }
 
   restore(f: CanFilter = {}): void {
-    const unary = f.signalOp === "present" || f.signalOp === "missing" || f.signalOp === "nonfinite";
+    const unary = f.signalOp === "present" || f.signalOp === "missing" || f.signalOp === "nonfinite" || f.signalOp === "unmapped";
     for (const [key, el] of this.fields) {
       const value = f[key as keyof CanFilter];
       if (key === "signalOp") el.value = unary ? ">" : f.signalOp ?? ">";
       else if (key === "signalKind") el.value = unary ? f.signalOp! :
-        f.signalRaw !== undefined ? "raw" : f.signalEnum !== undefined ? "enum" : "physical";
-      else if (key === "signalValue") el.value = f.signalRaw ?? f.signalEnum ?? String(f.signalValue ?? "");
+        f.signalRaw !== undefined ? "raw" : f.signalEnum !== undefined ? "enum" : f.signalEnumCode !== undefined ? "enumCode" : "physical";
+      else if (key === "signalValue") el.value = f.signalRaw ?? f.signalEnum ?? f.signalEnumCode ?? String(f.signalValue ?? "");
       else if (value === undefined) el.value = "";
       else if (key === "extended") el.value = value ? "extended" : "standard";
       else if (key === "idFrom" || key === "idTo") el.value = "0x" + Number(value).toString(16).toUpperCase();

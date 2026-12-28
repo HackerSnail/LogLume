@@ -51,6 +51,17 @@ describe("CAN trace exports", () => {
     expect(rows[2].cells.slice(9)).toEqual(["9", "V", "", "6", "18446744073709551615", "", "MAX", "1", "3", "2"]);
   });
 
+  it("distinguishes missing codes, mapped empty labels and signals without a table", async () => {
+    const s = { name: "State", unit: "", raw: 1, physical: 42 };
+    const data = await range([
+      { ...frame(0), signals: [{ ...s, enumText: "" }] },
+      { ...frame(1), signals: [{ ...s, enumMissing: true }] },
+      { ...frame(2), signals: [s] },
+    ], "s0");
+    const status = traceColumns(data).findIndex(c => c.key === "status");
+    expect([...traceRows(data)].map(row => row.cells[status])).toEqual(["枚举空文本", "枚举未定义", ""]);
+  });
+
   it("sends every frame in a dense range with bounded batches, never just pixel extrema", async () => {
     const data = await range(Array.from({ length: 5000 }, (_, i) => frame(i)), "b1");
     send.mockResolvedValueOnce(2048).mockResolvedValueOnce(4096).mockResolvedValueOnce(5000).mockResolvedValueOnce(5000);

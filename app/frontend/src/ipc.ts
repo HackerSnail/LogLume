@@ -86,6 +86,10 @@ export interface SignalValueJson {
   /** null for non-finite IEEE measurements and scale or offset overflow. */
   physical: number | null;
   enumText?: string;
+  /** A matched float uses its unscaled integer as VAL_ key, not its IEEE bits. */
+  enumCode?: string;
+  /** Only true for decoded readings absent from a nonempty VAL_ table. */
+  enumMissing?: boolean;
   unit: string;
 }
 

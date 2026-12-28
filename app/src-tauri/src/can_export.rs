@@ -247,7 +247,7 @@ pub fn export_can<W: Write>(
 
 fn matches_signal(frame: &FrameJson, f: &CanFilterJson) -> bool {
     let Some(op) = f.signal_op else { return true };
-    if f.signal_name.is_none() && op != SignalOp::NonFinite {
+    if f.signal_name.is_none() && !matches!(op, SignalOp::NonFinite | SignalOp::Unmapped) {
         return true;
     }
     let any = frame.signals.iter().enumerate().any(|(i, s)| {
@@ -258,6 +258,7 @@ fn matches_signal(frame: &FrameJson, f: &CanFilterJson) -> bool {
         }
         match op {
             SignalOp::NonFinite => !s.physical.is_finite(),
+            SignalOp::Unmapped => s.enum_missing,
             SignalOp::Present | SignalOp::Missing => true,
             _ => signal_comparison(s, f, op),
         }
@@ -273,7 +274,17 @@ fn signal_comparison(signal: &SignalValueJson, f: &CanFilterJson, op: SignalOp) 
             _ => false,
         });
     }
-    let (order, equal) = if let Some(raw) = f.signal_raw {
+    let (order, equal) = if let Some(limit) = f.signal_enum_code {
+        if signal.enum_text.is_none() {
+            return false;
+        }
+        let code = match signal.enum_code {
+            Some(value) => value.0,
+            None if signal.float_type.is_none() => signal.raw,
+            None => return false,
+        };
+        (code.cmp(&limit.0), code == limit.0)
+    } else if let Some(raw) = f.signal_raw {
         (signal.raw.cmp(&raw.0), signal.raw == raw.0)
     } else if let Some(limit) = f.signal_value.filter(|_| signal.physical.is_finite()) {
         let Some(order) = signal.physical.partial_cmp(&limit) else {
@@ -290,7 +301,7 @@ fn signal_comparison(signal: &SignalValueJson, f: &CanFilterJson, op: SignalOp) 
         SignalOp::Le => order.is_le(),
         SignalOp::Eq => equal,
         SignalOp::Ne => !equal,
-        SignalOp::Present | SignalOp::Missing | SignalOp::NonFinite => unreachable!(),
+        SignalOp::Present | SignalOp::Missing | SignalOp::NonFinite | SignalOp::Unmapped => unreachable!(),
     }
 }
 
@@ -371,6 +382,8 @@ mod tests {
             raw_float: None,
             physical,
             enum_text: None,
+            enum_code: None,
+            enum_missing: false,
             unit: String::new(),
         }
     }
@@ -395,6 +408,60 @@ mod tests {
     }
     fn f() -> CanFilterJson {
         CanFilterJson::default()
+    }
+
+    #[test]
+    fn enum_codes_use_unscaled_integers_and_unknown_filters_require_a_table() {
+        use crate::dto::RawLimit;
+        use lumelog_can::{dbc::parse, frame::Frame};
+        let db = parse(concat!(
+            "BO_ 1 Motor: 8 ECU\n",
+            " SG_ State : 0|64@1+ (0.5,100) [0|1000] \"\" N\n",
+            "SIG_VALTYPE_ 1 State : 2;\n",
+            "VAL_ 1 State 0 \"\" 1 \"Run\" -1 \"Run\" 9007199254740994 \"Wide\" ;\n",
+        )).unwrap();
+        let wire = |value: f64, dlc| {
+            let mut data = [0; 64];
+            data[..8].copy_from_slice(&value.to_le_bytes());
+            crate::dto::frame_json(&Frame {
+                line_number: 1, timestamp: None, channel: 0, can_id: 1, dlc, data, flags: Default::default(),
+            }, Some(&db))
+        };
+        let unknown = CanFilterJson { signal_op: Some(SignalOp::Unmapped), ..f() };
+        let mut code = CanFilterJson {
+            signal_name: Some("State".into()),
+            signal_op: Some(SignalOp::Eq),
+            signal_enum_code: Some(RawLimit(0)),
+            ..f()
+        };
+        for v in [0.0, -0.0, 1.0, -1.0, 9007199254740994.0] {
+            let row = wire(v, 8);
+            let json = serde_json::to_value(&row.signals[0]).unwrap();
+            assert_eq!(json["enumCode"], (v as i128).to_string());
+            assert!(json.get("enumMissing").is_none());
+            code.signal_enum_code = Some(RawLimit(v as i128));
+            assert!(frame_matches(&row, &code));
+            assert!(!frame_matches(&row, &unknown));
+            code.signal_enum_code = Some(RawLimit(v as i128 + 1));
+            assert!(!frame_matches(&row, &code));
+        }
+        code.signal_op = Some(SignalOp::Ne);
+        for v in [2.0, -0.25, f64::INFINITY, f64::NAN] {
+            let row = wire(v, 8);
+            let json = serde_json::to_value(&row.signals[0]).unwrap();
+            assert_eq!(json["enumMissing"], true);
+            assert!(json.get("enumCode").is_none());
+            assert!(frame_matches(&row, &unknown));
+            assert!(!frame_matches(&row, &code));
+        }
+        assert!(!frame_matches(&wire(2.0, 7), &unknown));
+        let mut reading = sig("State", 0.0);
+        assert!(!frame_matches(&frame(1, None, None, vec![reading.clone()]), &unknown));
+        reading.enum_text = Some(String::new());
+        reading.raw = i128::from(u64::MAX);
+        code.signal_enum_code = Some(RawLimit(i128::from(u64::MAX)));
+        code.signal_op = Some(SignalOp::Eq);
+        assert!(frame_matches(&frame(1, None, None, vec![reading]), &code));
     }
 
     #[test]

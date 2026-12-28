@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-28 — 精确筛选浮点枚举代码并定位未定义读数
+
+**Files:** `crates/lumelog-can/src/{frame,decode,bin/lumelog-can}.rs`、`app/src-tauri/src/{dto,can_export}.rs`、`app/frontend/src/{ipc,canfields,canfilter,canpanel,main,dbc-browser,dbc-detail,dbc-model,can-trace-data,can-trace-export}.ts`、`{canfilter,canpanel,dbc-model,can-trace-export}.test.ts`、`README.md`、`docs/features.md`。
+**Why:** 浮点值 1.0 的枚举代码 1 被当成原始位 1 查询，浏览器遗漏真实读数。增加枚举代码和未定义枚举两种筛选，保留独立的位模式比较。空文本标签仍算命中。面板、右键、趋势数据、JSONL、CSV 筛选和命令行解码均区分有表未命中与没有表。
+**验证:** `cargo test --locked --workspace` 813 通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings` 和 `npm --prefix app/frontend run build` 通过。`vitest run --maxWorkers=3 --minWorkers=1` 99 文件 785 通过。Windows WebView2 实测修复前代码 1 未命中，修复后为第 3 行。核对正负零、同标签的正负 1、2147483648、9007199254740992 和 9007199254740994。命令行 `decode --out jsonl` 与面板及桌面 JSONL 都标出 16 帧中的 5 条未定义读数，空文本、短帧和无表信号未误报。
+
 ## 2026-12-28 — 防止 DBC ID 串报文和枚举错挂，按引用索引加速导入
 
 **Files:** `crates/lumelog-can/src/dbc/{parse,parse/types,parse/values}.rs`、`crates/lumelog-can/tests/dbc_values.rs`、`app/frontend/src/{dbc-model,dbc-model.test}.ts`、`README.md`、`docs/features.md`。

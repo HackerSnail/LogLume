@@ -62,6 +62,8 @@ pub struct SignalValue {
     pub physical: f64,
     /// Enum text when the raw value hits a `VAL_` table entry.
     pub enum_text: Option<String>,
+    /// This decoded signal has a nonempty VAL_ table, but the value is absent.
+    pub enum_missing: bool,
     pub unit: String,
 }
 

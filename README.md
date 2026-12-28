@@ -111,7 +111,7 @@ Windows 需要 10 及以上，这是 Tauri v2 与 WebView2 运行时的最低要
 
 导入时，ID 的第 29 或 30 位被置位的报文会跳过，最高位 31 仍表示扩展帧。`VAL_` 必须能通过完整 DBC ID 和信号名唯一确定目标。多处声明可合并，同一个原始值有冲突标签时保留读数并省略该值的标签。未知或有歧义的目标在「告警」里给出行号。命令行 `dbc` 默认按严格模式报告错误，`--lenient` 可查看宽容导入的统计。
 
-点行号打开 DBC 并按导入时的行号定位。在 BLF 视图打开原文将离开当前 BLF。点枚举值复制完整整数，点「筛选」按该原始值替换当前报文条件。告警可搜索和跨页复制。修好并保存文件后点「重新载入」。成功换库会清空旧的报文结果，需要重新解析。导入失败或没有可用报文时保留旧库。移除 DBC 不删除文件。
+点行号打开 DBC 并按导入时的行号定位。在 BLF 视图打开原文将离开当前 BLF。点枚举值复制完整整数，点「筛选」按该代码替换当前报文条件。告警可搜索和跨页复制。修好并保存文件后点「重新载入」。成功换库会清空旧的报文结果，需要重新解析。导入失败或没有可用报文时保留旧库。移除 DBC 不删除文件。
 
 **查看 CAN 趋势**。在报文或 ID 统计表中选一行，按 `T` 或点击「趋势图」。也可右击信号或直接点击展开区的字节。图中只含打开时已通过筛选的同组帧。可查看 DBC 物理值、字节、DLC 和相邻可见帧的间隔。时间缺失、倒退或全部相同时用组内序号，缺值处断线。
 
@@ -228,6 +228,8 @@ CSV 和 TSV 自动发现全文字段，使用正则、显式选列或导出 JSON
 `--min-us` 和 `--max-us` 含边界。缺时间戳、时间倒退和越界均计为异常。`--events N` 预览前 N 条异常，`--events all` 输出全部，均扫描完整输入。默认 JSONL 在明细后输出分组与总计。`--out csv` 默认只输出分组，带 `--events` 时只输出异常明细，总计写到标准错误。批处理加 `--check`，存在异常或所选范围没有任何有效间隔时退出码为 3。零间隔和 DLC 变化单独统计，零间隔仅在下限大于 0 时算过短。
 
 桌面报文面板的“更多筛选”可按物理值、原始整数（如 `0xFFFFFFFFFFFFFFFF`）、枚举文本或信号有无筛选。也可展开帧后右键信号，直接查看同组中原始值或枚举相同的帧。
+
+「更多筛选 → 枚举代码」只比较已在 `VAL_` 定义的整数，便于区分文字相同的不同状态。浮点信号按缩放前的数值匹配，正负零都对应代码 0。「原始值」仍可精确比较 IEEE 位。「未定义枚举」查找有枚举表却没有对应标签的读数，留空信号名可查全部。短帧未解码、没有枚举表、已定义空文本的信号都不计入。桌面 JSONL 用 `enumMissing: true` 标记未定义，已命中的浮点信号用 `enumCode` 给出完整十进制代码。命令行对应 `enum_missing` 和 `enum_code`。
 
 浮点 DBC 可在信号定义后写 `SIG_VALTYPE_ 291 Voltage : 1;`。`1` 表示 32 位单精度，`2` 表示 64 位双精度，`0` 表示整数。解码时先按字节序还原原始浮点数，再应用比例和偏移。报文详情可复制十六进制原始位。选择「更多筛选 → 物理值无效」可查找 `NaN`、无穷大和缩放溢出，可不填信号名。缺失或未激活的信号用「缺少信号」查找。
 
@@ -400,7 +402,7 @@ Filtering from a signal, enum or frame detail uses the signal’s one-based posi
 
 Import skips IDs with reserved bits 29 or 30 set. Bit 31 still marks an extended frame. Each `VAL_` must identify a single signal by its full DBC ID and name. Split tables merge in declaration order. If labels disagree on one value, that reading stays available without a label. The warnings list shows unresolved or ambiguous references with source lines. The `dbc` command is strict by default. Use `--lenient` for a best-effort summary.
 
-Click a line number to open the source at its imported position. Opening it leaves the BLF view. Click an enum integer to copy it exactly or use 「筛选」 to replace frame filters with that raw value. Search or copy import warnings across pages. Save fixes to disk before choosing 「重新载入」. A successful replacement clears decoded rows for a fresh run. A failed import or one with no usable messages keeps the previous database. Removing a DBC leaves the file intact.
+Click a line number to open the source at its imported position. Opening it leaves the BLF view. Click an enum integer to copy it exactly or use 「筛选」 to replace frame filters with that code. Search or copy import warnings across pages. Save fixes to disk before choosing 「重新载入」. A successful replacement clears decoded rows for a fresh run. A failed import or one with no usable messages keeps the previous database. Removing a DBC leaves the file intact.
 
 **Plot CAN data** with `T` or 「趋势图」 in the frame grid or ID summary. You can also right-click a signal or click a payload byte. The chart captures the currently filtered frames of that group. Choose a DBC physical value, a byte, DLC or the interval between visible frames. Missing, reversed or constant timestamps switch the horizontal axis to frame numbers. Gaps break the line.
 
@@ -515,6 +517,8 @@ In the desktop CAN panel, expand the filters to match physical measurements, exa
 Use `SIG_VALTYPE_ 291 Voltage : 1;` for an IEEE 32-bit float, `2` for a 64-bit double or `0` for an integer. Scaling follows byte-order decoding and numeric interpretation. Frame details include copyable hexadecimal float bits. Choose 物理值无效 under 更多筛选 to find NaN, infinity or scaling overflow. Leave the name blank to check all signals. 缺少信号 finds absent or inactive signals separately.
 
 For floats, `raw` and raw-value comparisons use the unsigned bit pattern. JSONL also provides the type and unscaled value as text in `floatType` and `rawFloat` on desktop, or `float_type` and `raw_float` on the CLI. Use the raw bits for the NaN payload. Non-finite physical values appear as `null` in JSONL and empty cells in CSV.
+
+Use 「枚举代码」 to compare defined `VAL_` integers even when their labels are identical. For floating-point signals this means the unscaled numeric value, with both signed zeros matching code 0. Use 「原始值」 to compare IEEE bits. 「未定义枚举」 finds readings absent from a nonempty table. Leave the signal name blank to check all signals. It excludes missing readings, signals without a table and mapped empty labels. Desktop JSONL marks unmatched values with `enumMissing: true` and provides the exact decimal `enumCode` for mapped floats. CLI fields are `enum_missing` and `enum_code`.
 
 Desktop CAN JSONL includes a zero-based `dbcIndex` when an earlier declaration was skipped, so a signal can be matched to its definition even when names repeat. Otherwise use the signal’s position in the array. Desktop CAN CSV exports use DBC declaration order for physical values. Duplicate `Message.Signal` headings gain `#2`, `#3` and so on. Inactive multiplexed signals and fields missing from a short frame stay empty. Small measurements can use more than six decimal places. Choose JSONL for raw values, frame flags and labels.
 

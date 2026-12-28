@@ -363,6 +363,17 @@ it("restores raw, enum, presence and physical controls without leaking old value
   expect(get("signalValue").hidden && get("signalOp").hidden).toBe(true);
   bar.commit();
   expect(apply).toHaveBeenLastCalledWith({ signalName: "Mode", signalOp: "missing" });
+  bar.restore({ signalName: "Mode", signalOp: "==", signalEnumCode: "9007199254740994" });
+  expect(get("signalKind").value).toBe("enumCode");
+  expect(bar.commit()).toBe(true);
+  expect(apply).toHaveBeenLastCalledWith({ signalName: "Mode", signalEnumCode: "9007199254740994", signalOp: "==" });
+  bar.restore({ signalOp: "unmapped" });
+  expect(get("signalKind").value).toBe("unmapped");
+  expect(get("signalName").placeholder).toBe("任意信号");
+  expect(get("signalValue").hidden && get("signalOp").hidden).toBe(true);
+  expect(bar.element.querySelector(".has-filter")).not.toBeNull();
+  expect(bar.commit()).toBe(true);
+  expect(apply).toHaveBeenLastCalledWith({ signalOp: "unmapped" });
   bar.restore({ signalOp: "nonfinite" });
   expect(get("signalKind").value).toBe("nonfinite");
   expect(get("signalName").placeholder).toBe("任意信号");

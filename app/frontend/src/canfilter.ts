@@ -27,11 +27,12 @@ export interface CanFilter {
   signalName?: string;
   /** One-based DBC declaration position. Absence matches across branches. */
   signalPosition?: number;
-  signalOp?: ">" | "<" | ">=" | "<=" | "==" | "!=" | "present" | "missing" | "nonfinite";
+  signalOp?: ">" | "<" | ">=" | "<=" | "==" | "!=" | "present" | "missing" | "nonfinite" | "unmapped";
   signalValue?: number;
   /** Canonical decimal across the IPC boundary, including unsigned 64-bit values. */
   signalRaw?: string;
   signalEnum?: string;
+  signalEnumCode?: string;
   /** Inclusive time window on `timestampMs` (frames without one are dropped). */
   timeFromMs?: number;
   timeToMs?: number;
@@ -70,17 +71,26 @@ function compareInteger(a: string, b: string): number {
   return (negative ? -1 : 1) * ((a.length - b.length) || (a < b ? -1 : 1));
 }
 
+export function enumCode(signal: SignalValueJson): string | undefined {
+  if (signal.enumText === undefined) return;
+  if (signal.floatType) return signal.enumCode;
+  return signal.rawExact ?? (Number.isSafeInteger(signal.raw) ? String(signal.raw) : undefined);
+}
+
 function matchesSignal(frame: FrameJson, f: CanFilter): boolean {
   const { signalName, signalPosition, signalOp: op } = f;
-  if (!op || (signalName === undefined && op !== "nonfinite")) return true;
+  if (!op || (signalName === undefined && op !== "nonfinite" && op !== "unmapped")) return true;
   for (let i = 0; i < frame.signals.length; i++) {
     const hit = frame.signals[i];
     if (signalPosition !== undefined && (hit.dbcIndex ?? i) + 1 !== signalPosition) continue;
     if (signalName !== undefined && hit.name !== signalName) continue;
     if (op === "missing") return false;
     if (op === "present") return true;
-    if (op === "nonfinite" ? hit.physical == null || !Number.isFinite(hit.physical) :
-        signalComparison(hit, f, op)) return true;
+    if (op === "unmapped") {
+      if (hit.enumMissing) return true;
+    } else if (op === "nonfinite") {
+      if (hit.physical == null || !Number.isFinite(hit.physical)) return true;
+    } else if (signalComparison(hit, f, op)) return true;
   }
   return op === "missing";
 }
@@ -93,9 +103,11 @@ function signalComparison(hit: SignalValueJson, f: CanFilter,
     return op === "==" ? hit.enumText === signalEnum : op === "!=" && hit.enumText !== signalEnum;
   }
   let order: number, equal: boolean;
-  if (signalRaw !== undefined) {
-    if (!hit.rawExact && !Number.isSafeInteger(hit.raw)) return false;
-    order = compareInteger(hit.rawExact ?? String(hit.raw), signalRaw);
+  if (f.signalEnumCode !== undefined || signalRaw !== undefined) {
+    const key = f.signalEnumCode !== undefined ? enumCode(hit) :
+      hit.rawExact ?? (Number.isSafeInteger(hit.raw) ? String(hit.raw) : undefined);
+    if (key === undefined) return false;
+    order = compareInteger(key, f.signalEnumCode ?? signalRaw!);
     equal = order === 0;
   } else {
     if (signalValue === undefined || hit.physical == null || !Number.isFinite(hit.physical)) return false;
@@ -210,7 +222,7 @@ export function parseCanFilter(values: Record<string, string>): CanFilterResult 
     f.signalPosition = Number(position);
   }
   const mode = read("signalKind") || "physical";
-  if (mode === "nonfinite") {
+  if (mode === "nonfinite" || mode === "unmapped") {
     if (name) f.signalName = name;
     f.signalOp = mode;
     return { filter: f };
@@ -231,10 +243,12 @@ export function parseCanFilter(values: Record<string, string>): CanFilterResult 
   if (mode === "enum") {
     if (op !== "==" && op !== "!=") return { field: "signalOp", message: "枚举仅支持相等或不等" };
     f.signalEnum = value;
-  } else if (mode === "raw") {
+  } else if (mode === "raw" || mode === "enumCode") {
     const raw = signalInteger(value);
-    if (raw === undefined) return { field: "signalValue", message: "原始值请填 64 位整数，支持十进制或 0x 十六进制" };
-    f.signalRaw = raw;
+    const label = mode === "raw" ? "原始值" : "枚举代码";
+    if (raw === undefined) return { field: "signalValue", message: label + "请填 64 位整数，支持十进制或 0x 十六进制" };
+    if (mode === "raw") f.signalRaw = raw;
+    else f.signalEnumCode = raw;
   } else {
     const n = Number(value);
     if (!Number.isFinite(n)) return { field: "signalValue", message: "信号值请填有效数字" };

@@ -35,13 +35,17 @@ export function* traceRows({ group, field, values, span, pin }: TraceRange): Gen
   const ref = pin === undefined ? undefined : frameAt(group, pin);
   for (let i = span.lo; i <= span.hi; i++) {
     const f = frameAt(group, i), v = values[i];
+    const s = field.signal === undefined ? undefined : signalAt(f, field.signal);
+    const status = [
+      Number.isFinite(v) ? "" : valueText(group, field, i, v),
+      s?.enumMissing ? "枚举未定义" : s?.enumText === "" ? "枚举空文本" : "",
+    ].filter(Boolean).join(" · ");
     const cells = [
       String(i + 1), String(f.timestampMs ?? ""), String(f.channel), f.canIdHex, kindLabel(f),
       f.msgName ?? "", String(f.dlc), f.dataHex, field.label, finite(v), field.unit,
-      Number.isFinite(v) ? "" : valueText(group, field, i, v),
+      status,
     ];
     if (field.signal !== undefined) {
-      const s = signalAt(f, field.signal);
       const raw = s?.rawExact ?? String(s?.raw ?? "");
       cells.push(String(field.signal + 1), s?.rawFloat ?? raw, floatBits(s), s?.enumText ?? "");
     }

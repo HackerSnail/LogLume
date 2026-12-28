@@ -2774,6 +2774,7 @@ function replaceDbc(next?: import("./dbc-model").Catalog): boolean {
       delete filter.signalOp;
       delete filter.signalValue;
       delete filter.signalEnum;
+      delete filter.signalEnumCode;
       delete filter.signalRaw;
     }
     canFilters.set(key, filter);

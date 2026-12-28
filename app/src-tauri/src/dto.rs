@@ -242,6 +242,11 @@ pub struct SignalValueJson {
     pub physical: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub enum_text: Option<String>,
+    /// Explicit for matched IEEE readings. Integer keys equal the raw field.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enum_code: Option<RawLimit>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub enum_missing: bool,
     pub unit: String,
 }
 
@@ -338,6 +343,8 @@ pub enum SignalOp {
     Missing,
     #[serde(rename = "nonfinite")]
     NonFinite,
+    #[serde(rename = "unmapped")]
+    Unmapped,
 }
 
 /// The UI sends a normalized decimal string. Parse once when receiving the
@@ -420,6 +427,8 @@ pub struct CanFilterJson {
     pub signal_raw: Option<RawLimit>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub signal_enum: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub signal_enum_code: Option<RawLimit>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub time_from_ms: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -642,6 +651,8 @@ fn signal_value_json((position, (dbc_index, s)): (usize, (usize, SignalValue))) 
         float_type: float_type.map(str::to_owned),
         raw_float,
         raw_exact: s.raw_exact(),
+        enum_code: s.float_enum_code().map(RawLimit),
+        enum_missing: s.enum_missing,
         name: s.name,
         raw: s.raw,
         physical: s.physical,

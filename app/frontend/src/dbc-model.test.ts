@@ -37,6 +37,15 @@ describe("DBC browser metadata", () => {
     expect(formula(sig)).toBe("原始值 × 0.5 − 3.5");
   });
 
+  it("uses the enum code instead of raw IEEE bits when selecting a floating-point label", () => {
+    for (const kind of ["f32", "f64"] as const) {
+      const filter = entryFilter({ type: "signals", msg: ext, signal: { ...sig, kind } }, { raw: "-1", label: "Run" });
+      expect(filter.signalEnumCode).toBe("-1");
+      expect(filter.signalRaw).toBeUndefined();
+      expect(filter.signalPosition).toBe(2);
+    }
+  });
+
   it("searches the reason, source text and one-based line in import diagnostics", () => {
     expect(reason(info.errors[0])).toBe("信号声明格式错误");
     expect(localEntries(info, "warnings", "信号 4 INVALID")).toHaveLength(1);

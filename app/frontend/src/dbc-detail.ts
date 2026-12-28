@@ -87,8 +87,8 @@ function enumTable(s: DbcSignal, host: DetailActions): HTMLElement {
       const frag = document.createDocumentFragment();
       for (const v of page.rows) {
         const row = el("div", "dbc-value");
-        const raw = button(v.raw, "复制精确原始值", () => host.copy(v.raw), "dbc-raw");
-        const filter = button("筛选", "按此信号的精确原始值替换报文筛选", () => host.filter(v));
+        const raw = button(v.raw, "复制精确枚举代码", () => host.copy(v.raw), "dbc-raw");
+        const filter = button("筛选", "按此枚举代码替换报文筛选，浮点信号使用缩放前的整数", () => host.filter(v));
         row.append(raw, el("span", "", v.label || "（空文本）"), filter);
         frag.append(row);
       }
@@ -160,7 +160,7 @@ export function renderDetail(root: HTMLElement, entry: Entry, host: DetailAction
   if (s.matched) {
     const v = s.matched;
     const note = el("div", "dbc-note", `命中枚举　${v.raw} · ${v.label} `);
-    note.append(button("筛选", "按命中枚举的原始值替换报文筛选", () => host.filter(v)));
+    note.append(button("筛选", "按命中枚举的代码替换报文筛选", () => host.filter(v)));
     root.append(note);
   }
   if (s.enumCount) root.append(enumTable(s, host));

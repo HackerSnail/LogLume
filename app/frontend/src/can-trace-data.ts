@@ -256,7 +256,8 @@ export function valueText(group: Group, field: Channel, i: number, n: number): s
     const s = signalAt(f, field.signal);
     if (!s) return "缺少信号";
     if (!Number.isFinite(n)) return s.rawFloat && /^(?:NaN|-?inf)$/.test(s.rawFloat) ? s.rawFloat : "物理值无效";
-    return [String(n), field.unit, s.enumText].filter(Boolean).join(" ");
+    const label = s.enumMissing ? "枚举未定义" : s.enumText === "" ? "枚举空文本" : s.enumText;
+    return [String(n), field.unit, label].filter(Boolean).join(" ");
   }
   if (!Number.isFinite(n)) return field.byte === undefined ? "间隔不可用" : "缺少字节";
   if (field.byte !== undefined) return `${n} · 0x${f.dataHex.slice(field.byte * 2, field.byte * 2 + 2)}`;

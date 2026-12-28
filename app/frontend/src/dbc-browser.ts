@@ -330,7 +330,7 @@ export class DbcBrowser {
       dbcId: this.host.catalog.info.dbcId,
       jump: line => this.leave(() => this.host.jump(line)),
       filter: value => { if (this.entry === entry) this.filter(value); },
-      copy: text => void this.copy(text, "已复制原始值"),
+      copy: text => void this.copy(text, "已复制枚举代码"),
     });
     this.actions();
   }

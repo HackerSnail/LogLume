@@ -78,6 +78,27 @@ fn unscaled(raw: i128, kind: SignalType) -> f64 {
     }
 }
 
+/// DBC VAL_ uses the unscaled integer value. IEEE bit patterns are not
+/// enumeration keys. A non-integral or non-finite float cannot have a label.
+fn enum_key(raw: i128, kind: SignalType) -> Option<i128> {
+    if kind == SignalType::Integer {
+        return Some(raw);
+    }
+    let n = unscaled(raw, kind);
+    (n.fract() == 0.0).then_some(n as i128)
+}
+
+impl SignalValue {
+    /// Send an explicit key only when the signal's raw field stores IEEE bits.
+    /// Integer signals already expose the exact key in raw/raw_exact.
+    pub fn float_enum_code(&self) -> Option<i128> {
+        if self.enum_text.is_none() || self.value_type == SignalType::Integer {
+            return None;
+        }
+        enum_key(self.raw, self.value_type)
+    }
+}
+
 /// Apply scaling after interpreting integer values or raw IEEE bits.
 pub fn to_physical(raw: impl Into<i128>, sig: &Signal) -> f64 {
     let value = unscaled(raw.into(), sig.value_type);
@@ -149,13 +170,7 @@ pub fn indexed_signals<'a>(
             let enum_text = if sig.value_table.is_empty() {
                 None
             } else {
-                let value = match sig.value_type {
-                    SignalType::Integer => Some(raw_i),
-                    kind => {
-                        let n = unscaled(raw_i, kind);
-                        (n.fract() == 0.0).then_some(n as i128)
-                    }
-                };
+                let value = enum_key(raw_i, sig.value_type);
                 sig.value_table
                     .iter()
                     .find(|(v, _)| Some(*v) == value)
@@ -168,6 +183,7 @@ pub fn indexed_signals<'a>(
                     value_type: sig.value_type,
                     raw: raw_i,
                     physical,
+                    enum_missing: !sig.value_table.is_empty() && enum_text.is_none(),
                     enum_text,
                     unit: sig.unit.clone(),
                 },

@@ -3,7 +3,7 @@
 import type { FrameJson, SignalValueJson } from "./ipc";
 import type { CtxMenuItem } from "./contextmenu";
 import { VirtualScroll } from "./virtualscroll";
-import { groupFilter, sameCanFilter, type CanFilter } from "./canfilter";
+import { enumCode, groupFilter, sameCanFilter, type CanFilter } from "./canfilter";
 import {
   CanViewIndex, DETAIL_HEIGHT, floatBits, FRAME_HEIGHT, frameTop, frameWindow, kindLabel,
   seriesCells, seriesTsv, summaryHeaders,
@@ -264,12 +264,14 @@ export class CanPanel {
     if (!target) return [];
     const { index, frame, signal, row } = target;
     const definition = signal.dbcIndex ?? frame.signals.indexOf(signal);
+    const code = enumCode(signal);
     const choose = (condition: CanFilter) => () => {
       if (index !== this.index || this.destroyed || this.store?.generation !== this.generation) return;
       const filter = groupFilter(this.filter, frame);
       delete filter.signalValue;
       delete filter.signalRaw;
       delete filter.signalEnum;
+      delete filter.signalEnumCode;
       this.changeFilter({ ...filter, signalName: signal.name, signalPosition: definition + 1, ...condition });
     };
     return [
@@ -280,6 +282,10 @@ export class CanPanel {
         run: choose({ signalOp: "==", signalRaw: signal.rawExact ?? String(signal.raw) }) },
       { label: "同组 · 枚举相同", disabled: !signal.enumText,
         run: choose({ signalOp: "==", signalEnum: signal.enumText }) },
+      { label: "同组 · 枚举代码相同", disabled: code === undefined,
+        run: choose({ signalOp: "==", signalEnumCode: code }) },
+      { label: "同组 · 未定义枚举", disabled: signal.enumText === undefined && !signal.enumMissing,
+        run: choose({ signalOp: "unmapped" }) },
       { label: "同组 · 物理值无效", run: choose({ signalOp: "nonfinite" }) },
       { label: "同组 · 有此信号", run: choose({ signalOp: "present" }) },
       { label: "同组 · 缺少此信号", run: choose({ signalOp: "missing" }) },
@@ -512,10 +518,15 @@ export class CanPanel {
       const row = body.insertRow();
       this.signalRows.set(row, { index: this.index, frame: f, signal: s, row: i });
       const raw = s.rawExact ?? s.raw;
-      const values = [s.name, s.rawFloat ?? raw, s.physical ?? "—", s.enumText ?? "—", s.unit || "—"];
+      const label = s.enumMissing ? "未定义" : s.enumText === "" ? "（空文本）" : s.enumText ?? "—";
+      const values = [s.name, s.rawFloat ?? raw, s.physical ?? "—", label, s.unit || "—"];
       if (hasFloat) values.push(s.floatType ?? "整数", floatBits(s) || "—");
       for (const value of values) row.insertCell().textContent = String(value);
       row.cells[0].title = `DBC 信号定义序号 ${(s.dbcIndex ?? position) + 1} · 右击可筛选此定义或查看趋势图`;
+      if (s.enumMissing) {
+        row.cells[3].title = "该信号有枚举表，当前读数未定义。右击可筛选";
+        row.cells[3].className = "can-invalid-physical";
+      } else if (s.enumText !== undefined) row.cells[3].title = "枚举代码 " + enumCode(s);
       if (s.physical == null) {
         row.cells[2].title = "非有限值或物理值溢出，可用「物理值无效」筛选";
         row.cells[2].className = "can-invalid-physical";

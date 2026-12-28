@@ -55,7 +55,10 @@ export function entryFilter(entry: Exclude<Entry, { type: "warnings" }>, value?:
   filter.signalName = entry.signal.name;
   filter.signalPosition = entry.signal.position + 1;
   filter.signalOp = value ? "==" : "present";
-  if (value) filter.signalRaw = value.raw;
+  if (value) {
+    if (entry.signal.kind === "f32" || entry.signal.kind === "f64") filter.signalEnumCode = value.raw;
+    else filter.signalRaw = value.raw;
+  }
   return filter;
 }
 

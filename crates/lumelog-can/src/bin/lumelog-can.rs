@@ -338,6 +338,11 @@ fn frame_json(f: &Frame, msg: Option<&Message>) -> String {
                 }
                 if let Some(label) = &sv.enum_text {
                     signal.push_str(&format!(",\"enum_text\":\"{}\"", json_escape(label)));
+                    if let Some(code) = sv.float_enum_code() {
+                        signal.push_str(&format!(",\"enum_code\":\"{code}\""));
+                    }
+                } else if sv.enum_missing {
+                    signal.push_str(",\"enum_missing\":true");
                 }
                 signal.push('}');
                 signal

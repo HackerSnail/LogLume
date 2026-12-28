@@ -140,6 +140,39 @@ describe("exact DBC signal comparisons", () => {
     expect(parseCanFilter({ signalKind: "nonfinite", signalPosition: "1" })).toMatchObject({ field: "signalName" });
   });
 
+  it("uses unscaled enumeration codes, including both IEEE zeros and 64-bit values, independently of text and bits", () => {
+    const matches = (s: SignalValueJson, code: string, op: "==" | "!=" = "==") =>
+      frameMatches(frame({ signals: [s] }), { signalName: "State", signalEnumCode: code, signalOp: op });
+    const pos = { ...sig("State", 102), raw: 1065353216, floatType: "f32" as const,
+      rawFloat: "1.0", enumCode: "1", enumText: "Run" };
+    expect(matches(pos, "1")).toBe(true);
+    expect(matches(pos, "1065353216")).toBe(false);
+    expect(matches({ ...pos, enumCode: "-1", raw: 3212836864, rawFloat: "-1.0" }, "1")).toBe(false);
+    expect(matches({ ...pos, enumCode: "0", enumText: "", raw: 2147483648, rawFloat: "-0.0" }, "0")).toBe(true);
+    expect(matches({ ...pos, enumCode: "0", enumText: "", raw: 0, rawFloat: "0.0" }, "0")).toBe(true);
+    expect(matches({ ...pos, enumCode: undefined }, "1065353216")).toBe(false);
+    expect(matches({ ...pos, enumCode: undefined, enumText: undefined, enumMissing: true }, "5", "!=")).toBe(false);
+    const max = { ...sig("State", 5), raw: 2 ** 64, rawExact: "18446744073709551615", enumText: "" };
+    expect(matches(max, "18446744073709551615")).toBe(true);
+    expect(matches(max, "18446744073709551614")).toBe(false);
+    expect(parseCanFilter({ signalName: "State", signalKind: "enumCode", signalOp: "==", signalValue: "0xFFFFFFFFFFFFFFFF" }))
+      .toEqual({ filter: { signalName: "State", signalEnumCode: "18446744073709551615", signalOp: "==" } });
+    expect(parseCanFilter({ signalName: "State", signalKind: "enumCode", signalValue: "0.01" }))
+      .toMatchObject({ field: "signalValue" });
+  });
+
+  it("requires an unmatched active table for unmapped and supports any signal or one definition", () => {
+    const mixed = frame({ signals: [sig("A", 4), { ...sig("Mode", 2), enumMissing: true, dbcIndex: 3 }] });
+    const f: CanFilter = { signalOp: "unmapped" };
+    expect(parseCanFilter({ signalKind: "unmapped", signalOp: ">", signalValue: "0" })).toEqual({ filter: f });
+    expect(frameMatches(mixed, f)).toBe(true);
+    expect(frameMatches(mixed, { ...f, signalName: "A" })).toBe(false);
+    expect(frameMatches(mixed, { ...f, signalName: "Mode", signalPosition: 4 })).toBe(true);
+    expect(frameMatches(mixed, { ...f, signalName: "Mode", signalPosition: 2 })).toBe(false);
+    expect(frameMatches(frame({ signals: [] }), f)).toBe(false);
+    expect(frameMatches(frame(), f)).toBe(false);
+  });
+
   it("accepts signed decimal and signed hexadecimal within the union of i64 and u64", () => {
     expect(signalInteger(" +00001 ")).toBe("1");
     expect(signalInteger("-0x0")).toBe("0");
