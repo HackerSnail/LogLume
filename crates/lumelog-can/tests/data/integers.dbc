@@ -1,0 +1,8 @@
+VERSION "LumeLog integer check"
+BO_ 291 Counter: 8 ECU
+ SG_ Full : 0|64@1+ (1,0) [0|18446744073709551615] "ticks" ECU
+ SG_ Signed : 0|64@1- (0.5,0) [-10|10] "offset" ECU
+ SG_ BigEndian : 7|64@0+ (0.5,3) [0|1e19] "k" ECU
+ SG_ Overflow : 0|8@1+ (1e308,0) [0|1] "V" ECU
+VAL_ 291 Full 18446744073709551615 "Maximum" 0 "Zero" ;
+VAL_ 291 Signed -1 "Negative" -9223372036854775808 "Minimum" ;

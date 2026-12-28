@@ -51,7 +51,7 @@ function matchesSignal(frame: FrameJson, f: CanFilter): boolean {
     return true;
   }
   const hit = frame.signals.find((s) => s.name === f.signalName);
-  if (hit === undefined) return false;
+  if (hit?.physical == null || !Number.isFinite(hit.physical)) return false;
   switch (f.signalOp) {
     case ">":
       return hit.physical > f.signalValue;

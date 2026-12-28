@@ -71,8 +71,8 @@ pub fn raw_to_signed(raw: u64, length: u32) -> i64 {
 }
 
 /// `physical = raw * factor + offset` (spec §7.2; f64 throughout).
-pub fn to_physical(raw_signed: i64, sig: &Signal) -> f64 {
-    (raw_signed as f64) * sig.factor + sig.offset
+pub fn to_physical(raw: impl Into<i128>, sig: &Signal) -> f64 {
+    (raw.into() as f64) * sig.factor + sig.offset
 }
 
 /// Minimum number of payload bytes needed to read every bit of `sig`.
@@ -115,7 +115,11 @@ pub fn decode_signals(msg: &Message, data: &[u8]) -> Vec<SignalValue> {
         .filter(|sig| signal_required_bytes(sig) <= data.len())
         .map(|sig| {
             let raw_u = extract_raw(data, sig);
-            let raw_i = if sig.is_signed { raw_to_signed(raw_u, sig.length) } else { raw_u as i64 };
+            let raw_i = if sig.is_signed {
+                i128::from(raw_to_signed(raw_u, sig.length))
+            } else {
+                i128::from(raw_u)
+            };
             let physical = to_physical(raw_i, sig);
             let enum_text =
                 sig.value_table.iter().find(|(v, _)| *v == raw_i).map(|(_, t)| t.clone());

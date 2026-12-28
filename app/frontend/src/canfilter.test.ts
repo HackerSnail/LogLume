@@ -63,6 +63,16 @@ describe("applyCanFilter (spec §7.4 view filter)", () => {
     expect(applyCanFilter(FRAMES, { signalName: "Nope", signalOp: ">", signalValue: 0 })).toEqual([]);
   });
 
+  it("never treats missing or overflowed physical measurements as zero", () => {
+    for (const physical of [null, Infinity, -Infinity, NaN]) {
+      const row = frame({ signals: [{ ...sig("V", 1), physical }] });
+      expect(frameMatches(row, {})).toBe(true);
+      for (const op of ["<", ">", "<=", ">=", "=="] as const) {
+        expect(frameMatches(row, { signalName: "V", signalOp: op, signalValue: 0 })).toBe(false);
+      }
+    }
+  });
+
   it("time_window_drops_ts_none: closed interval excludes missing timestamps", () => {
     const out = applyCanFilter(FRAMES, { timeFromMs: 1000, timeToMs: 2000 });
     expect(out.map((f) => f.lineNumber)).toEqual([1, 2]);

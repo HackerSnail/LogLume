@@ -40,7 +40,7 @@ fn note(errors: &mut Vec<CanError>, lenient: bool, e: CanError) -> Result<(), Ca
 }
 
 /// A queued `VAL_` application: (original DBC id, signal name, enum table).
-type ValEntry = (u32, String, Vec<(i64, String)>);
+type ValEntry = (u32, String, Vec<(i128, String)>);
 
 fn parse_impl(src: &str, lenient: bool) -> Result<ParseOutcome, CanError> {
     // Each regex is compiled once per file; DBC import is a one-shot operation.
@@ -58,7 +58,7 @@ fn parse_impl(src: &str, lenient: bool) -> Result<ParseOutcome, CanError> {
     .unwrap();
     let val = Regex::new(r"^VAL_\s+(\d+)\s+(\w+)\s+(.*);").unwrap();
     let version = Regex::new(r#"^VERSION\s+"([^"]*)""#).unwrap();
-    let pair = Regex::new(r#"(-?\d+)\s+"([^"]*)""#).unwrap();
+    let pair = Regex::new(r#"^\s*(-?[0-9]+)\s+"((?:[^"\\]|\\.)*)""#).unwrap();
 
     let mut db = Database::default();
     let mut errors: Vec<CanError> = Vec::new();
@@ -124,11 +124,24 @@ fn parse_impl(src: &str, lenient: bool) -> Result<ParseOutcome, CanError> {
                         continue;
                     };
                     let name = c[2].to_string();
-                    let table = pair
-                        .captures_iter(&c[3])
-                        .map(|p| (p[1].parse::<i64>().unwrap_or(0), p[2].to_string()))
-                        .collect();
-                    val_queue.push((id, name, table));
+                    let mut table = Vec::new();
+                    let mut rest = c[3].trim();
+                    while !rest.is_empty() {
+                        let Some(p) = pair.captures(rest) else {
+                            note(&mut errors, lenient, syntax(lineno, t, "bad VAL_ pair"))?;
+                            break;
+                        };
+                        rest = &rest[p.get(0).unwrap().end()..];
+                        match p[1].parse::<i128>() {
+                            Ok(v) if (i64::MIN as i128..=u64::MAX as i128).contains(&v) => {
+                                table.push((v, p[2].replace("\\\"", "\"").replace("\\\\", "\\")));
+                            }
+                            _ => note(&mut errors, lenient, syntax(lineno, t, "bad VAL_ value"))?,
+                        }
+                    }
+                    if !table.is_empty() {
+                        val_queue.push((id, name, table));
+                    }
                 }
                 None => note(&mut errors, lenient, syntax(lineno, t, "bad VAL_"))?,
             }

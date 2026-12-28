@@ -40,7 +40,7 @@ pub struct Signal {
     pub unit: String,
     pub receivers: Vec<String>,
     /// `VAL_` enum entries `(raw, text)`; empty when the signal has none.
-    pub value_table: Vec<(i64, String)>,
+    pub value_table: Vec<(i128, String)>,
     pub mux: Mux,
 }
 

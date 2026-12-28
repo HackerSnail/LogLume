@@ -227,7 +227,10 @@ impl IpcError {
 #[serde(rename_all = "camelCase")]
 pub struct SignalValueJson {
     pub name: String,
-    pub raw: i64,
+    pub raw: i128,
+    /// Exact decimal text when the numeric field is outside JS's safe range.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub raw_exact: Option<String>,
     pub physical: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub enum_text: Option<String>,
@@ -579,6 +582,7 @@ impl From<CoreExportStats> for ExportStatsJson {
 
 fn signal_value_json(s: SignalValue) -> SignalValueJson {
     SignalValueJson {
+        raw_exact: s.raw_exact(),
         name: s.name,
         raw: s.raw,
         physical: s.physical,
@@ -715,6 +719,25 @@ mod can_tests {
         assert!((temp.physical - 50.0).abs() < 1e-9);
         assert_eq!(temp.enum_text.as_deref(), Some("Normal"));
         assert_eq!(temp.unit, "degC");
+    }
+
+    #[test]
+    fn ipc_and_jsonl_keep_unsigned_raw_and_exact_display_text_without_bloating_small_values() {
+        let db = lumelog_can::dbc::parse(include_str!(
+            "../../../crates/lumelog-can/tests/data/integers.dbc"
+        )).unwrap();
+        let row = frame_json(&frame(291, [255; 64], 8, None, FrameFlags::default()), Some(&db));
+        let wire = serde_json::to_value(&row).unwrap();
+        let signals = &wire["signals"];
+        assert_eq!(signals[0]["raw"].as_u64(), Some(u64::MAX));
+        assert_eq!(signals[0]["rawExact"], u64::MAX.to_string());
+        assert_eq!(signals[0]["enumText"], "Maximum");
+        assert_eq!(signals[1]["raw"], -1);
+        assert!(signals[1].get("rawExact").is_none());
+        assert!(signals[3]["physical"].is_null());
+        let line = crate::can_export::jsonl_line(&row);
+        assert!(line.contains(r#""raw":18446744073709551615,"#));
+        assert!(line.contains(r#""rawExact":"18446744073709551615""#));
     }
 
     #[test]

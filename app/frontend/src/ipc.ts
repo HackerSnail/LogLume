@@ -75,7 +75,10 @@ export interface DocEntry {
 export interface SignalValueJson {
   name: string;
   raw: number;
-  physical: number;
+  /** Supplied for integers that cannot safely round-trip through Number. */
+  rawExact?: string;
+  /** null when the DBC scale or offset overflows a finite measurement. */
+  physical: number | null;
   enumText?: string;
   unit: string;
 }

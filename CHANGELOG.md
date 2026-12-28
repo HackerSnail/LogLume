@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-28 — CAN 无符号 64 位原始值、精确枚举和溢出筛选
+
+**Files:** `crates/lumelog-can/src/{bin/lumelog-can,dbc,dbc/parse,decode,frame}.rs`、`crates/lumelog-can/tests/{integers.rs,data/integers.dbc}`、`app/src-tauri/src/{can_export,dto}.rs`、`app/frontend/src/{canfilter,canfilter.test,canpanel,canpanel.test,ipc}.ts`、`README.md`、`docs/features.md`。
+**Why:** 八个 FF 按无符号信号解码曾得到 -1，大枚举越界还会误命中 0。原始值和枚举共用可覆盖 i64、u64 的整数类型，宽容模式记录无效值。JSONL 保留整数并为超出 JS 安全范围的值提供精确文本，命令行也给出命中的枚举名称。物理值继续使用双精度，溢出时界面给出提示，前后端均排除这类数值比较。
+**验证:** `cargo test --locked --workspace` 754 项通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings` 和 `npm --prefix app/frontend run build` 通过，`npm --prefix app/frontend test` 88 个文件、701 项通过。`integers.rs` 覆盖大小端、符号、2^53、i64 最小值、u64 最大值、越界与转义枚举。隔离 Windows WebView2 实测 5 帧，按两种字节序从载荷独立还原整数并核对桌面 JSONL。原始值显示和复制均为 18446744073709551615，溢出值显示为「—」，筛选 ≤ 0 后表格与导出均仅保留第 2、3 行。文件选择与剪贴板使用测试回调。
+
 ## 2026-12-28 — 只读启动延后编辑器加载，修复首次打开时函数列表为空
 
 **Files:** `app/frontend/src/{clipboard,editor,editor.test,editor-navigation,field-clipboard,language,language.test,main,navigation,navigation.test,save-flow,statusbar,syntax-catalog}.ts`、`app/frontend/vite.config.ts`。

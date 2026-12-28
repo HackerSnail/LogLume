@@ -111,6 +111,29 @@ describe("CAN frames and statistics", () => {
     panel.destroy();
   });
 
+  it("shows exact wide raw integers, signed enums and an explicit gap on overflow", async () => {
+    const { host, store, panel, key } = setup();
+    store.push([{ ...frame(4), signals: [
+      { name: "Full", raw: 2 ** 64, rawExact: "18446744073709551615", physical: 2 ** 64,
+        enumText: "Maximum", unit: "ticks" },
+      { name: "Signed", raw: -1, physical: -0.5, enumText: "Negative", unit: "" },
+      { name: "Voltage", raw: 255, physical: null, unit: "V" },
+    ] }]);
+    await new Promise(requestAnimationFrame);
+    key("End");
+    key(" ");
+    await new Promise(requestAnimationFrame);
+    const rows = Array.from(host.querySelectorAll<HTMLTableRowElement>(".can-signals tbody tr"));
+    expect(rows[0].cells[1].textContent).toBe("18446744073709551615");
+    expect(rows[0].cells[2].title).toContain("双精度");
+    expect(rows[0].cells[3].textContent).toBe("Maximum");
+    expect(rows[1].cells[1].textContent).toBe("-1");
+    expect(rows[1].cells[3].textContent).toBe("Negative");
+    expect(rows[2].cells[2].textContent).toBe("—");
+    expect(rows[2].cells[2].title).toContain("溢出");
+    panel.destroy();
+  });
+
   it("copies all groups, drills down and restores the original filter", async () => {
     const { panel, host, button, opts } = setup();
     panel.setFilter({ dataHex: "DE" });

@@ -43,13 +43,22 @@ impl Frame {
 #[derive(Debug, Clone, PartialEq)]
 pub struct SignalValue {
     pub name: String,
-    /// Raw integer bits, sign-extended (two's complement when `is_signed`).
-    pub raw: i64,
+    /// Value in the union of i64 and u64. Sign-extend only signed signals.
+    pub raw: i128,
     /// `raw * factor + offset`.
     pub physical: f64,
     /// Enum text when the raw value hits a `VAL_` table entry.
     pub enum_text: Option<String>,
     pub unit: String,
+}
+
+impl SignalValue {
+    /// JSON numbers preserve all integer digits on disk, but a JavaScript
+    /// client rounds integers outside this range when parsing them.
+    pub fn raw_exact(&self) -> Option<String> {
+        const SAFE: i128 = (1_i128 << 53) - 1;
+        (!(-SAFE..=SAFE).contains(&self.raw)).then(|| self.raw.to_string())
+    }
 }
 
 /// A frame plus its (optional) DBC-driven signal decoding.

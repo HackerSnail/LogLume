@@ -284,13 +284,21 @@ fn frame_json(f: &Frame, msg: Option<&Message>) -> String {
         let sigs: Vec<String> = decode_signals(m, f.payload())
             .iter()
             .map(|sv| {
-                format!(
-                    "{{\"name\":\"{}\",\"raw\":{},\"physical\":{},\"unit\":\"{}\"}}",
+                let mut signal = format!(
+                    "{{\"name\":\"{}\",\"raw\":{},\"physical\":{},\"unit\":\"{}\"",
                     json_escape(&sv.name),
                     sv.raw,
                     if sv.physical.is_finite() { sv.physical.to_string() } else { "null".to_string() },
                     json_escape(&sv.unit)
-                )
+                );
+                if let Some(exact) = sv.raw_exact() {
+                    signal.push_str(&format!(",\"raw_exact\":\"{exact}\""));
+                }
+                if let Some(label) = &sv.enum_text {
+                    signal.push_str(&format!(",\"enum_text\":\"{}\"", json_escape(label)));
+                }
+                signal.push('}');
+                signal
             })
             .collect();
         s.push_str(&format!(",\"message_name\":\"{}\"", json_escape(&m.name)));

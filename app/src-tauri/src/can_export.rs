@@ -255,7 +255,7 @@ pub fn export_can<W: Write>(
 
 /// True iff `fj` satisfies every active axis of `f` (AND), matching
 /// `canfilter.ts`'s `applyCanFilter` exactly — including `Object.is` float
-/// equality for `==` (bit-equal: `NaN==NaN` is true, `+0 != -0`).
+/// equality for finite values. Non-finite measurements are null on the wire.
 pub fn frame_matches(fj: &FrameJson, f: &CanFilterJson) -> bool {
     if f.channel.is_some_and(|ch| ch != fj.channel)
         || f.frame_kind.is_some_and(|k| k != fj.kind())
@@ -296,8 +296,8 @@ pub fn frame_matches(fj: &FrameJson, f: &CanFilterJson) -> bool {
     // Signal condition: active only when name + op + value are all present.
     if let (Some(sig), Some(op), Some(val)) = (&f.signal_name, f.signal_op, f.signal_value) {
         let physical = match fj.signals.iter().find(|s| &s.name == sig) {
-            Some(s) => s.physical,
-            None => return false, // no such signal -> excluded (Object.is-safe)
+            Some(s) if s.physical.is_finite() => s.physical,
+            _ => return false, // missing or overflowed measurement
         };
         let ok = match op {
             SignalOp::Gt => physical > val,
@@ -338,7 +338,8 @@ mod tests {
     fn sig(name: &str, physical: f64) -> SignalValueJson {
         SignalValueJson {
             name: name.to_string(),
-            raw: physical as i64,
+            raw: physical as i128,
+            raw_exact: None,
             physical,
             enum_text: None,
             unit: String::new(),
@@ -413,12 +414,28 @@ mod tests {
         let mut flt = f();
         flt.signal_name = Some("S".into());
         flt.signal_op = Some(SignalOp::Eq);
-        // NaN == NaN under Object.is (bit-equal), unlike f64 ==.
-        flt.signal_value = Some(f64::NAN);
-        assert!(frame_matches(&frame(1, Some("M"), None, vec![sig("S", f64::NAN)]), &flt), "Object.is(NaN,NaN) true");
+        flt.signal_value = Some(0.0);
+        assert!(!frame_matches(&frame(1, Some("M"), None, vec![sig("S", -0.0)]), &flt));
         flt.signal_value = Some(5.0);
         assert!(frame_matches(&frame(1, Some("M"), None, vec![sig("S", 5.0)]), &flt));
         assert!(!frame_matches(&frame(1, Some("M"), None, vec![sig("S", 5.0001)]), &flt));
+    }
+
+    #[test]
+    fn overflow_is_not_a_measurement_for_any_filter() {
+        for value in [f64::NEG_INFINITY, f64::NAN, f64::INFINITY] {
+            let row = frame(1, Some("M"), None, vec![sig("V", value)]);
+            assert!(frame_matches(&row, &f()));
+            for op in [SignalOp::Gt, SignalOp::Lt, SignalOp::Ge, SignalOp::Le, SignalOp::Eq] {
+                let filter = CanFilterJson {
+                    signal_name: Some("V".into()),
+                    signal_op: Some(op),
+                    signal_value: Some(0.0),
+                    ..Default::default()
+                };
+                assert!(!frame_matches(&row, &filter));
+            }
+        }
     }
 
     #[test]

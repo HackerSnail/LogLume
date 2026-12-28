@@ -392,9 +392,11 @@ export class CanPanel {
     const body = table.createTBody();
     for (const s of f.signals) {
       const row = body.insertRow();
-      for (const value of [s.name, s.raw, s.physical, s.enumText ?? "—", s.unit || "—"]) {
+      for (const value of [s.name, s.rawExact ?? s.raw, s.physical ?? "—", s.enumText ?? "—", s.unit || "—"]) {
         row.insertCell().textContent = String(value);
       }
+      if (s.physical == null) row.cells[2].title = "物理值溢出，无法参与数值筛选";
+      else if (s.rawExact) row.cells[2].title = "物理值按双精度浮点数计算，完整整数见原始值";
     }
     box.append(table);
     return box;
