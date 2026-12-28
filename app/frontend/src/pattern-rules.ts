@@ -33,8 +33,8 @@ export class RuleBook {
   private version: string | null;
   rules: Rule[];
 
-  constructor(private storage: StorageLike) {
-    this.version = storage.getItem(PATTERN_STORE);
+  constructor(private storage: StorageLike, private storeKey = PATTERN_STORE) {
+    this.version = storage.getItem(this.storeKey);
     const list: unknown = this.version === null ? [] : JSON.parse(this.version);
     if (!Array.isArray(list) || list.length > MAX_RULES) throw new Error("规则列表无效");
     this.rules = list.map(clean);
@@ -52,9 +52,9 @@ export class RuleBook {
 
   private write(next: Rule[]): void {
     if (next.length > MAX_RULES) throw new Error("本机最多保存 32 条规则，请先移除不再使用的规则");
-    if (this.version !== this.storage.getItem(PATTERN_STORE)) throw new Error("规则列表已变化，请重新打开窗口");
+    if (this.version !== this.storage.getItem(this.storeKey)) throw new Error("规则列表已变化，请重新打开窗口");
     const data = JSON.stringify(next);
-    this.storage.setItem(PATTERN_STORE, data);
+    this.storage.setItem(this.storeKey, data);
     this.version = data;
     this.rules = next;
   }

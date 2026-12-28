@@ -1,5 +1,5 @@
 import { parserRegexPreview, type FieldOptions, type PatternTrial } from "./ipc";
-import { examples, RuleBook, readTrial, trialLines, type TrialSource, type Rule } from "./pattern-rules";
+import { examples as fieldExamples, PATTERN_STORE, RuleBook, readTrial, trialLines, type TrialSource, type Rule } from "./pattern-rules";
 import { isIMEEvent } from "./shell";
 import "./pattern-dialog.css";
 
@@ -7,7 +7,7 @@ export type ApplyPattern = (pattern: string, ignoreCase: boolean, keys: string[]
   finish: () => boolean) => void;
 const template = `
   <form>
-    <header><h2 id="rx-heading">正则解析为表格</h2><span class="rx-file"></span></header>
+    <header><h2 id="rx-heading"></h2><span class="rx-file"></span></header>
     <section class="rx-rules">
       <select name="rules" aria-label="选择示例或已保存规则"></select>
       <input name="ruleName" placeholder="规则名称" aria-label="规则名称" maxlength="48" autocomplete="off">
@@ -19,7 +19,7 @@ const template = `
       <header><label for="rx-pattern">正则表达式</label>
         <label><input type="checkbox" name="ignoreCase">正则忽略大小写</label></header>
       <textarea name="pattern" id="rx-pattern" rows="2" spellcheck="false" autocomplete="off" aria-describedby="rx-tip"></textarea>
-      <small id="rx-tip">每行取首个匹配，每个命名组生成一列，如 (?&lt;rpm&gt;[0-9]+)。使用 Rust 正则，不支持前后断言和反向引用。</small>
+      <small id="rx-tip"></small>
     </section>
     <section class="rx-preview">
       <header>
@@ -38,9 +38,9 @@ const template = `
     <output role="alert"></output>
     <footer>
       <small class="rx-range"></small>
-      <button type="button" name="columns">选列与范围…</button>
+      <button type="button" class="rx-alternate"></button>
       <button type="button" name="dismiss">取消</button>
-      <button class="primary" name="run" title="用本规则解析文档（Ctrl+Enter）">解析文档</button>
+      <button class="primary" name="run"></button>
     </footer>
   </form>`;
 
@@ -69,10 +69,38 @@ function paint(host: HTMLElement, data: PatternTrial, rows: string[], start: num
 }
 
 function describe(e: unknown) {
+  if (e instanceof Error && "zh" in e && typeof e.zh === "string") return e.zh;
   return e instanceof Error ? e.message : String(e);
 }
 
 export function openPatternDialog(source: TrialSource, initial: FieldOptions, apply: ApplyPattern): void {
+  const range = initial.from === 1 && !initial.to ? "全文" : `第 ${initial.from}–${initial.to ?? "末"} 行`;
+  const fields = (initial.contains ? " · 有原文筛选" : "") + (initial.errorsOnly ? " · 仅未识别" : "");
+  openRuleDialog(source, initial, apply, {
+    title: "正则解析为表格", store: PATTERN_STORE, examples: fieldExamples, preview: parserRegexPreview,
+    hint: "每行取首个匹配，每个命名组生成一列，如 (?<rpm>[0-9]+)。使用 Rust 正则，不支持前后断言和反向引用。",
+    footer: `解析${range}${fields}，试跑样本不会保存`, action: "解析文档",
+    alternate: { name: "columns", label: "选列与范围…" },
+  });
+}
+
+interface DialogMode {
+  title: string;
+  store: string;
+  examples: (Rule & { sample: string })[];
+  preview(pattern: string, ignoreCase: boolean, rows: string[]): Promise<PatternTrial>;
+  summary?(result: PatternTrial): string;
+  hint: string;
+  footer: string;
+  action: string;
+  alternate?: { name: string; label: string };
+}
+
+/** Trial, local rule management and stale-sample protection are shared.
+ * Each log format supplies its own Rust preview, examples and storage key. */
+export function openRuleDialog(source: TrialSource, initial: Pick<FieldOptions, "pattern" | "ignoreCase">,
+  apply: ApplyPattern, mode: DialogMode): void {
+  const { examples } = mode;
   const dialog = document.createElement("dialog");
   dialog.className = "pattern-dialog";
   dialog.setAttribute("aria-labelledby", "rx-heading");
@@ -88,17 +116,24 @@ export function openPatternDialog(source: TrialSource, initial: FieldOptions, ap
   const sample = get<HTMLTextAreaElement>("[name=sample]");
   const save = button("saveRule"), del = button("deleteRule");
   const status = get(".rx-state"), notice = get(".rx-notice"), grid = get(".rx-table"), error = get("output");
-  const run = button("run"), columns = button("columns");
+  const run = button("run"), alternate = get<HTMLButtonElement>(".rx-alternate");
+  get("#rx-heading").textContent = mode.title;
+  get("#rx-tip").textContent = mode.hint;
+  get(".rx-range").textContent = mode.footer;
+  run.textContent = mode.action;
+  run.title = mode.action + "（Ctrl+Enter）";
+  alternate.hidden = !mode.alternate;
+  if (mode.alternate) {
+    alternate.name = mode.alternate.name;
+    alternate.textContent = mode.alternate.label;
+  }
   const file = get(".rx-file");
   file.textContent = file.title = source.name;
-  const range = initial.from === 1 && !initial.to ? "全文" : `第 ${initial.from}–${initial.to ?? "末"} 行`;
-  const fields = (initial.contains ? " · 有原文筛选" : "") + (initial.errorsOnly ? " · 仅未识别" : "");
-  get(".rx-range").textContent = `解析${range}${fields}，试跑样本不会保存`;
   scope.options[1].textContent = `从当前行（${source.cursor}）`;
   if (source.cursor > 1) scope.value = "cursor";
 
   let book: RuleBook | undefined;
-  try { book = new RuleBook(localStorage); }
+  try { book = new RuleBook(localStorage, mode.store); }
   catch { notice.textContent = "无法读取本机规则，本次仍可试跑和解析"; }
   let approved: PatternTrial | undefined;
   let example = 0;
@@ -129,7 +164,7 @@ export function openPatternDialog(source: TrialSource, initial: FieldOptions, ap
     del.disabled = !listed();
     save.textContent = confirm === "save" ? "确认覆盖" : "保存规则";
     del.textContent = confirm === "delete" ? "确认删除" : "删除";
-    run.disabled = columns.disabled = !approved;
+    run.disabled = alternate.disabled = !approved;
   };
   const disarm = () => {
     confirm = undefined;
@@ -160,12 +195,12 @@ export function openPatternDialog(source: TrialSource, initial: FieldOptions, ap
     status.textContent = "正在试跑…";
     timer = setTimeout(async () => {
       try {
-        const result = await parserRegexPreview(pattern.value, ignore.checked, rows);
+        const result = await mode.preview(pattern.value, ignore.checked, rows);
         if (ticket !== request) return;
         approved = result;
         const count = result.rows.filter(r => !r.reason).length;
         const cap = result.keys.length > 32 ? "，仅预览前 32 列" : "";
-        status.textContent = `命中 ${count}/${rows.length} 行 · ${result.keys.length} 列${cap}`;
+        status.textContent = mode.summary?.(result) ?? `命中 ${count}/${rows.length} 行 · ${result.keys.length} 列${cap}`;
         if (rows.length) paint(grid, result, rows, first);
         else grid.textContent = sampleIssue || "样本为空，仍可使用此规则解析文档";
       } catch (e) {
@@ -275,8 +310,7 @@ export function openPatternDialog(source: TrialSource, initial: FieldOptions, ap
   };
   const submit = (configure: boolean) => {
     if (!approved || !valid()) return;
-    // Keep the rule and manual sample intact under the column chooser.
-    // Only a successful confirmation in that dialog ends the trial.
+    // Nested dialogs can defer finishing so a cancelled action keeps the sample.
     apply(pattern.value, ignore.checked, approved.keys, configure, () => {
       if (!valid()) return false;
       close();
@@ -284,7 +318,7 @@ export function openPatternDialog(source: TrialSource, initial: FieldOptions, ap
     });
   };
   form.onsubmit = e => { e.preventDefault(); submit(false); };
-  columns.onclick = () => submit(true);
+  alternate.onclick = () => submit(true);
   button("dismiss").onclick = close;
   dialog.onclose = close;
   dialog.onkeydown = e => {

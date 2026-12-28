@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-28 — CAN 正则本机试跑、逐行诊断和命名规则
+
+**Files:** `crates/lumelog-can/src/source/regex_source.rs`、`app/src-tauri/src/{can_preview,lib,menu}.rs`、`app/frontend/src/{can-regex-dialog,can-regex-dialog.test,can-timing,can-timing-form,pattern-dialog,pattern-rules,main,ipc,keymap}.ts`、`{can-timing,pattern-dialog}.css`、`README.md`、`docs/features.md`。
+**Why:** 多通道格式需要在扫描全文前检查时间、帧类型和跳过原因。Rust 试跑与流式解析共用单行逻辑，记录不会改变计数。复用正则拆列的样本和规则管理，独立存储 CAN 规则。支持当前行、开头、手填、四套示例，区分设置报文源、立即解析和只填周期检查。限 12 行、64 KiB，样本不入库。
+**验证:** `cargo test --locked --workspace` 786 通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings`、`npm --prefix app/frontend run build` 通过，`vitest run --maxWorkers=3 --minWorkers=1` 94 文件 745 通过。Windows WebView2 验证四例、四种逐行错误、非法规则禁用提交、保存与删除、394 px 窄窗、只设置源后仍为 0 帧、重新打开解析出 9 帧、周期检查保留 10 ms 下限并得到 5 组。205 MiB 只读日志从第 3 行与开头各取 12 行，回归普通拆列规则。
+
 ## 2026-12-28 — CAN 正则识别多通道、帧格式和时间单位，单行识别覆盖编辑器和只读日志
 
 **Files:** `crates/lumelog-can/src/{source/regex_source,bin/lumelog-can}.rs`、`tests/regex_fields.rs`、`app/src-tauri/src/{commands,dto,can_export}.rs`、`app/frontend/src/{can-regex,can-regex.test,can-timing-form,can-timing,canpanel,canpanel.test,ipc,main}.ts`、`styles.css`、`README.md`、`docs/features.md`。

@@ -14,6 +14,7 @@ interface DocumentSource {
   kind: string;
   regex: string;
   selection?: string;
+  trial?: import("./pattern-rules").TrialSource;
   filter: CanFilter;
   current(): boolean;
   input(): LineInput;
@@ -64,6 +65,8 @@ export class TimingDialog {
     this.action("back", () => this.showReport());
     this.action("blf", () => void this.pick());
     this.action("doc", () => this.source(false));
+    this.button("trial").hidden = !host.doc?.trial;
+    this.action("trial", () => void this.trial());
     this.action("clear", () => {
       fillScope(this.form, {});
       this.field("upper").value = this.field("lower").value = "";
@@ -142,6 +145,23 @@ export class TimingDialog {
     this.button("start").disabled = blf ? !this.path : !this.current;
     this.error("");
     this.feedback("");
+  }
+
+  private async trial(): Promise<void> {
+    const trial = this.host.doc?.trial;
+    if (!trial || !this.current || this.task) return;
+    try {
+      const { openCanPattern } = await import("./can-regex-dialog");
+      if (this.closed || !this.root.open || this.task || this.form.hidden || this.blf ||
+          this.format !== "regex" || !this.current || document.querySelector(".pattern-dialog")) return;
+      const field = this.field("regex");
+      openCanPattern(trial, field.value, "timing", value => {
+        if (!this.current || this.closed) return;
+        field.value = value;
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+        field.focus();
+      });
+    } catch (e) { this.error(message(e)); }
   }
 
   private async pick(): Promise<void> {

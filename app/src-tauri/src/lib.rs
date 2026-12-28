@@ -5,6 +5,7 @@
 
 mod ai;
 mod can_export;
+mod can_preview;
 mod can_timing;
 mod commands;
 mod compare;
@@ -165,6 +166,7 @@ pub fn run() {
             can_timing::can_timing_close,
             commands::can_cancel,
             commands::can_decode_snippet,
+            can_preview::can_regex_preview,
             query::filter_run,
             issues::issue_run,
             issues::sample::issue_sample,

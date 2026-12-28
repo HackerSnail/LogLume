@@ -636,6 +636,7 @@ function industrialRows(): MenuRow[] {
       label: canDockVisible ? "隐藏报文面板" : "报文面板（过滤 / 导出）",
       run: () => toggleCanDock(),
     },
+    { label: "CAN 正则试跑与规则…", run: () => void editCanPattern() },
     { label: "CAN 周期检查…", hint: "日志 / BLF", run: () => void openTiming() },
     { label: "打开 BLF…", run: () => void openBlfFile() },
     { label: "导入 DBC…", run: () => void importDbc() },
@@ -1464,7 +1465,8 @@ function buildCanDock(): HTMLElement {
   canRegexInput.placeholder = "命名组 (?<id>...) 和 (?<data>...)";
   canRegexInput.title = CAN_REGEX_TITLE;
   canRegexInput.addEventListener("input", rememberCanSource);
-  canRegexRow.append(document.createTextNode("正则 "), canRegexInput);
+  canRegexRow.append(canRegexInput, mkBtn("试跑与规则…", "预览当前日志的 CAN 正则，管理本机规则",
+    () => void editCanPattern()));
 
   const importBtn = mkBtn("导入 DBC", "导入 .dbc 信号数据库", () => void importDbc());
   canDbcLine = document.createElement("span");
@@ -2046,17 +2048,57 @@ function exportAllFields(initial: import("./ipc").FieldOptions, known: string[])
   }).catch(reportError);
 }
 
+function trialSource(id: number, valid: () => boolean): import("./pattern-rules").TrialSource {
+  const state = docStates.get(id)!;
+  const { path, revision, encoding } = state;
+  const editor = editors.get(id)?.view.state;
+  const list = lists.get(id);
+  const cursor = editor ? editor.doc.lineAt(editor.selection.main.head).number : list?.findStartLine() ?? 1;
+  return {
+    id, name: basenameOf(path), cursor, doc: editor?.doc,
+    current: () => valid() && tabs.active()?.info.docId === id && docStates.get(id) === state &&
+      state.path === path && state.revision === revision && state.encoding === encoding &&
+      editors.get(id)?.view.state.doc === editor?.doc && lists.get(id) === list,
+    available: () => ({ lines: editor?.doc.lines ?? indexed.get(id) ?? state.totalLines,
+      indexing: indexing.has(id) }),
+  };
+}
+
+async function editCanPattern(): Promise<void> {
+  if (document.querySelector("dialog[open]")) return;
+  const id = tabs.active()?.info.docId;
+  if (id === undefined || !docStates.has(id)) return toastMsg("请先打开一个文档");
+  if (canJob || canExportJob) return toastMsg("请先停止正在进行的 CAN 任务");
+  const source = trialSource(id, () => !canJob && !canExportJob);
+  const initial = canSources.get(id);
+  try {
+    const { openCanPattern } = await import("./can-regex-dialog");
+    if (!source.current() || document.querySelector("dialog[open]")) return;
+    openCanPattern(source, initial?.regex ?? "", "panel", (regex, run) => {
+      if (blfView) {
+        blfView = null;
+        canFilters.delete(BLF_KEY);
+      }
+      if (initial?.kind !== "regex" || initial.regex !== regex) invalidateCan(id);
+      canSources.set(id, { kind: "regex", regex });
+      if (!canDockVisible) toggleCanDock();
+      else switchCanView();
+      if (run) void parseActive();
+      else {
+        canRegexInput?.focus();
+        toastMsg("已应用到当前文档，可解析报文、识别选中或检查周期");
+      }
+    });
+  } catch (e) { reportError(e); }
+}
+
 function editFieldPattern(initial: import("./ipc").FieldOptions, apply: import("./pattern-dialog").ApplyPattern): void {
   const source = parserSource(REGEX_PARSER);
   if (!source) return;
-  const { id, state, editor, list, current, path } = source;
-  const cursor = editor ? editor.doc.lineAt(editor.selection.main.head).number : list?.findStartLine() ?? 1;
+  const trial = trialSource(source.id, source.current);
   void import("./pattern-dialog").then(({ openPatternDialog }) => {
-    if (!current() || document.querySelector("dialog[open]")) return;
-    openPatternDialog({ id, current, cursor, name: basenameOf(path), doc: editor?.doc,
-      available: () => ({ lines: editor?.doc.lines ?? indexed.get(id) ?? state.totalLines,
-        indexing: indexing.has(id) }),
-    }, initial, apply);
+    if (!trial.current() || document.querySelector("dialog[open]")) return;
+    openPatternDialog(trial, initial, apply);
   }).catch(reportError);
 }
 
@@ -2544,7 +2586,7 @@ async function openTiming(): Promise<void> {
         id, name: basenameOf(path) + (origin?.isDirty() || isDraft(path) ? "（未保存）" : ""),
         filter: canFilters.get(id) ?? {}, selection: selectedLineRange(id),
         kind: saved?.kind ?? (extOf(path) === "asc" ? "asc" : "candump"), regex: saved?.regex ?? "",
-        current, input: () => lineInput(ds, origin),
+        current, trial: trialSource(id, current), input: () => lineInput(ds, origin),
         reveal: (line: number) => {
           if (canDockVisible && canDockEl?.classList.contains("is-large")) {
             canDockEl.querySelector<HTMLButtonElement>(".can-expand")?.click();
@@ -5348,6 +5390,7 @@ const ACTION_DEFS: ActionDef[] = [
   },
   { id: "sidebar", title: "显示 / 隐藏侧栏", run: () => toggleSidebar() },
   { id: "inspector", title: "显示 / 隐藏文档信息栏", run: () => toggleInspector() },
+  { id: "can-regex", title: "CAN 正则试跑与规则…", run: () => void editCanPattern() },
   { id: "can-timing", title: "CAN 周期检查（日志 / BLF）…", run: () => void openTiming() },
   { id: "can-panel", title: "报文面板：显示 / 隐藏", run: () => toggleCanDock() },
   { id: "parser-panel", title: "日志和插件解析为表格：JSONL / 键值对 / 时间与级别 / 正则", run: () => toggleParserDock() },

@@ -21,9 +21,10 @@ export const layout = `
         <button type="button" data-action="doc">使用当前文档</button>
         <small>无需导入 DBC 或预先解析报文</small>
       </div>
-      <label class="ct-pattern" hidden>正则表达式
-        <input name="regex" spellcheck="false" placeholder="${CAN_REGEX_HINT}">
-      </label>
+      <div class="ct-pattern" hidden>
+        <label>正则表达式<input name="regex" spellcheck="false" placeholder="${CAN_REGEX_HINT}"></label>
+        <button type="button" data-action="trial">试跑与规则…</button>
+      </div>
       <div class="ct-limits">
         <label>周期下限（ms）<input name="lower" inputmode="decimal" placeholder="不限" maxlength="26"></label>
         <label>周期上限（ms）<input name="upper" inputmode="decimal" placeholder="不限" maxlength="26"></label>

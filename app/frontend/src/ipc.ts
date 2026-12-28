@@ -1462,6 +1462,10 @@ export function fieldExportFinish(id: number, publish: boolean): Promise<void> {
   return call("field_export_finish", { id, publish });
 }
 
+export function canRegexPreview(pattern: string, lines: string[]): Promise<{ frame: FrameJson | null; reason: string | null }[]> {
+  return call("can_regex_preview", { pattern, lines });
+}
+
 export interface PatternTrial {
   keys: string[];
   rows: { cells: string[]; reason: string | null }[];

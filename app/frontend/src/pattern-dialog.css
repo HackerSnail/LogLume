@@ -1,4 +1,5 @@
 .pattern-dialog {
+  --rx-note: color-mix(in srgb, var(--fg) 42%, var(--muted));
   width: min(828px, 94vw);
   max-height: 92vh;
   box-sizing: border-box;
@@ -28,7 +29,7 @@
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-  color: var(--muted);
+  color: var(--rx-note);
 }
 .pattern-dialog :is(input:not([type=checkbox]), textarea, select, button) {
   min-width: 0;
@@ -47,7 +48,7 @@
 .pattern-dialog :is(:focus-visible, textarea:focus) { outline: 1px solid var(--accent); outline-offset: -1px; }
 .pattern-dialog .rx-rules > :is(select, input) { flex: 1; }
 .pattern-dialog :is(.rx-state, header label:last-child) { margin-left: auto; }
-.pattern-dialog :is(small, .rx-state) { color: var(--muted); font-size: var(--fs-12); }
+.pattern-dialog :is(small, .rx-state) { color: var(--rx-note); font-size: var(--fs-12); }
 .pattern-dialog form textarea {
   width: 100%;
   display: block;
@@ -62,7 +63,7 @@
   border-radius: 4px;
   border: 1px solid var(--border);
   background: var(--bg);
-  color: var(--muted);
+  color: var(--rx-note);
 }
 .pattern-dialog .rx-table:not(:has(table)) { padding: 10px; box-sizing: border-box; }
 .pattern-dialog table { width: 100%; border-spacing: 0; font: var(--fs-12)/1.5 var(--font-mono); color: var(--fg); }
@@ -76,12 +77,17 @@
   text-overflow: ellipsis;
   border-bottom: 1px solid var(--border-soft);
 }
-.pattern-dialog :is(td, th):first-child { width: 1%; text-align: right; color: var(--muted); }
+.pattern-dialog :is(td, th):first-child { width: 1%; text-align: right; color: var(--rx-note); }
 .pattern-dialog td:nth-child(2) { max-width: min(300px, 36vw); }
 .pattern-dialog th { position: sticky; top: 0; background: var(--bg-panel); font-family: var(--font-ui); }
 .pattern-dialog tr:hover { background: var(--hover); }
-.pattern-dialog .rx-miss td:last-child { color: var(--muted); font-family: var(--font-ui); }
-.pattern-dialog output { color: var(--danger, #c94440); overflow-wrap: anywhere; }
+.pattern-dialog .rx-miss td:last-child {
+  color: color-mix(in srgb, var(--danger) 70%, var(--fg));
+  font-family: var(--font-ui);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.pattern-dialog output { color: var(--danger, #c94440); white-space: pre-wrap; overflow-wrap: anywhere; }
 .pattern-dialog .rx-notice { color: var(--accent); overflow-wrap: anywhere; }
 .pattern-dialog footer {
   padding: 10px 0 14px;

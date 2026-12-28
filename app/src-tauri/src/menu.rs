@@ -135,6 +135,7 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let data = SubmenuBuilder::new(app, "数据")
         .item(&mi(app, "menu:can-panel", "报文面板：显示 / 隐藏", None)?)
         .item(&mi(app, "menu:can-timing", "CAN 周期检查…", None)?)
+        .item(&mi(app, "menu:can-regex", "CAN 正则试跑与规则…", None)?)
         .item(&mi(app, "menu:can-import", "导入 DBC…", None)?)
         .item(&mi(app, "menu:can-parse", "解析当前文档为报文", None)?)
         .item(&mi(app, "menu:can-snippet", "识别选中为报文", None)?)

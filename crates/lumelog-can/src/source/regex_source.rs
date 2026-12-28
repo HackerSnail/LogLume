@@ -10,6 +10,22 @@ use regex::{Captures, Regex};
 
 const TIMES: [(&str, f64); 4] = [("ts", 1.0), ("ts_ms", 1e3), ("ts_us", 1e6), ("ts_ns", 1e9)];
 
+/// First reason that a record would be skipped. These errors contain no
+/// captured text, so previews can safely identify a field in a bad record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RegexIssue {
+    NoMatch,
+    Id,
+    Channel,
+    StandardId,
+    InvalidFlag(&'static str),
+    Kind,
+    Data,
+    TypeConflict,
+    UnexpectedPayload,
+    RequestedLength,
+}
+
 #[derive(Debug)]
 pub struct RegexSource<I> {
     lines: I,
@@ -43,16 +59,19 @@ impl<I: Iterator<Item = Line>> RegexSource<I> {
             skipped: 0,
         })
     }
+
+    /// Try a single sample without consuming the stream or changing its stats.
+    pub fn inspect_line(&self, line_number: u64, text: &str) -> Result<Frame, RegexIssue> {
+        let caps = self.re.captures(text).ok_or(RegexIssue::NoMatch)?;
+        parse_frame(caps, line_number, self.time)
+    }
 }
 
 impl<I: Iterator<Item = Line>> FrameSource for RegexSource<I> {
     fn next_frame(&mut self) -> Option<Frame> {
-        for (lineno, text) in self.lines.by_ref() {
-            if let Some(frame) = self
-                .re
-                .captures(&text)
-                .and_then(|caps| parse_frame(caps, lineno, self.time))
-            {
+        loop {
+            let (lineno, text) = self.lines.next()?;
+            if let Ok(frame) = self.inspect_line(lineno, &text) {
                 self.decoded += 1;
                 return Some(frame);
             }
@@ -60,7 +79,6 @@ impl<I: Iterator<Item = Line>> FrameSource for RegexSource<I> {
                 self.skipped += 1;
             }
         }
-        None
     }
 
     fn stats(&self) -> SourceStats {
@@ -125,37 +143,43 @@ fn flag(value: &str, on: &[&str], off: &[&str]) -> Option<bool> {
     }
 }
 
-fn parse_frame(caps: Captures<'_>, line_number: u64, time: Option<(&str, f64)>) -> Option<Frame> {
+fn parse_frame(
+    caps: Captures<'_>,
+    line_number: u64,
+    time: Option<(&str, f64)>,
+) -> Result<Frame, RegexIssue> {
+    use RegexIssue::*;
     let field = |name: &str| caps.name(name).map(|m| m.as_str().trim());
-    let raw = field("id")?;
+    let raw = field("id").ok_or(Id)?;
     let id = raw
         .strip_prefix("0x")
         .or_else(|| raw.strip_prefix("0X"))
         .unwrap_or(raw);
     if id.starts_with('+') {
-        return None;
+        return Err(Id);
     }
-    let can_id = u32::from_str_radix(id, 16).ok()?;
+    let can_id = u32::from_str_radix(id, 16).map_err(|_| Id)?;
     if can_id > 0x1fff_ffff {
-        return None;
+        return Err(Id);
     }
-    let channel = channel(field("channel").unwrap_or("0"))?;
+    let channel = channel(field("channel").unwrap_or("0")).ok_or(Channel)?;
     let is_extended = match field("extended") {
         None => can_id > 0x7ff,
         Some(s) => flag(
             s,
             &["ext", "extended", "x", "29"],
             &["std", "standard", "11"],
-        )?,
+        )
+        .ok_or(InvalidFlag("extended"))?,
     };
     if !is_extended && can_id > 0x7ff {
-        return None;
+        return Err(StandardId);
     }
 
     let mut data = [0; 64];
-    let mut dlc = payload(caps.name("data")?.as_str(), &mut data)?;
-    let brs = flag(field("brs").unwrap_or("0"), &["brs"], &[])?;
-    let esi = flag(field("esi").unwrap_or("0"), &["esi"], &[])?;
+    let mut dlc = payload(caps.name("data").ok_or(Data)?.as_str(), &mut data).ok_or(Data)?;
+    let brs = flag(field("brs").unwrap_or("0"), &["brs"], &[]).ok_or(InvalidFlag("brs"))?;
+    let esi = flag(field("esi").unwrap_or("0"), &["esi"], &[]).ok_or(InvalidFlag("esi"))?;
     let mut is_remote = false;
     let mut is_error_frame = false;
     let kind_fd = match field("kind") {
@@ -172,26 +196,26 @@ fn parse_frame(caps: Captures<'_>, line_number: u64, time: Option<(&str, f64)>) 
         Some(s) if s.eq_ignore_ascii_case("can") || s.eq_ignore_ascii_case("classic") => {
             Some(false)
         }
-        Some(_) => return None,
+        Some(_) => return Err(Kind),
     };
     let is_fd = match field("fd") {
-        Some(s) => flag(s, &["fd", "canfd"], &["can", "classic"])?,
+        Some(s) => flag(s, &["fd", "canfd"], &["can", "classic"]).ok_or(InvalidFlag("fd"))?,
         None => kind_fd.unwrap_or(dlc > 8 || brs || esi),
     };
     if kind_fd.is_some_and(|kind| kind != is_fd) || (!is_fd && (dlc > 8 || brs || esi)) {
-        return None;
+        return Err(TypeConflict);
     }
     if (is_remote || is_error_frame) && dlc != 0 {
-        return None;
+        return Err(UnexpectedPayload);
     }
     if is_remote {
         let length = field("dlc").unwrap_or("0");
         if !length.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
+            return Err(RequestedLength);
         }
-        dlc = length.parse().ok()?;
+        dlc = length.parse().map_err(|_| RequestedLength)?;
         if dlc > 8 {
-            return None;
+            return Err(RequestedLength);
         }
     }
     // A missing or invalid time still yields a frame. Timing needs that
@@ -200,7 +224,7 @@ fn parse_frame(caps: Captures<'_>, line_number: u64, time: Option<(&str, f64)>) 
         let seconds = field(name)?.parse::<f64>().ok()? / scale;
         seconds.is_finite().then_some(seconds)
     });
-    Some(Frame {
+    Ok(Frame {
         line_number,
         timestamp,
         channel,
