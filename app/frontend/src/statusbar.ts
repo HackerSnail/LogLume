@@ -152,7 +152,22 @@ export class Statusbar {
     describe(this.modeSel);
   }
 
-  setMode(mode: string, editable: boolean): void {
+  setMode(mode: string, editable: boolean, resolved?: string | null): void {
+    this.modeSel.querySelector("[data-unavailable]")?.remove();
+    const auto = this.modeSel.querySelector<HTMLOptionElement>('option[value="auto"]');
+    if (auto) {
+      const label = Array.from(this.modeSel.options).find(o => o.value === (resolved ?? "plain"))?.text;
+      auto.text = editable && resolved !== undefined && mode === "auto" && label ? "Auto · " + label : "Auto";
+    }
+    if (editable && /^plugin:[a-z0-9_-]{1,64}$/i.test(mode) &&
+        !Array.from(this.modeSel.options).some(o => o.value === mode)) {
+      const missing = document.createElement("option");
+      missing.value = mode;
+      missing.textContent = "插件不可用 · " + mode.slice(7) + "（纯文本）";
+      missing.dataset.unavailable = "true";
+      missing.disabled = true;
+      this.modeSel.append(missing);
+    }
     this.modeSel.value = mode;
     if (!this.modeSel.value) this.modeSel.value = "auto";
     describe(this.modeSel);

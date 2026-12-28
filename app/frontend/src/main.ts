@@ -118,7 +118,8 @@ import { type CanFilter } from "./canfilter";
 import { TabStrip } from "./tabs";
 import { selectionSize, Statusbar } from "./statusbar";
 import { extOf } from "./encoding-menu";
-import { autoModeIdForPath, registerPluginLanguages, syntaxModes, type ModeId } from "./syntax-catalog";
+import { refreshSyntax, registerPluginLanguages, selectedSyntax, syntaxModes } from "./syntax-catalog";
+import type { SyntaxReport } from "./syntax-report";
 import { initTheme } from "./theme";
 import { mountGitPanel } from "./gitpanel";
 import {
@@ -3676,9 +3677,8 @@ function restoreLocation(id: number, place: FileLocation): void {
   const h = editors.get(id);
   if (h) {
     const syntax = place.syntax;
-    if (syntax && syntaxModes().some(mode => mode.id === syntax)) {
+    if (syntax && (syntaxModes().some(mode => mode.id === syntax) || /^plugin:[a-z0-9_-]{1,64}$/i.test(syntax))) {
       applyMode(id, syntax);
-      if (tabs.active()?.info.docId === id) status.setMode(syntax, true);
     }
     const doc = h.view.state.doc;
     const line = doc.line(Math.min(doc.lines, place.line));
@@ -3917,27 +3917,50 @@ function toggleEditorWrap(): void {
 // ---- syntax plugins (plugin interface, increment 1) -------------------------
 
 /** Plugin loads replace the whole registry, so overlapping calls are merged. */
-let pluginsInFlight: Promise<void> | null = null;
+let pluginsInFlight: Promise<SyntaxReport> | undefined;
+let lastSyntaxReport: SyntaxReport | undefined;
 
-async function initSyntaxPlugins(): Promise<void> {
-  if (pluginsInFlight) return pluginsInFlight;
-  pluginsInFlight = (async () => {
-    try {
-      const reply = await syntaxPluginsList();
-      const warnings = registerPluginLanguages(reply.plugins);
-      status.setSyntaxModes(syntaxModes());
-      const problems = [...warnings, ...reply.errors];
-      for (const p of problems) console.warn(p);
-      if (problems.length > 0) {
-        toastMsg(`${problems.length} 条语法插件问题（详情见控制台）`);
-      }
-    } catch {
-      // Plugin loading is optional; a shell without the command stays usable.
-    } finally {
-      pluginsInFlight = null;
+async function readSyntaxPlugins(): Promise<SyntaxReport> {
+  const reply = await syntaxPluginsList();
+  const warnings = registerPluginLanguages(reply.plugins);
+  status.setSyntaxModes(syntaxModes());
+  let refreshed = 0;
+  for (const [id, editor] of editors) {
+    const ds = docStates.get(id);
+    if (ds && refreshSyntax(editor, ds.path, ds.syntax)) refreshed++;
+  }
+  const active = tabs.active()?.info.docId;
+  if (active !== undefined) syncSyntax(active);
+  const problems = [...reply.errors, ...warnings];
+  return lastSyntaxReport = {
+    directory: reply.directory, problems, refreshed,
+    plugins: reply.plugins.map(({ id, name, extensions }) => ({ id, name, extensions })),
+  };
+}
+
+function reloadSyntax(): Promise<SyntaxReport> {
+  return pluginsInFlight ??= readSyntaxPlugins().finally(() => { pluginsInFlight = undefined; });
+}
+
+async function initSyntaxPlugins(manual = false): Promise<void> {
+  try {
+    const report = await reloadSyntax();
+    if (report.problems.length) {
+      if (manual) await showSyntaxReport(report);
+      else toastMsg(`${report.problems.length} 条语法插件问题，可在命令面板查看「语法插件加载报告」`);
+    } else if (manual) {
+      toastMsg(`已重载 ${report.plugins.length} 个语法插件，更新 ${report.refreshed} 个文档`);
     }
-  })();
-  return pluginsInFlight;
+  } catch (err) {
+    // The optional plugin command can be missing on a web-only development server.
+    if (manual) reportError(err);
+    else console.warn("Syntax plugins unavailable", err);
+  }
+}
+
+async function showSyntaxReport(report?: SyntaxReport): Promise<void> {
+  const ui = await import("./syntax-report");
+  ui.showSyntaxReport(report ?? await (pluginsInFlight ?? lastSyntaxReport ?? reloadSyntax()));
 }
 
 // ---- recent files + drag-drop open (M1 deferred debt) ------------------------
@@ -4370,6 +4393,8 @@ async function mountDoc(info: DocInfo, path: string): Promise<void> {
   docStates.set(info.docId, state);
   handle.loadBookmarkLines(bookmarkStore[path] ?? []);
   editorRef = handle;
+  // A registry reload can finish while the editor import is in flight.
+  refreshSyntax(handle, path, state.syntax);
   editors.set(info.docId, handle);
   tabs.add({ docId: info.docId, path }, handle);
   navigation.watchEditor(info.docId, handle);
@@ -4689,16 +4714,22 @@ async function changeEncoding(label: string): Promise<void> {
   }
 }
 
+function syncSyntax(docId: number): void {
+  if (docId !== tabs.active()?.info.docId) return;
+  const ds = docStates.get(docId);
+  if (!ds) return;
+  const editor = editors.get(docId);
+  status.setMode(ds.syntax ?? "auto", !!editor, editor?.currentMode());
+}
+
 function applyMode(docId: number, mode: string): void {
   const ds = docStates.get(docId);
-  const handle = editors.get(docId); // read-only docs have no syntax mode
+  const handle = editors.get(docId);
   if (!ds || !handle) return;
-  // `mode` comes from the dropdown / caller as a plain string (builtin name or
-  // `plugin:<id>`); only AUTO needs resolution against the doc's extension.
   ds.syntax = mode;
+  handle.setMode(selectedSyntax(ds.path, mode));
+  syncSyntax(docId);
   scheduleSession();
-  const resolved = (mode === "auto" ? autoModeIdForPath(ds.path) : mode) as ModeId | null;
-  handle.setMode(resolved === "plain" ? null : resolved); // reconfigure language only
 }
 
 async function saveAll(ids = tabs.list().map((t) => t.docId), announce = true): Promise<boolean> {
@@ -4849,7 +4880,7 @@ function syncStatus(docId: number): void {
   const ds = docStates.get(docId);
   if (!ds || docId !== tabs.active()?.info.docId) return;
   status.setEncoding(ds.encoding);
-  status.setMode(ds.syntax ?? "auto", ds.mode === "edit");
+  syncSyntax(docId);
   status.setEol(ds.eol);
   status.setInvalidCount(ds.invalid); // §5.4 — per-doc, restored on tab switch
   const view = tabs.get(docId);
@@ -5551,7 +5582,8 @@ function buildCommands(): Command[] {
     { id: "ai-query", title: "AI：总结查询结果", run: () => void runAiScenario("query") },
     { id: "ai-settings", title: "AI 设置（默认关闭）…", run: () => openAiSettings() },
     { id: "script", title: "脚本…", run: () => openScriptManager() },
-    { id: "reload-plugins", title: "重载语法插件", run: () => void initSyntaxPlugins() },
+    { id: "reload-plugins", title: "重载语法插件", run: () => void initSyntaxPlugins(true) },
+    { id: "syntax-report", title: "语法插件加载报告…", run: () => void showSyntaxReport().catch(reportError) },
     { id: "wrap", title: "切换自动换行", run: toggleEditorWrap },
     { id: "font-in", title: "放大编辑器字体", run: () => activeEditor()?.zoomFont(1) },
     { id: "font-out", title: "缩小编辑器字体", run: () => activeEditor()?.zoomFont(-1) },

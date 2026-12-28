@@ -2869,6 +2869,35 @@ html[data-tauri-platform="mac"] .win-btns {
   .palette-box { padding: 8px; }
 }
 
+.syntax-report {
+  margin: auto;
+  width: min(660px, 94vw);
+  padding: 14px;
+  background: var(--bg);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-3);
+  font: 13px/1.5 var(--font-ui);
+}
+.syntax-report::backdrop { background: var(--overlay); }
+.syntax-report textarea {
+  display: block;
+  width: 100%;
+  height: min(380px, 52vh);
+  margin: 10px 0;
+  resize: none;
+  padding: 8px;
+  font: 13px/1.65 var(--font-mono);
+  background: var(--hover);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+}
+.syntax-report form > div { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.syntax-report span { color: var(--muted); font-size: 12px; }
+.syntax-report button:last-child { margin-left: auto; }
+
 /* Status bar: LogLume-only surface, derived from NoteLume's toolbar strip
  * (padding 5px 12px, 13px, --bg-secondary, 1px rule) flipped to the bottom. */
 #status {

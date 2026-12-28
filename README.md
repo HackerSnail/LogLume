@@ -82,6 +82,8 @@ Windows 需要 10 及以上，这是 Tauri v2 与 WebView2 运行时的最低要
 
 只读日志可用 `Ctrl+G` 输入 `2:85196813`，直接定位第 2 行第 85,196,813 列。列号从 1 开始，按 UTF-16 单元计。超过 4,096 列的目标会打开完整行查看器，目录查找也能直接跳到对应页。整行查找区分大小写，按字面匹配，跨页结果只计一次并高亮起始页内的部分。查找词最多 8,192 个 UTF-8 字节，支持最多 131,072 个有命中的页。
 
+**重载自定义高亮**。用 `Ctrl+Shift+P` 打开“语法插件加载报告”，复制本机插件目录。添加或修改 JSON 后执行“重载语法插件”，已打开文档会同步更新。自动模式显示识别结果。手选插件暂时不可用时先按纯文本显示，修复后重载可恢复。
+
 **在一批日志里定位故障码**时，按 `Ctrl+Shift+H` 选择目录，填入 `DTC-P6104`。在「包含」中填 `*.log;*.txt`，「排除」中填 `backup;*_bak.*`。按 `Enter` 后可在结果中按路径或预览文字二次筛选。单击或按 `Enter` 打开原文，`F4` / `Shift+F4` 前后跳转。再次打开面板可回到清单，复制或新建文档。清单含路径、行列和命中附近的预览，长行可能省略部分内容。
 
 目录查找读取磁盘，已打开文档的未保存内容会保留。默认递归并自动识别编码，不限制单个文件的大小，最多列出 10,000 条命中行。可改为 50,000 条或只计数。二进制文件、解码异常和读取失败会单独统计。正则查找跳过超过 200 MiB 的单行，字面查找可继续匹配这些行。
@@ -338,6 +340,8 @@ With no document open, use the start page to open a file, start a draft, search 
 Reopening a file or restoring a session remembers the caret or first visible source line, along with manual encoding and syntax choices. Reopen uses the current on-disk content. It excludes drafts and discarded edits. The current window keeps up to 20 closed files until you clear history.
 
 Open a log with `Ctrl+O`, filter and highlight lines with `Ctrl+Shift+F`, jump to a position with `Ctrl+G` or by clicking the line number in the status bar, and search commands with `Ctrl+Shift+P`. Import a DBC file to see decoded signals in the message panel; MF4 files get their own table and waveform views.
+
+**Refresh custom highlighting.** Use `Ctrl+Shift+P` to open 语法插件加载报告 and copy the plugin folder. After adding or editing a JSON manifest, run 重载语法插件 to update all open editors. Auto shows the detected mode. If a manually selected plugin goes missing, the editor uses plain text and remembers the choice for the next reload.
 
 In a read-only log, press `Ctrl+G` and enter `2:85196813` to reach column 85,196,813 on line 2. Columns start at 1 and count UTF-16 units. Targets past column 4,096 open the corresponding page in the record viewer, including jumps from directory search. Whole-record search is literal and case-sensitive. A match crossing a page boundary counts once and highlights the portion on the starting page. The limit is 8,192 UTF-8 bytes per pattern and 131,072 pages with hits.
 

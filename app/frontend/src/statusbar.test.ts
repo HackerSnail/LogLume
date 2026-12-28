@@ -60,6 +60,22 @@ describe("Statusbar syntax dropdown (spec §8)", () => {
     expect(seen).toEqual(["javascript"]);
   });
 
+  it("names the detected mode, keeps a missing choice visible and clears it on tab changes", () => {
+    const { bar, root } = mountBar();
+    const sel = root.querySelector<HTMLSelectElement>(".mode")!;
+    bar.setMode("auto", true, "python");
+    expect(sel.title).toContain("Auto · Python");
+    bar.setMode("plugin:ecu", true, null);
+    expect(sel.value).toBe("plugin:ecu");
+    expect(sel.title).toContain("插件不可用");
+    expect(sel.selectedOptions[0].disabled).toBe(true);
+    bar.setMode("auto", true, null);
+    expect(sel.querySelector("[data-unavailable]")).toBeNull();
+    expect(sel.title).toContain("Auto · Plain Text");
+    bar.setMode("auto", false);
+    expect(sel.title).toBe("语法 · Auto");
+  });
+
   it("rebuilds options for syntax plugins and keeps the selection", () => {
     const root = document.createElement("div");
     document.body.append(root);

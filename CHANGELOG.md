@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-28 — 重载语法插件更新所有打开的编辑器，支持中文关键词与加载报告
+
+**Files:** `app/frontend/src/{editor.test,ipc,main,statusbar,statusbar.test,syntax-catalog,syntax-catalog.test,syntax-report}.ts`、`app/frontend/src/styles.css`、`app/src-tauri/src/plugins.rs`、`README.md`、`docs/features.md`。
+**Why:** 此前重载只替换插件注册表与下拉项，已打开标签仍沿用旧分词器。现在按文件路径重算自动模式，手选插件临时缺失则标注纯文本并保留选择，恢复后重载生效。Unicode 和带标点的关键词可高亮，状态栏列出自动识别的语法。可复制目录与加载报告，列出配置错误、扩展名冲突及更新文档数。
+**验证:** `npm --prefix app/frontend run build`、`vitest run --maxWorkers=3 --minWorkers=1` 92 文件 739 项通过，`syntax-catalog/statusbar/editor` 49 项通过。`cargo test --locked --workspace` 775 项通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings` 通过。隔离 Windows WebView2 实际加载本机 JSON，两个标签验证中文和 CAN-FD 关键词、同名换规则、更改扩展名、坏 JSON 降级和恢复，保留未保存改动与撤销。640×400 打开报告，复制目录和完整报告核对一致。
+
 ## 2026-12-28 — Ctrl+Shift+O 搜索当前文档的函数、类型和配置章节
 
 **Files:** `app/frontend/src/{editor,editor.test,editortools,keymap,keymap.test,main,palette-view,symbols,symbol-search,symbol-search.test}.ts`、`app/src-tauri/src/menu.rs`、`README.md`、`docs/features.md`。

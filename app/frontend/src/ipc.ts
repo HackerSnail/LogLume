@@ -1367,6 +1367,7 @@ export interface SyntaxPlugin {
 }
 
 export interface SyntaxPluginsReply {
+  directory: string;
   plugins: SyntaxPlugin[];
   /** `<file>: <reason>` for every manifest the shell rejected. */
   errors: string[];

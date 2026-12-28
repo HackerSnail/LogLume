@@ -343,7 +343,7 @@ const EXT_MODES: Record<string, ModeChoice> = {
  */
 export function modeIdForExt(ext: string): ModeChoice | null {
   const e = (ext ?? "").trim().toLowerCase();
-  return EXT_MODES[e] ?? null;
+  return Object.prototype.hasOwnProperty.call(EXT_MODES, e) ? EXT_MODES[e] : null;
 }
 
 /** Whole-file names that do not carry a useful extension. */
@@ -361,7 +361,7 @@ const FILE_MODES: Record<string, ModeChoice> = {
 /** Extension-less files (`Dockerfile`, `CMakeLists.txt`, …) → mode id. */
 export function modeIdForFile(path: string): ModeChoice | null {
   const base = (path.split(/[\\/]/).pop() ?? "").toLowerCase();
-  if (FILE_MODES[base]) return FILE_MODES[base];
+  if (Object.prototype.hasOwnProperty.call(FILE_MODES, base)) return FILE_MODES[base];
   if (base.startsWith("dockerfile.")) return "dockerfile";
   return null;
 }
@@ -429,6 +429,26 @@ export function autoModeIdForPath(path: string): ModeId | null {
   return modeIdForFile(path) ?? autoModeId(extOfPath(path));
 }
 
+/** The stored preference and live parser differ for Auto and for missing
+ * plugins. Keep the preference across temporary removal or invalid JSON. */
+export function selectedSyntax(path: string, preference = "auto"): ModeId | null {
+  if (preference === "auto") return autoModeIdForPath(path);
+  if (preference === "plain") return null;
+  if (pluginModes.has(preference)) return preference as ModeId;
+  return AVAILABLE_MODES.find(m => m === preference) ?? null;
+}
+
+export function refreshSyntax(
+  editor: { currentMode(): ModeId | null; setMode(mode: ModeId | null): void },
+  path: string, preference?: string,
+): boolean {
+  const next = selectedSyntax(path, preference);
+  // A parser may have changed while retaining its manifest id.
+  if (editor.currentMode() === next && !next?.startsWith("plugin:")) return false;
+  editor.setMode(next);
+  return true;
+}
+
 /** Status-bar dropdown entries: built-ins first, then plugin modes. */
 export function syntaxModes(): Array<{ id: ModeId; label: string }> {
   const builtin = AVAILABLE_MODES.map((id) => ({ id: id as ModeId, label: MODE_LABELS[id] }));
@@ -451,10 +471,21 @@ function buildPluginParser(
     }
   });
   const keywords = new Set(p.keywords);
+  const word = /[\p{L}\p{M}\p{N}_]+/uy;
+  // Manifest keywords may include Chinese, a hyphen, or punctuation.
+  // Check compound entries before consuming the first identifier.
+  const compounds = new Map<string, string[]>();
+  for (const keyword of keywords) {
+    if (/^[\p{L}\p{M}\p{N}_]+$/u.test(keyword)) continue;
+    const list = compounds.get(keyword[0]) ?? [];
+    list.push(keyword);
+    compounds.set(keyword[0], list);
+  }
+  for (const list of compounds.values()) list.sort((a, b) => b.length - a.length);
   const comment = p.lineComment;
   const token = (stream: StringStream): string | null => {
     if (stream.eatSpace()) return null;
-    if (comment && stream.string.slice(stream.pos).startsWith(comment)) {
+    if (comment && stream.string.startsWith(comment, stream.pos)) {
       stream.skipToEnd();
       return "comment";
     }
@@ -466,12 +497,21 @@ function buildPluginParser(
         return rule.tag;
       }
     }
-    const word = /^\w+/.exec(stream.string.slice(stream.pos));
-    if (word) {
-      stream.pos += word[0].length;
-      return keywords.has(word[0]) ? "keyword" : null;
+    for (const keyword of compounds.get(stream.string[stream.pos]) ?? []) {
+      if (!stream.string.startsWith(keyword, stream.pos)) continue;
+      const end = stream.pos + keyword.length;
+      word.lastIndex = end;
+      if (/[\p{L}\p{M}\p{N}_]$/u.test(keyword) && word.test(stream.string)) continue;
+      stream.pos = end;
+      return "keyword";
     }
-    stream.next();
+    word.lastIndex = stream.pos;
+    const match = word.exec(stream.string);
+    if (match) {
+      stream.pos = word.lastIndex;
+      return keywords.has(match[0]) ? "keyword" : null;
+    }
+    stream.pos += (stream.string.codePointAt(stream.pos) ?? 0) > 0xffff ? 2 : 1;
     return null;
   };
   return { token };

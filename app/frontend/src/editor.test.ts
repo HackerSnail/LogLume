@@ -362,6 +362,37 @@ describe("EditorHandle tools (Plan 29)", () => {
 });
 
 describe("EditorHandle.setMode", () => {
+  it("refreshes new, replaced and missing syntax parsers with the edit and undo history intact", async () => {
+    const { registerPluginLanguages, refreshSyntax } = await import("./syntax-catalog");
+    const handle = await mount("ecu75");
+    const { view } = handle;
+    const plugin = {
+      name: "ECU", id: "car", extensions: ["ecu75"], rules: [], lineComment: null, keywords: ["A"],
+    };
+    try {
+      view.dispatch({ changes: { from: 0, insert: "A " }, selection: { anchor: 2 } });
+      const doc = view.state.doc;
+      registerPluginLanguages([plugin]);
+      expect(refreshSyntax(handle, "a.ecu75")).toBe(true);
+      await flush();
+      const first = view.state.facet(language);
+      expect(first).not.toBeNull();
+      registerPluginLanguages([{ ...plugin, keywords: ["B"] }]);
+      expect(refreshSyntax(handle, "a.ecu75", "plugin:car")).toBe(true);
+      await flush();
+      expect(view.state.facet(language)).not.toBe(first);
+      registerPluginLanguages([]);
+      expect(refreshSyntax(handle, "a.ecu75", "plugin:car")).toBe(true);
+      await flush();
+      expect(view.state.facet(language)).toBeNull();
+      expect(view.state.doc).toBe(doc);
+      expect(view.state.selection.main.head).toBe(2);
+      expect(handle.isDirty()).toBe(true);
+      expect(undo(view)).toBe(true);
+      expect(handle.getText()).toBe(mockState.text);
+    } finally { handle.destroy(); registerPluginLanguages([]); }
+  });
+
   it("mounts the language for the file extension", async () => {
     const handle = await mount("py");
     expect(handle.view.state.facet(language)?.name).toBe("python");

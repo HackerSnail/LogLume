@@ -72,6 +72,7 @@ pub struct SyntaxPluginJson {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyntaxPluginsReply {
+    pub directory: String,
     pub plugins: Vec<SyntaxPluginJson>,
     /// `<file>: <reason>` for every manifest that failed to load.
     pub errors: Vec<String>,
@@ -228,7 +229,11 @@ fn validate(p: &SyntaxPluginJson) -> Result<(), String> {
 pub fn syntax_plugins_list(app: tauri::AppHandle) -> Result<SyntaxPluginsReply, IpcError> {
     let dir = plugins_dir(&app)?;
     let (plugins, errors) = load_syntax_plugins(&dir);
-    Ok(SyntaxPluginsReply { plugins, errors })
+    Ok(SyntaxPluginsReply {
+        directory: dir.to_string_lossy().into_owned(),
+        plugins,
+        errors,
+    })
 }
 
 // ---- parser plugins (increment 2: QuickJS `parseLine`) ----------------------
