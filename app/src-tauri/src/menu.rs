@@ -137,6 +137,7 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         .item(&mi(app, "menu:can-timing", "CAN 周期检查…", None)?)
         .item(&mi(app, "menu:can-regex", "CAN 正则试跑与规则…", None)?)
         .item(&mi(app, "menu:can-import", "导入 DBC…", None)?)
+        .item(&mi(app, "menu:dbc-browser", "DBC 浏览器与导入告警…", None)?)
         .item(&mi(app, "menu:can-parse", "解析当前文档为报文", None)?)
         .item(&mi(app, "menu:can-snippet", "识别选中为报文", None)?)
         .separator()

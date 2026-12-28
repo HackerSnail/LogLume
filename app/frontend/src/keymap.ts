@@ -41,6 +41,7 @@ export type ActionId =
   | "parser-panel"
   | "regex-table"
   | "can-import"
+  | "dbc-browser"
   | "can-parse"
   | "can-snippet"
   | "ocr-image";
@@ -85,6 +86,7 @@ export const ACTION_IDS: ActionId[] = [
   "parser-panel",
   "regex-table",
   "can-import",
+  "dbc-browser",
   "can-parse",
   "can-snippet",
   "ocr-image",

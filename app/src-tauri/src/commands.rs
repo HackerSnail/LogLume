@@ -13,7 +13,7 @@ use crate::input::{DocLines, LineInput};
 use std::time::UNIX_EPOCH;
 
 use lumelog_can::BlfSource;
-use lumelog_can::dbc::{parse_lenient, ParseOutcome};
+use lumelog_can::dbc::{parse_lenient_with_lines, MessageLines, ParseOutcome};
 use lumelog_can::error::CanError;
 use lumelog_can::source::{AscSource, CandumpSource, FrameSource, Line, RegexSource};
 use lumelog_core::doc::save::save_text_interactive;
@@ -790,22 +790,25 @@ pub async fn keymap_reset(app: AppHandle) -> Result<(), IpcError> {
 /// void the whole import — the good messages are kept and warnings surface (spec
 /// §7.1 "跳过坏行继续"). Use the same codec detection as the document view
 /// so legacy Chinese signal units and VAL_ labels survive import.
-pub fn import_dbc_info(path: &Path) -> Result<ParseOutcome, IpcError> {
+pub fn import_dbc_info(path: &Path) -> Result<(ParseOutcome, Vec<MessageLines>), IpcError> {
     let bytes = std::fs::read(path).map_err(|e| IpcError::new("io", e.to_string()))?;
     let enc = lumelog_core::encoding::detect(&bytes[..bytes.len().min(64 * 1024)]);
     let src = lumelog_core::encoding::decode_all(enc, &bytes);
-    Ok(parse_lenient(&src.text))
+    Ok(parse_lenient_with_lines(&src.text))
 }
 
 /// Project a parse outcome into the front-end summary: message rows (extended
 /// ids re-armed with bit31 so the panel shows the true DBC id) + warnings.
-fn dbc_summaries(o: &ParseOutcome) -> (Vec<DbcMsgSummary>, Vec<DbcErrorJson>) {
+fn dbc_summaries(o: &ParseOutcome, lines: &[MessageLines]) -> (Vec<DbcMsgSummary>, Vec<DbcErrorJson>) {
     let messages = o
         .database
         .messages
         .iter()
-        .map(|m| DbcMsgSummary {
+        .zip(lines)
+        .map(|(m, source)| DbcMsgSummary {
             id: m.dbc_id(),
+            transmitter: m.transmitter.clone(),
+            line: source.message,
             name: m.name.clone(),
             dlc: m.dlc,
             signal_count: m.signals.len() as u32,
@@ -833,18 +836,17 @@ fn dbc_summaries(o: &ParseOutcome) -> (Vec<DbcMsgSummary>, Vec<DbcErrorJson>) {
 /// Import a DBC file (spec §9 `dbc_import`): parse lenient, cache the database,
 /// return the message summary + warnings. A read failure is an `io` error.
 #[tauri::command]
-pub fn dbc_import(
-    state: tauri::State<'_, AppDocs>,
-    path: String,
-) -> Result<DbcInfo, IpcError> {
-    let outcome = import_dbc_info(Path::new(&path))?;
-    let (messages, errors) = dbc_summaries(&outcome);
-    let dbc_id = state.insert_dbc(Arc::new(outcome.database));
-    Ok(DbcInfo {
-        dbc_id,
-        messages,
-        errors,
+pub async fn dbc_import(app: AppHandle, path: String) -> Result<DbcInfo, IpcError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (outcome, lines) = import_dbc_info(Path::new(&path))?;
+        let (messages, errors) = dbc_summaries(&outcome, &lines);
+        let version = outcome.database.version.clone();
+        let node_count = outcome.database.nodes.len();
+        let dbc_id = app.state::<AppDocs>().insert_dbc(outcome.database, lines);
+        Ok(DbcInfo { dbc_id, version, node_count, messages, errors })
     })
+    .await
+    .map_err(|e| IpcError::new("io", format!("DBC 导入中断：{e}")))?
 }
 
 /// Frames flushed to the front end per `can_parse` `on_batch` message (spec §9
@@ -1010,7 +1012,7 @@ pub fn can_parse(
     // Validate the request synchronously before spawning: a bad source kind or an
     // uncompilable pattern must reject the promise, not stream zero frames.
     validate_source_kind_regex(&source_kind, &regex).map_err(fail)?;
-    let db_arc = dbc_id.and_then(|i| state.get_dbc(i));
+    let db_arc = crate::dbc_browser::requested_dbc(&state, dbc_id).map_err(fail)?;
     // `AppHandle` is `'static` + `Clone`, so the worker can re-fetch the managed
     // `AppDocs` to `end_search` when it finishes (a borrowed `State<'_>` cannot
     // cross into the `'static` blocking closure).
@@ -1076,7 +1078,7 @@ pub fn can_parse_blf(
     // streaming zero frames; the reader itself is `Send` for the worker.
     let mut src = BlfSource::open(Path::new(&path)).map_err(|e| fail(IpcError::from_can(e)))?;
     src.set_cancel(cancel.clone());
-    let db_arc = dbc_id.and_then(|i| state.get_dbc(i));
+    let db_arc = crate::dbc_browser::requested_dbc(&state, dbc_id).map_err(fail)?;
     tauri::async_runtime::spawn_blocking(move || {
         let db = db_arc.as_deref();
         let mut emit = |batch: Vec<FrameJson>| {
@@ -1111,7 +1113,7 @@ pub fn can_decode_snippet(
     let mut src = build_frame_source(&kind, &regex, std::iter::once((1, text)))?;
     match src.next_frame() {
         Some(f) => {
-            let db = dbc_id.and_then(|i| state.get_dbc(i));
+            let db = crate::dbc_browser::requested_dbc(&state, dbc_id)?;
             Ok(frame_json(&f, db.as_deref()))
         }
         None => Err(IpcError::new(
@@ -1182,7 +1184,7 @@ fn run_can_export(
         None => return Err(fail(IpcError::new("unknown_doc", format!("no document {doc_id}")))),
     };
     validate_source_kind_regex(&source_kind, &regex).map_err(fail)?;
-    let db_arc = dbc_id.and_then(|i| state.get_dbc(i));
+    let db_arc = crate::dbc_browser::requested_dbc(&state, dbc_id).map_err(fail)?;
     let mut lines = DocLines::capture(doc_arc, input, Some(cancel.clone())).map_err(fail)?;
     let target = PathBuf::from(target_path);
     let mut output = open_export_target(&state, doc_id, lines.path(), &target).map_err(fail)?;
@@ -1300,7 +1302,7 @@ fn run_blf_export(
         e
     };
     let src = BlfSource::open(Path::new(&path)).map_err(|e| fail(IpcError::from_can(e)))?;
-    let db_arc = dbc_id.and_then(|i| state.get_dbc(i));
+    let db_arc = crate::dbc_browser::requested_dbc(&state, dbc_id).map_err(fail)?;
     let target = PathBuf::from(target_path);
     let mut output = open_export_target(&state, u64::MAX, Path::new(&path), &target).map_err(fail)?;
     tauri::async_runtime::spawn_blocking(move || {
@@ -2522,8 +2524,8 @@ mod can_import_tests {
 
     #[test]
     fn dbc_import_reads_sample_dbc() {
-        let o = import_dbc_info(&sample()).unwrap();
-        let (messages, errors) = dbc_summaries(&o);
+        let (o, lines) = import_dbc_info(&sample()).unwrap();
+        let (messages, errors) = dbc_summaries(&o, &lines);
         // exactly one deliberately broken SG_ line surfaces as a lenient warning
         assert_eq!(errors.len(), 1, "one bad SG_ -> one warning");
         assert_eq!(errors[0].kind, "bad SG_");
@@ -2555,7 +2557,7 @@ mod can_import_tests {
         for enc in [EncodingLabel::Gbk, EncodingLabel::Utf16Le, EncodingLabel::Utf16Be] {
             let file = tempfile::NamedTempFile::new().unwrap();
             std::fs::write(file.path(), encode_all(enc, text).bytes).unwrap();
-            let outcome = import_dbc_info(file.path()).unwrap();
+            let (outcome, _) = import_dbc_info(file.path()).unwrap();
             let sig = &outcome.database.messages[0].signals[0];
             assert_eq!(sig.unit, "每分钟转速", "{enc:?}");
             assert_eq!(sig.value_table[0].1, "发动机停止运转");

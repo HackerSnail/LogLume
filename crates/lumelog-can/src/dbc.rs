@@ -3,7 +3,7 @@
 //! the IPC layer.
 
 pub mod parse;
-pub use parse::{parse, parse_lenient, ParseOutcome};
+pub use parse::{parse, parse_lenient, parse_lenient_with_lines, MessageLines, ParseOutcome, SignalSource};
 
 /// Signal bit order, from the DBC `@` field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

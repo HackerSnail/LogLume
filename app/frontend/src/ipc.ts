@@ -111,6 +111,8 @@ export interface FrameJson {
 /** A message row of the `dbc_import` summary (Rust `DbcMsgSummary`). */
 export interface DbcMsgSummary {
   id: number;
+  line: number;
+  transmitter: string;
   name: string;
   dlc: number;
   signalCount: number;
@@ -126,6 +128,8 @@ export interface DbcErrorJson {
 /** Outcome of `dbc_import` (Rust `DbcInfo`). */
 export interface DbcInfo {
   dbcId: number;
+  version: string;
+  nodeCount: number;
   messages: DbcMsgSummary[];
   errors: DbcErrorJson[];
 }
@@ -775,6 +779,10 @@ export async function loadWindow(
 // ---- CAN commands (spec §7.4 / §9) -----------------------------------------
 
 /** Import a DBC file; returns the cached `dbcId` + message summary + warnings. */
+export function dbcRelease(dbcId: number): Promise<void> {
+  return call<void>("dbc_release", { dbcId });
+}
+
 export function dbcImport(path: string): Promise<DbcInfo> {
   return call<DbcInfo>("dbc_import", { path });
 }

@@ -17,6 +17,7 @@ import {
   loadWindow,
   appPing,
   dbcImport,
+  dbcRelease,
   canParse,
   canParseBlf,
   canCancel,
@@ -63,7 +64,6 @@ import {
   type DocInfo,
   type SaveReportJson,
   type IndexProgress,
-  type DbcInfo,
   type CanExportStats,
   type RecoveryEntry,
   syntaxPluginsList,
@@ -231,7 +231,9 @@ const canSources = new Map<number, { kind: string; regex: string }>();
 // BLF view (Roadmap-2): no source document; its store/filter use a pseudo key.
 const BLF_KEY = -2;
 let blfView: { path: string; store: FrameStore } | null = null;
-let lastDbcId: number | null = null; // most-recently imported DBC, reused per parse
+let activeDbc: import("./dbc-model").Catalog | undefined;
+let dbcBrowser: import("./dbc-browser").DbcBrowser | undefined;
+let dbcLoading = false;
 let canPanel: CanPanel | null = null; // lazily built on first dock open
 let canDockEl: HTMLElement | null = null;
 let canDockVisible = false;
@@ -640,6 +642,7 @@ function industrialRows(): MenuRow[] {
     { label: "CAN 周期检查…", hint: "日志 / BLF", run: () => void openTiming() },
     { label: "打开 BLF…", run: () => void openBlfFile() },
     { label: "导入 DBC…", run: () => void importDbc() },
+    { label: "DBC 浏览器与导入告警…", run: () => void browseDbc() },
     { label: "解析当前文档为报文", run: () => void onCanRunClick() },
     { label: "识别选中为报文", run: () => void decodeSelection() },
     { label: "导出报文 CSV…", run: () => void onCanExport("csv") },
@@ -1469,7 +1472,7 @@ function buildCanDock(): HTMLElement {
     () => void editCanPattern()));
 
   const importBtn = mkBtn("导入 DBC", "导入 .dbc 信号数据库", () => void importDbc());
-  canDbcLine = document.createElement("span");
+  canDbcLine = mkBtn("DBC 浏览器", "浏览 DBC 定义与告警", () => void browseDbc());
   canDbcLine.className = "can-dbc-line";
   canDbcLine.hidden = true;
 
@@ -2732,36 +2735,139 @@ function revealSourceLine(lineNumber: number): void {
   locateRecord(a.info.docId, lineNumber);
 }
 
-async function importDbc(): Promise<void> {
-  const picked = await open({
-    multiple: false,
-    filters: [{ name: "DBC", extensions: ["dbc"] }],
-  });
-  if (typeof picked !== "string") return;
-  try {
-    const info: DbcInfo = await dbcImport(picked);
-    const hadFrames = (blfView?.store.length ?? 0) > 0 ||
-      Array.from(canStores.values()).some(store => store.length > 0) || !!canJob;
-    for (const id of canStores.keys()) invalidateCan(id);
-    if (blfView) {
-      invalidateCan(BLF_KEY);
-      blfView.store.clear();
-      switchCanView();
-    }
-    lastDbcId = info.dbcId;
-    const hint = hadFrames ? "，请重新解析报文" : "";
-    const name = basenameOf(picked);
-    canDbcLine!.textContent = `DBC：${name}（${info.messages.length} 报文）`;
-    canDbcLine!.title = canDbcLine!.textContent;
-    canDbcLine!.hidden = false;
-    if (info.errors.length > 0) {
-      toastMsg(`已宽容导入 ${name}，${info.errors.length} 处告警（坏信号行已跳过）${hint}`);
-    } else {
-      toastMsg(`已导入 ${name}${hint}`);
-    }
-  } catch (err) {
-    reportError(err);
+function updateDbcBadge(): void {
+  if (!canDbcLine) return;
+  if (canRunBtn) canRunBtn.disabled = dbcLoading && !canJob;
+  updateCanExportUi(canExportJob);
+  const data = activeDbc;
+  canDbcLine.hidden = !data && !dbcLoading;
+  if (dbcLoading) {
+    canDbcLine.textContent = "正在导入 DBC…";
+    return;
   }
+  if (!data) return;
+  const warnings = data.info.errors.length;
+  canDbcLine.classList.toggle("has-warnings", !!warnings);
+  canDbcLine.textContent = (warnings ? `${warnings} 告警 · ` : "DBC：") + data.name +
+    `（${data.info.messages.length} 报文）`;
+  canDbcLine.title = `浏览 DBC 定义与导入告警 · ${data.path}`;
+}
+
+/** Reset decoded rows only after a valid replacement was imported. */
+function replaceDbc(next?: import("./dbc-model").Catalog): boolean {
+  const previous = activeDbc;
+  activeDbc = next;
+  const hadFrames = (blfView?.store.length ?? 0) > 0 ||
+    Array.from(canStores.values()).some(store => store.length > 0) || !!canJob;
+  if (canJob) invalidateCan(canJob.owner);
+  for (const id of canStores.keys()) invalidateCan(id);
+  blfView?.store.clear();
+  if (!next) {
+    // A removed database can no longer satisfy any message or signal condition.
+    for (const [key, old] of canFilters) {
+      const filter = { ...old };
+      delete filter.msgName;
+      delete filter.signalName;
+      delete filter.signalOp;
+      delete filter.signalValue;
+      delete filter.signalEnum;
+      delete filter.signalRaw;
+      canFilters.set(key, filter);
+    }
+  }
+  switchCanView();
+  updateDbcBadge();
+  if (previous) void dbcRelease(previous.info.dbcId).catch(reportError);
+  return hadFrames;
+}
+
+async function importDbc(browse = false): Promise<void> {
+  if (dbcLoading) return toastMsg("正在导入 DBC，请稍候");
+  try {
+    const picked = await open({ multiple: false, filters: [{ name: "DBC", extensions: ["dbc"] }] });
+    if (typeof picked === "string") await loadDbc(picked, browse);
+  } catch (e) { reportError(e); }
+}
+
+async function loadDbc(path: string, browse: boolean): Promise<void> {
+  if (dbcLoading) return;
+  dbcLoading = true;
+  updateDbcBadge();
+  try {
+    const info = await dbcImport(path);
+    const name = basenameOf(path);
+    const data = { path, name, info };
+    if (!info.messages.length) {
+      await showDbcBrowser(data);
+      return;
+    }
+    const hint = replaceDbc(data) ? "，请重新解析报文" : "";
+    if (browse) await showDbcBrowser(data);
+    else toastMsg(info.errors.length
+      ? `已导入 ${name}，${info.errors.length} 处告警，点击 DBC 名称查看${hint}`
+      : `已导入 ${name}${hint}`);
+  } catch (e) {
+    reportError(e);
+  } finally {
+    dbcLoading = false;
+    updateDbcBadge();
+  }
+}
+
+async function browseDbc(): Promise<void> {
+  if (dbcLoading) return toastMsg("正在导入 DBC，请稍候");
+  if (!activeDbc) return importDbc(true);
+  return showDbcBrowser(activeDbc);
+}
+
+async function showDbcBrowser(data: import("./dbc-model").Catalog): Promise<void> {
+  const preview = !data.info.messages.length;
+  const previous = activeDbc;
+  const id = tabs.active()?.info.docId, blf = blfView;
+  const discard = () => { if (preview) void dbcRelease(data.info.dbcId).catch(reportError); };
+  try {
+    const { DbcBrowser } = await import("./dbc-browser");
+    if (dbcBrowser || document.querySelector("dialog[open]") || previous !== activeDbc) {
+      discard();
+      return;
+    }
+    dbcBrowser = new DbcBrowser({
+      catalog: data, active: !preview, binary: !!blf,
+      current: () => previous === activeDbc,
+      closed: () => { dbcBrowser = undefined; discard(); },
+      reload: () => void loadDbc(data.path, true),
+      release: () => {
+        const reset = replaceDbc();
+        toastMsg(reset ? "已移除 DBC，请重新解析报文" : "已移除 DBC");
+      },
+      filter: filter => {
+        if (blf !== blfView || id !== tabs.active()?.info.docId) return toastMsg("当前文档已切换，请重新选择筛选条件");
+        if (!blf && id === undefined) return toastMsg("请先打开日志或 BLF 文件");
+        if (!canDockVisible) toggleCanDock();
+        restoreFilterInputs(filter);
+        saveCanFilter(filter);
+        canPanel?.showFrames(filter);
+        if (filter.signalName) canFields?.showSignal();
+        if (!(blf?.store ?? canStores.get(id!))?.length && !canJob) toastMsg("已设置筛选，请点击解析报文");
+      },
+      jump: line => void openDbcLine(data.path, line),
+    });
+  } catch (e) {
+    discard();
+    reportError(e);
+  }
+}
+
+async function openDbcLine(path: string, line: number): Promise<void> {
+  const previous = tabs.active()?.info.docId;
+  if (!await openPath(path)) return;
+  const id = tabs.active()?.info.docId;
+  if (id === undefined) return;
+  if (canDockVisible && canDockEl?.classList.contains("is-large")) {
+    canDockEl.querySelector<HTMLButtonElement>(".can-expand")?.click();
+  }
+  navigation.arrive(previous, () => locateRecord(id, line));
+  if (editors.get(id)?.isDirty()) toastMsg("已按导入时的行号定位，当前 DBC 有未保存的修改");
 }
 
 /** Pick a .blf and stream it into the dock (replacing any previous BLF table). */
@@ -2775,6 +2881,7 @@ async function openBlfFile(): Promise<void> {
 }
 
 async function startBlfParse(path: string): Promise<void> {
+  if (dbcLoading) return toastMsg("正在导入 DBC，请稍候");
   if (canJob || canExportJob) {
     toastMsg(canJob ? "解析进行中，请稍候…" : "导出进行中，请稍候…");
     return;
@@ -2795,7 +2902,7 @@ async function startBlfParse(path: string): Promise<void> {
   try {
     job.bind(await canParseBlf({
       path,
-      dbcId: lastDbcId,
+      dbcId: activeDbc?.info.dbcId ?? null,
       onBatch: frames => {
         if (canJob !== job || job.stopped || blfView?.store !== store) return;
         store.push(frames);
@@ -2860,7 +2967,7 @@ function invalidateCan(id: number): void {
 
 function updateCanExportUi(job: StreamJob | undefined): void {
   canExportJob = job;
-  for (const b of canExportBtns) b.disabled = !!job || !!canJob;
+  for (const b of canExportBtns) b.disabled = dbcLoading || !!job || !!canJob;
   if (canExportCancelBtn) canExportCancelBtn.style.display = job ? "" : "none";
 }
 
@@ -2878,6 +2985,7 @@ function exportResult(
 
 /** Export the active view's CAN frames (document re-decode or BLF, spec §7.5). */
 async function onCanExport(format: "csv" | "jsonl"): Promise<void> {
+  if (dbcLoading) return toastMsg("正在导入 DBC，请稍候");
   const blf = blfView;
   const a = tabs.active();
   if (!blf && !a) {
@@ -2895,7 +3003,7 @@ async function onCanExport(format: "csv" | "jsonl"): Promise<void> {
   }
   const docId = a ? a.info.docId : null;
   const filter = canFilters.get(blf ? BLF_KEY : docId!) ?? {};
-  const dbcId = lastDbcId;
+  const dbcId = activeDbc?.info.dbcId ?? null;
   const sourceKind = canSrcSel!.value;
   const regex = sourceKind === "regex" ? canRegexInput!.value : null;
   const ds = docId !== null ? docStates.get(docId) : undefined;
@@ -2910,6 +3018,7 @@ async function onCanExport(format: "csv" | "jsonl"): Promise<void> {
   });
   if (typeof path !== "string") return;
   if (canJob || canExportJob) return toastMsg("CAN 任务进行中，请稍候…");
+  if (dbcId !== (activeDbc?.info.dbcId ?? null)) return toastMsg("DBC 已变化，请重新导出");
   if (blf ? blfView !== blf : !ds || docStates.get(docId!) !== ds ||
       ds.revision !== revision || ds.encoding !== encoding || (before && !origin?.unchanged(before))) {
     return toastMsg("源文档已变化，请重新导出");
@@ -2966,6 +3075,7 @@ function cancelCanExport(): void {
 }
 
 async function parseActive(): Promise<void> {
+  if (dbcLoading) return toastMsg("正在导入 DBC，请稍候");
   // Re-entrancy guard lives here (not only in the button handler) so the command
   // palette's `can-parse` entry can't start a second run that double-fills the
   // table while one is already streaming. Shares the dock's single-flight with export.
@@ -3012,7 +3122,7 @@ async function parseActive(): Promise<void> {
   try {
     const input = lineInput(docStates.get(docId), editors.get(docId));
     job.bind(await canParse({
-      docId, input, dbcId: lastDbcId, sourceKind, regex,
+      docId, input, dbcId: activeDbc?.info.dbcId ?? null, sourceKind, regex,
       onBatch: frames => {
         if (canJob !== job || job.stopped) return;
         store.push(frames);
@@ -3045,6 +3155,7 @@ async function parseActive(): Promise<void> {
 
 /** Use the document's own source even if the dock is hidden or showing BLF. */
 async function decodeSelection(): Promise<void> {
+  if (dbcLoading) return toastMsg("正在导入 DBC，请稍候");
   const active = tabs.active()?.info;
   if (!active) return toastMsg("请先打开一个文档");
   const { docId, path } = active;
@@ -3053,7 +3164,7 @@ async function decodeSelection(): Promise<void> {
   const regex = sourceKind === "regex" ? source?.regex : undefined;
   if (sourceKind === "regex" && !regex?.trim()) return toastMsg(CAN_REGEX_HINT);
   const handle = editors.get(docId);
-  const dbcId = lastDbcId;
+  const dbcId = activeDbc?.info.dbcId ?? null;
   try {
     let text: string;
     if (handle) {
@@ -3071,9 +3182,9 @@ async function decodeSelection(): Promise<void> {
       if (page.pages > 1) return toastMsg(SNIPPET_TOO_LARGE);
       text = page.text;
     }
-    if (tabs.active()?.info.docId !== docId) return;
+    if (tabs.active()?.info.docId !== docId || dbcId !== (activeDbc?.info.dbcId ?? null)) return;
     const f = await canDecodeSnippet({ text: snippetLine(text), dbcId, sourceKind, regex });
-    if (tabs.active()?.info.docId !== docId) return;
+    if (tabs.active()?.info.docId !== docId || dbcId !== (activeDbc?.info.dbcId ?? null)) return;
     const sig = f.signals.length ? `，${f.signals.length} 信号` : "";
     const length = f.isRemote ? `请求 ${f.dlc} 字节` : `${f.dlc} 字节`;
     toastMsg(`通道 ${f.channel} · ${kindLabel(f)} ${f.canIdHex}${f.msgName ? " " + f.msgName : ""} · ${length}${sig}`);
@@ -5409,6 +5520,7 @@ const ACTION_DEFS: ActionDef[] = [
   { id: "parser-panel", title: "日志和插件解析为表格：JSONL / 键值对 / 时间与级别 / 正则", run: () => toggleParserDock() },
   { id: "regex-table", title: "自定义正则解析为表格：试跑与保存规则", run: openRegexParser },
   { id: "can-import", title: "导入 DBC…", run: () => void importDbc() },
+  { id: "dbc-browser", title: "DBC 浏览器与导入告警：报文 / 信号 / 枚举", run: () => void browseDbc() },
   { id: "can-parse", title: "解析当前文档为报文", run: () => void parseActive() },
   { id: "can-snippet", title: "识别选中为报文", run: () => void decodeSelection() },
   { id: "ocr-image", title: "图片转文字…（本地 OCR）", run: () => void openImageOcr() },

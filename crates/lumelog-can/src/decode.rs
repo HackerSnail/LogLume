@@ -92,7 +92,7 @@ pub fn to_physical(raw: impl Into<i128>, sig: &Signal) -> f64 {
 /// The bit extractors stop at the end of `data` and leave missing bits as
 /// zero, so a signal that reaches past the frame would otherwise produce a
 /// plausible-looking but unfounded value.
-fn signal_required_bytes(sig: &Signal) -> usize {
+pub fn signal_required_bytes(sig: &Signal) -> usize {
     let length = sig.length.min(64) as u64;
     match sig.byte_order {
         ByteOrder::LittleEndian => {

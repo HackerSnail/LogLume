@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-28 — DBC 浏览器、位图、枚举筛选和导入告警原文定位
+
+**Files:** `crates/lumelog-can/src/{dbc,dbc/parse,dbc/parse/types,decode}.rs`、`tests/floats.rs`、`app/src-tauri/src/{dbc_browser,commands,dto,state,lib,menu}.rs`、`app/frontend/src/{dbc-model,dbc-browser,dbc-detail,canpanel,ipc,keymap,main}.ts`、`{dbc-browser,styles}.css`、`{dbc-model,dbc-browser}.test.ts`、`README.md`、`docs/features.md`。
+**Why:** 导入时只提示告警数量，核对坏信号和位序要手工翻文件。增加可选的原文行号和声明范围记录，后台导入，按需分页读取信号和 64 位枚举。支持跨报文搜索、复用与超长筛选、大小端位图、告警复制和回跳、按定义填报文筛选。换库释放旧缓存，已开始的解码保留原版本。无有效报文只预览，不清空现有结果。
+**验证:** `cargo test --locked --workspace` 806 通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings`、`npm --prefix app/frontend run build` 通过。`vitest run --maxWorkers=3 --minWorkers=1` 99 文件 777 通过。Windows WebView2 实测 410–1300 像素宽度，精确查看和复制 18446744073709551615，筛选命中 1/5 帧，定位信号第 5 行和告警第 14 行。无效导入保留旧库及全部 5 帧，3500 条定义翻至第 59 页，核对跨库检索、重载和移除。
+
 ## 2026-12-28 — CAN 趋势图逐帧导出区间并修正毫秒筛选边界
 
 **Files:** `app/frontend/src/{can-trace,can-trace-data,can-trace-export,parser-export,canpanel,canseries,main}.ts`、`can-trace.css`、`{can-trace-export,parser-export}.test.ts`、`app/src-tauri/src/{dto,can_export,parser_export,parser_export/tests}.rs`、`README.md`、`docs/features.md`。

@@ -3842,8 +3842,10 @@ html[data-tauri-platform="mac"] .win-btns {
   padding: 4px 0;
   gap: 2px;
 }
-.can-controls .can-dbc-line {
-  max-width: 22ch;
+.can-controls button.can-dbc-line.has-warnings { color: var(--danger); }
+.can-controls button.can-dbc-line {
+  color: var(--accent);
+  max-width: 26ch;
   white-space: nowrap;
   text-overflow: ellipsis;
   overflow: hidden;

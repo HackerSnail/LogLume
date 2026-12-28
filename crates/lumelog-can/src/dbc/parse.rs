@@ -19,12 +19,35 @@ pub struct ParseOutcome {
 
 /// Strict parse: aborts at the first bad construct.
 pub fn parse(src: &str) -> Result<Database, CanError> {
-    parse_impl(src, false).map(|o| o.database)
+    parse_impl(src, false, None).map(|o| o.database)
 }
 
 /// Lenient parse: never fails; malformed lines land in `errors`.
 pub fn parse_lenient(src: &str) -> ParseOutcome {
-    parse_impl(src, true).expect("lenient parse collects errors instead of failing")
+    parse_impl(src, true, None).expect("lenient parse collects errors instead of failing")
+}
+
+/// One-based declaration lines for a parsed message and each retained signal.
+/// Kept separate so ordinary decoding needs neither paths nor source metadata.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct MessageLines {
+    pub message: usize,
+    pub signals: Vec<SignalSource>,
+}
+
+/// Preserve the declaration bounds verbatim, even outside f64's exact integer range.
+#[derive(Debug, PartialEq, Eq)]
+pub struct SignalSource {
+    pub line: usize,
+    pub minimum: String,
+    pub maximum: String,
+}
+
+pub fn parse_lenient_with_lines(src: &str) -> (ParseOutcome, Vec<MessageLines>) {
+    let mut lines = Vec::new();
+    let parsed = parse_impl(src, true, Some(&mut lines))
+        .expect("lenient parse collects errors instead of failing");
+    (parsed, lines)
 }
 
 fn syntax(line: usize, ctx: &str, kind: &str) -> CanError {
@@ -44,7 +67,11 @@ fn note(errors: &mut Vec<CanError>, lenient: bool, e: CanError) -> Result<(), Ca
 /// A queued `VAL_` application: (original DBC id, signal name, enum table).
 type ValEntry = (u32, String, Vec<(i128, String)>);
 
-fn parse_impl(src: &str, lenient: bool) -> Result<ParseOutcome, CanError> {
+fn parse_impl(
+    src: &str,
+    lenient: bool,
+    mut lines: Option<&mut Vec<MessageLines>>,
+) -> Result<ParseOutcome, CanError> {
     // Each regex is compiled once per file; DBC import is a one-shot operation.
     let bo = Regex::new(r"^BO_\s+(\d+)\s+(\w+)\s*:\s*(\d+)\s*(\w*)").unwrap();
     let sg = Regex::new(concat!(
@@ -100,6 +127,9 @@ fn parse_impl(src: &str, lenient: bool) -> Result<ParseOutcome, CanError> {
             match bo.captures(t) {
                 Some(c) => match build_message(lineno, t, &c) {
                     Ok(m) => {
+                        if let Some(lines) = &mut lines {
+                            lines.push(MessageLines { message: lineno, signals: Vec::new() });
+                        }
                         db.messages.push(m);
                         current = Some(db.messages.len() - 1);
                     }
@@ -111,7 +141,16 @@ fn parse_impl(src: &str, lenient: bool) -> Result<ParseOutcome, CanError> {
             match sg.captures(t) {
                 Some(c) => match build_signal(lineno, t, &c) {
                     Ok(sig) => match current {
-                        Some(mi) => db.messages[mi].signals.push(sig),
+                        Some(mi) => {
+                            if let Some(lines) = &mut lines {
+                                lines[mi].signals.push(SignalSource {
+                                    line: lineno,
+                                    minimum: c[9].trim().to_owned(),
+                                    maximum: c[10].trim().to_owned(),
+                                });
+                            }
+                            db.messages[mi].signals.push(sig);
+                        }
                         None => {
                             note(&mut errors, lenient, syntax(lineno, t, "SG_ outside BO_"))?
                         }
@@ -164,7 +203,7 @@ fn parse_impl(src: &str, lenient: bool) -> Result<ParseOutcome, CanError> {
     }
 
     if !type_queue.is_empty() {
-        types::attach(&mut db, type_queue, lenient, &mut errors)?;
+        types::attach(&mut db, type_queue, lenient, &mut errors, lines.map(Vec::as_mut_slice))?;
         errors.sort_by_key(|e| match e {
             CanError::DbcSyntax { line, .. } => *line,
             _ => 0,

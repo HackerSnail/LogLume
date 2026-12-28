@@ -105,6 +105,10 @@ Windows 需要 10 及以上，这是 Tauri v2 与 WebView2 运行时的最低要
 
 要逐帧查看数据，在「工控工具」中解析日志，点「ID 统计」查看同通道、同 ID、同格式和帧类型的数量、平均/最小/最大间隔和时间倒退次数。点一组查看明细，再点「返回统计」恢复原筛选。「复制统计」可直接粘贴到表格。明细表里用 ↑/↓ 选帧、空格展开与同组上一帧的字节差异、回车定位源行。可按通道、帧类型和连续字节（如 `DE AD`）等条件筛选后导出 CSV 或 JSONL。
 
+**查 DBC 定义和告警**。从「工控工具 → DBC 浏览器与导入告警」或 `Ctrl+Shift+P` 打开。已导入时也可以点报文面板上的 DBC 文件名。双击报文查看信号，或在「信号」里跨报文搜索，例如 `0x123 rpm`。可按复用、浮点、枚举或超出声明长度分类。详情显示比例、偏移、单位、收发节点和字节位图。格内数字从原始值最低位 0 起，深色格标出 DBC 起始位。
+
+点行号打开 DBC 并按导入时的行号定位。在 BLF 视图打开原文将离开当前 BLF。点枚举值复制完整整数，点「筛选」按该原始值替换当前报文条件。告警可搜索和跨页复制。修好并保存文件后点「重新载入」。成功换库会清空旧的报文结果，需要重新解析。导入失败或没有可用报文时保留旧库。移除 DBC 不删除文件。
+
 **查看 CAN 趋势**。在报文或 ID 统计表中选一行，按 `T` 或点击「趋势图」。也可右击信号或直接点击展开区的字节。图中只含打开时已通过筛选的同组帧。可查看 DBC 物理值、字节、DLC 和相邻可见帧的间隔。时间缺失、倒退或全部相同时用组内序号，缺值处断线。
 
 拖动选区或滚轮缩放，`0` 回到全组。点最高、最低或缺值定位读数。单击图后用方向键逐帧查看，按住 `Shift` 每次移动 10 帧，空格设置或清除参考帧。「复制读数」可将参考和当前帧一起粘贴到表格。双击或按 `Enter` 定位原文，BLF 在报文面板选中对应帧。
@@ -385,6 +389,10 @@ Choose **CAN 周期检查** in the industrial tools menu to scan the open log, u
 The report shows microseconds and separates each channel, ID, format and frame kind. It ignores payload, signal, message and time filters to keep adjacent frames together. Select a count to inspect anomalies, then either line number to jump to the source. Return to resume on the same page. BLF shows frame numbers only. Enter a page number or use Page Up and Page Down. Copy takes the current page with a tab-separated header. CSV exports every page in the current order and scope.
 
 For frame-by-frame inspection, open ID statistics (「ID 统计」) after decoding a log. Each channel, ID, ID format and frame type has its own count, mean/min/max interval and clock reversal count. Open any group to inspect frames, return to restore the previous filters, or copy the summary into a spreadsheet. In the frame grid, use ↑/↓ to select a frame, Space to compare bytes with the previous visible frame in its group, and Enter to jump to the source. Channel, frame type and contiguous byte filters such as `DE AD` also apply to CSV and JSONL exports.
+
+**Browse DBC definitions** from Industrial Tools, the command palette (「DBC 浏览器与导入告警」), or the DBC filename in the frame panel. Double-click a message to inspect its signals, or search across messages with terms such as `0x123 rpm`. Filters cover multiplexing, enums, floating-point values and signals that extend beyond the declared payload. The byte layout numbers raw bits from the least significant bit at zero and marks the DBC start bit.
+
+Click a line number to open the source at its imported position. Opening it leaves the BLF view. Click an enum integer to copy it exactly or use 「筛选」 to replace frame filters with that raw value. Search or copy import warnings across pages. Save fixes to disk before choosing 「重新载入」. A successful replacement clears decoded rows for a fresh run. A failed import or one with no usable messages keeps the previous database. Removing a DBC leaves the file intact.
 
 **Plot CAN data** with `T` or 「趋势图」 in the frame grid or ID summary. You can also right-click a signal or click a payload byte. The chart captures the currently filtered frames of that group. Choose a DBC physical value, a byte, DLC or the interval between visible frames. Missing, reversed or constant timestamps switch the horizontal axis to frame numbers. Gaps break the line.
 

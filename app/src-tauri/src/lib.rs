@@ -10,6 +10,7 @@ mod can_timing;
 mod commands;
 mod compare;
 mod config;
+mod dbc_browser;
 mod dto;
 mod export_file;
 mod fif;
@@ -157,6 +158,9 @@ pub fn run() {
             logfind::log_find_page,
             logfind::log_find_close,
             commands::dbc_import,
+            dbc_browser::dbc_signals,
+            dbc_browser::dbc_values,
+            dbc_browser::dbc_release,
             commands::can_parse,
             commands::can_parse_blf,
             can_timing::can_timing_open,

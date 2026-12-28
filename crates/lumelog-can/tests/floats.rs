@@ -156,3 +156,29 @@ fn cli_preserves_integer_json_and_reports_invalid_measurements_as_null() {
     assert!(lines[1].contains(r#""raw_exact":"13876514591451643904""#));
     assert!(!lines[2].contains("raw_float"));
 }
+
+#[test]
+fn source_lines_follow_retained_signals_after_tolerant_type_validation() {
+    use lumelog_can::dbc::parse_lenient_with_lines;
+    let src = concat!(
+        "\u{feff}VERSION \"test\"\r\n",
+        "BO_ 1 First: 8 ECU\r\n",
+        " SG_ Left : 0|8@1+ (1,0) [0|10] \"\" R\r\n",
+        " SG_ Bad : 8|8@1+ (1,0) [0|10] \"\" R\r\n",
+        " SG_ invalid\r\n",
+        " SG_ Right : 16|8@1+ (1,0) [0|10] \"\" R\r\n",
+        "BO_ invalid\r\n",
+        " SG_ Outside : 0|8@1+ (1,0) [0|10] \"\" R\r\n",
+        "BO_ 2 Second: 8 ECU\r\n",
+        " SG_ X : 0|8@1+ (1,0) [0|10] \"\" R\r\n",
+        "SIG_VALTYPE_ 1 Bad : 2;\r\n",
+    );
+    let (result, lines) = parse_lenient_with_lines(src);
+    assert_eq!(result.errors.len(), 4);
+    assert_eq!(result.database, lumelog_can::dbc::parse_lenient(src).database);
+    assert_eq!(lines.len(), 2);
+    assert_eq!((lines[0].message, lines[1].message), (2, 9));
+    let sources = |i: usize| lines[i].signals.iter().map(|s| s.line).collect::<Vec<_>>();
+    assert_eq!(sources(0), [3, 6]);
+    assert_eq!(sources(1), [10]);
+}

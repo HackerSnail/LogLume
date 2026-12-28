@@ -170,6 +170,13 @@ export class CanPanel {
     this.resetIndex(filter);
   }
 
+  showFrames(filter: CanFilter): void {
+    this.summary = false;
+    this.returnFilter = null;
+    this.setFilter(filter);
+    this.resetViewport();
+  }
+
   private resetIndex(filter: CanFilter): void {
     this.trace?.close();
     this.filter = filter;

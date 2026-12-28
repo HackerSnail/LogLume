@@ -277,6 +277,8 @@ pub struct FrameJson {
 #[serde(rename_all = "camelCase")]
 pub struct DbcMsgSummary {
     pub id: u32,
+    pub line: usize,
+    pub transmitter: String,
     pub name: String,
     pub dlc: u8,
     pub signal_count: u32,
@@ -296,6 +298,8 @@ pub struct DbcErrorJson {
 #[serde(rename_all = "camelCase")]
 pub struct DbcInfo {
     pub dbc_id: u64,
+    pub version: String,
+    pub node_count: usize,
     pub messages: Vec<DbcMsgSummary>,
     pub errors: Vec<DbcErrorJson>,
 }

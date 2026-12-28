@@ -49,6 +49,7 @@ pub(super) fn attach(
     entries: Vec<Declaration<'_>>,
     lenient: bool,
     errors: &mut Vec<CanError>,
+    mut lines: Option<&mut [super::MessageLines]>,
 ) -> Result<(), CanError> {
     if entries.is_empty() {
         return Ok(());
@@ -110,12 +111,17 @@ pub(super) fn attach(
     // integer measurement. Keep unrelated signals in the same message usable.
     if !invalid.is_empty() {
         for (mi, msg) in db.messages.iter_mut().enumerate() {
+            let keep = |si: &mut usize| {
+                let valid = !invalid.contains(&(mi, *si));
+                *si += 1;
+                valid
+            };
             let mut si = 0;
-            msg.signals.retain(|_| {
-                let keep = !invalid.contains(&(mi, si));
-                si += 1;
-                keep
-            });
+            msg.signals.retain(|_| keep(&mut si));
+            if let Some(ref mut locations) = lines {
+                si = 0;
+                locations[mi].signals.retain(|_| keep(&mut si));
+            }
         }
     }
     Ok(())
