@@ -51,7 +51,10 @@ export function runTextJob<O, R>(
       if (finished) return;
       try {
         const start = sent;
-        while (index < input.length && sent - start < 4 * CHUNK) {
+        // Thousands of short selections can cost more IPC time than one
+        // large slice. Bound messages too, so cancellation stays responsive.
+        const endIndex = Math.min(index + 512, input.length);
+        while (index < endIndex && sent - start < 4 * CHUNK) {
           const { doc, from, to } = input[index];
           if (from < 0 || from > to || to > doc.length) throw new Error("文档范围超出原文");
           const end = Math.min(to, from + offset + CHUNK);

@@ -51,9 +51,9 @@ import {
   cursorSyntaxRight,
 } from "@codemirror/commands";
 import {
-  searchKeymap,
-  search,
-  openSearchPanel,
+  gotoLine,
+  selectNextOccurrence,
+  selectSelectionMatches,
   highlightSelectionMatches,
 } from "@codemirror/search";
 import {
@@ -91,6 +91,14 @@ import {
   type CursorSpot,
   type RelativeEdit,
 } from "./editortools";
+
+// While Find owns the highlights, the ordinary selection plugin would
+// otherwise mark substrings excluded by the case, word or range options.
+const selectionHighlight = new Compartment();
+export function setFindActive(view: EditorView, active: boolean): void {
+  if (selectionHighlight.get(view.state) === undefined) return;
+  view.dispatch({ effects: selectionHighlight.reconfigure(active ? [] : highlightSelectionMatches()) });
+}
 
 /** Editor font-size theme fragment (Plan 27 zoom); rebuilt on every step. */
 function fontTheme(px: number) {
@@ -273,7 +281,6 @@ export interface EditorHandle {
   setEol(eol: string): void;
   eol(): string;
   focus(): void;
-  openSearch(): void;
   /** Scroll a 1-based source line into view and place the cursor there (CanPanel §7.4). */
   revealLine(line1: number): void;
   /** Toggle word wrap (Plan 27). */
@@ -652,7 +659,6 @@ export async function openEditable(opts: OpenEditableOpts): Promise<EditorHandle
     },
     eol: () => eol,
     focus: () => view.focus(),
-    openSearch: () => openSearchPanel(view),
     revealLine: (line1: number) => {
       // Clamp to a real line, then jump the cursor + center it — the 1-based
       // contract matches FrameJson.lineNumber (CodeMirror lines are 1-based).
@@ -939,7 +945,7 @@ function buildState(
       EditorState.allowMultipleSelections.of(true),
       crosshairCursor(),
       wrapConf.of(wrap ? EditorView.lineWrapping : []),
-      highlightSelectionMatches(),
+      selectionHighlight.of(highlightSelectionMatches()),
       bookmarksPos,
       bookmarkDeco,
       bookmarkGutter(tools.toggleBookmark),
@@ -954,10 +960,13 @@ function buildState(
         { key: "Mod-Delete", mac: "Alt-Delete", run: () => tools.wordDelete("forward", deleteGroupForward), preventDefault: true },
         ...defaultKeymap,
         ...historyKeymap,
-        ...searchKeymap,
+        // The tab-owned find bar handles Ctrl+F, F3 and Escape
+        // in the shell. Retain the independent selection commands.
+        { key: "Mod-Shift-l", run: selectSelectionMatches },
+        { key: "Mod-Alt-g", run: gotoLine },
+        { key: "Mod-d", run: selectNextOccurrence, preventDefault: true },
         indentWithTab,
       ]),
-      search(),
       // Ctrl+wheel font zoom (Plan 27): intercept before the browser page-zoom.
       EditorView.domEventHandlers({
         wheel: (event, view) => {

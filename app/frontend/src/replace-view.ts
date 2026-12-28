@@ -72,10 +72,10 @@ export class ReplaceDialog {
   private creating = false;
   private detail?: object;
 
-  constructor(private host: Host, seed?: ReplaceOptions) {
+  constructor(private host: Host, seed?: ReplaceOptions, scopeInput?: TextInput[]) {
     this.id = host.id;
     this.doc = host.view.state.doc;
-    this.selected = selectionInputs(host.view.state);
+    this.selected = scopeInput ?? selectionInputs(host.view.state);
     const root = this.root;
     root.id = "rp-modal";
     root.className = "rp-dialog";
@@ -86,7 +86,7 @@ export class ReplaceDialog {
     const scope = this.scope;
     if (this.selected.length) {
       scope.options[1].textContent = `仅选区（${this.selected.length} 段）`;
-      if (!seed) scope.value = "selection";
+      if (!seed || scopeInput) scope.value = "selection";
     } else scope.options[1].disabled = true;
     const initial = seed ?? recent.get(host.view);
     if (initial) {

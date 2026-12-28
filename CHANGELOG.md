@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-28 — 可编辑文档后台查找、命中序号与单次替换
+
+**Files:** `app/frontend/src/{editor,main,editor-find,editor-find.test,find-index,find-index.test,find-marks,find.worker,replace-job,replace-view,replace.worker,replacetools,text-job,text-job.test}.ts`、`editor-find.css`、`README.md`、`docs/features.md`。
+**Why:** `Ctrl+F` 使用每标签独立的中文查找栏。多行文字、整词、正则和多段选区均可在本地后台统计或停止。按等间距压缩命中位置，支持序号直达、F3 循环、可见区域高亮、全选最多 5,000 处、按原上下文替换当前项和带条件进入预览。切换或编辑时取消旧任务，选区重叠后拒绝越界替换。短选区很多时分批传输，避免阻塞取消。
+**验证:** `npm --prefix app/frontend run build` 通过，`npm --prefix app/frontend test` 78 个文件、622 项通过。首轮 jsdom 异步测量缺少 Range 接口，补齐仅测试环境的空布局后复跑无未处理异常。覆盖 120 组随机索引与 10 万等距命中、重叠选区、过期返回、撤销与停止。隔离 Windows WebView2 实测 100 万行统计约 0.31 秒、末项跳转后 F3 回绕、切换标签保留各自条件、440×590 窄窗、跨行粘贴与路径反斜杠、选区带入预览、多光标、正则捕获替换和撤销、耗时正则停止后再查找。限本机合成样本，未测其他平台。
+
 ## 2026-12-28 — 文件对比按处勾选合并与一次撤销
 
 **Files:** `app/frontend/src/{compare-edit,compare-edit.test,compare-list,compare-view,compare.test,ipc,main}.ts`、`compare.css`、`app/src-tauri/src/{compare,compare/blocks,compare/tests,lib}.rs`、`README.md`、`docs/features.md`。

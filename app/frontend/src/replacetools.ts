@@ -109,6 +109,37 @@ function expansion(match: RegExpExecArray, template: string, budget: number): st
   return pieces.join("");
 }
 
+export interface ReplaceRequest extends ReplaceOptions {
+  /** A selected hit still needs the entire original search range for
+   * lookaround, anchors, named captures and prefix/suffix substitutions. */
+  only?: { from: number; to: number };
+}
+
+function replacementText(options: ReplaceOptions): string {
+  return (options.escapes ? unescapeText(options.replacement) : options.replacement).replace(/\r\n?/g, "\n");
+}
+
+export function reviewReplacements(
+  slices: Iterable<{ from: number; text: string }>, options: ReplaceRequest,
+): ReplacePlan {
+  if (!options.only) return planReplacements(slices, options);
+  const re = buildReplaceRe(options.find, options.mode, options.caseSensitive, options);
+  if ("error" in re) throw new Error(re.error);
+  const { from, to } = options.only;
+  const replacement = replacementText(options);
+  for (const part of slices) {
+    if (from < part.from || to > part.from + part.text.length || from >= to) continue;
+    re.lastIndex = from - part.from;
+    const m = re.exec(part.text);
+    if (!m || m.index + part.from !== from || re.lastIndex + part.from !== to) break;
+    const insert = options.mode === "regex" ? expansion(m, replacement, MAX_INSERT + m[0].length) : replacement;
+    const same = insert === m[0];
+    if (!same && insert.length > MAX_INSERT) throw new Error(LIMIT_MESSAGE);
+    return { matches: 1, skipped: 0, unchanged: Number(same), changes: same ? [] : [{ from, to, insert }] };
+  }
+  throw new Error("匹配已变化，请重新查找");
+}
+
 /** Each slice is an independent selected range. Anchors, lookaround and
  * prefix/suffix substitutions cannot inspect text outside that range. */
 export function planReplacements(
@@ -117,7 +148,7 @@ export function planReplacements(
 ): ReplacePlan {
   const re = buildReplaceRe(options.find, options.mode, options.caseSensitive, options);
   if ("error" in re) throw new Error(re.error);
-  const replacement = (options.escapes ? unescapeText(options.replacement) : options.replacement).replace(/\r\n?/g, "\n");
+  const replacement = replacementText(options);
   const out: ReplacePlan = { matches: 0, unchanged: 0, skipped: 0, changes: [] };
   let budget = limits.insert;
   let overflow = false;

@@ -3,13 +3,13 @@ import { isolateHistory } from "@codemirror/commands";
 import { EditorView } from "@codemirror/view";
 import ReplaceWorker from "./replace.worker?worker&inline";
 import { runTextJob, type TextInput } from "./text-job";
-import type { ReplaceOptions, ReplacePlan, Replacement } from "./replacetools";
+import type { ReplaceRequest, ReplacePlan, Replacement } from "./replacetools";
 
 export function selectionInputs(state: EditorState): TextInput[] {
   return state.selection.ranges.filter(r => !r.empty).map(({ from, to }) => ({ doc: state.doc, from, to }));
 }
 
-export function replaceJob(input: TextInput[], options: ReplaceOptions, signal: AbortSignal,
+export function replaceJob(input: TextInput[], options: ReplaceRequest, signal: AbortSignal,
   progress: (sent: number, total: number) => void): Promise<ReplacePlan> {
   return runTextJob(() => new ReplaceWorker(), input, options, signal, progress);
 }

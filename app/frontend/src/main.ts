@@ -289,6 +289,7 @@ const tabs = new TabStrip(tabsEl, {
     if (changed) showExtBar(id, changed);
     queries?.activate(id);
     for (const [owner, bar] of logFindBars) bar.activate(owner === id);
+    for (const [owner, bar] of editorFindBars) bar.activate(owner === id);
     resumeSourceLine(id);
     if (parserOwner !== null && id !== parserOwner) clearParser("文档已切换，请重新解析");
     issues?.activate(id);
@@ -921,7 +922,7 @@ function openEditorContextMenu(e: MouseEvent, handle: EditorHandle): void {
   const rows: CtxRow[] = [
     ...editorClipboardRows(view, () => activeEditor() === handle, toastMsg),
     "sep",
-    { label: "查找 / 替换…", hint: "Ctrl+F", icon: "i-search", run: () => handle.openSearch() },
+    { label: "查找 / 替换…", hint: "Ctrl+F", icon: "i-search", run: () => openDocumentFind() },
     { label: "替换预览…", hint: keymapState.bindings["replace-preview"], run: () => void openReplacePreview() },
     { label: "文件对比…", hint: keymapState.bindings.compare, run: () => void openCompare() },
     { label: hasSel ? "用选中文字查询整行" : "打开行查询", icon: "i-search", run: () => {
@@ -3461,7 +3462,7 @@ async function openCompare(other?: number): Promise<void> {
 
 let replaceDialog: import("./replace-view").ReplaceDialog | undefined;
 
-async function openReplacePreview(seed?: import("./replacetools").ReplaceOptions): Promise<void> {
+async function openReplacePreview(seed?: import("./editor-find").FindPreview): Promise<void> {
   const editor = activeEditor();
   if (!editor) { toastMsg("请先打开可编辑的文档"); return; }
   if (replaceDialog) return;
@@ -3474,6 +3475,7 @@ async function openReplacePreview(seed?: import("./replacetools").ReplaceOptions
   const valid = () => activeEditor() === editor && view.state.doc === doc &&
     docStates.get(id)?.revision === revision;
   try {
+    const initial = seed ?? editorFindBars.get(id)?.seed();
     const { ReplaceDialog } = await import("./replace-view");
     if (replaceDialog || document.querySelector("dialog[open]")) return;
     if (!valid() || !view.state.selection.eq(selection)) {
@@ -3483,7 +3485,7 @@ async function openReplacePreview(seed?: import("./replacetools").ReplaceOptions
     replaceDialog = new ReplaceDialog({
       id, view, name: basenameOf(state.path), valid, notify: toastMsg, create: newDraft,
       closed: () => { replaceDialog = undefined; },
-    }, seed);
+    }, initial?.options, initial?.scope);
   } catch (e) { reportError(e); }
 }
 
@@ -4036,6 +4038,7 @@ async function reloadDocFromDisk(docId: number, path: string, discard?: EditorSn
     if (info.mode !== ds.mode) {
       // Keep the same document id and tab even when crossing 200 MiB.
       if (info.mode === "readonly") {
+        dropEditorFind(docId);
         editors.delete(docId);
         mountList(info, path);
       } else {
@@ -4614,6 +4617,7 @@ function removeDocument(docId: number): void {
   pendingTail.delete(docId);
   if (followResumeOwner === docId) hideFollowResume();
   dropLogFind(docId);
+  dropEditorFind(docId);
   invalidateCan(docId);
   tabs.remove(docId);
   docStates.delete(docId);
@@ -4775,6 +4779,53 @@ async function handleReadonlyAppend(docId: number, path: string): Promise<void> 
   }
 }
 
+const editorFindBars = new Map<number, import("./editor-find").EditorFindBar>();
+
+function dropEditorFind(id: number): void {
+  editorFindBars.get(id)?.destroy();
+  editorFindBars.delete(id);
+}
+
+async function openEditorFind(id: number, initial?: string, repeat?: 1 | -1): Promise<void> {
+  const editor = editors.get(id);
+  if (!editor) return;
+  try {
+    const { EditorFindBar } = await import("./editor-find");
+    if (tabs.active()?.info.docId !== id || editors.get(id) !== editor || document.querySelector("dialog[open]")) return;
+    let bar = editorFindBars.get(id);
+    if (!bar) {
+      bar = new EditorFindBar(editor.view, seed => {
+        if (activeEditor() === editor) void openReplacePreview(seed);
+      });
+      editorFindBars.set(id, bar);
+      tabsEl.querySelector(".tabbar")!.after(bar.root);
+    }
+    bar.open(initial, repeat);
+  } catch (e) { reportError(e); }
+}
+
+function handleEditorFind(e: KeyboardEvent, accel: string | null): boolean {
+  if (!accel || !["Ctrl+F", "F3", "Shift+F3", "Escape", "Ctrl+Shift+G"].includes(accel)) return false;
+  const editor = activeEditor();
+  if (!editor || document.querySelector(".palette-overlay")) return false;
+  const id = editor.docId;
+  const bar = editorFindBars.get(id);
+  const target = e.target instanceof Element ? e.target : undefined;
+  const inside = !!target && (editor.root.contains(target) || bar?.root.contains(target));
+  if (!inside && target?.closest("input,textarea,select,[contenteditable=true],.line-query")) return false;
+  if (accel === "Ctrl+F") openDocumentFind();
+  else if (accel === "Escape") {
+    if (!inside || !bar || bar.root.hidden) return false;
+    bar.close();
+  } else {
+    if (accel === "Ctrl+Shift+G" && (keymapState.accelToAction[accel] || macroForAccel(accel, macroBindings))) return false;
+    const direction = e.shiftKey ? -1 : 1;
+    if (bar && !bar.root.hidden) bar.step(direction);
+    else if (accel === "Ctrl+Shift+G" || !queries?.cycle(id, direction)) void openEditorFind(id, undefined, direction);
+  }
+  return true;
+}
+
 const logFindBars = new Map<number, import("./logfind").LogFindBar>();
 
 function dropLogFind(id: number): void {
@@ -4786,7 +4837,7 @@ function openDocumentFind(initial?: string): void {
   const id = tabs.active()?.info.docId;
   if (id === undefined) { toastMsg("请先打开一个文档"); return; }
   const list = lists.get(id);
-  if (!list) { editors.get(id)?.openSearch(); return; }
+  if (!list) { void openEditorFind(id, initial); return; }
   const sel = window.getSelection();
   const text = initial ?? (sel && list.root.contains(sel.anchorNode) && list.root.contains(sel.focusNode)
     ? singleLineSelection(sel.toString()) : undefined);
@@ -5616,7 +5667,7 @@ function registerShortcuts(): void {
     if (keymapModalOpen || scriptModalOpen || aiModalOpen || ocrReview || document.querySelector(".modal-3way, dialog[open]") || isIMEEvent(e)) return;
     const accel = eventToAccel(e);
     const action = accel ? keymapState.accelToAction[accel] : undefined;
-    if (handleLogFind(e, accel)) {
+    if (handleLogFind(e, accel) || handleEditorFind(e, accel)) {
       e.preventDefault();
       e.stopPropagation();
       return;

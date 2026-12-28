@@ -1,4 +1,4 @@
 import { textJobHandler } from "./text-job";
-import { planReplacements } from "./replacetools";
+import { reviewReplacements } from "./replacetools";
 
-self.onmessage = textJobHandler(planReplacements, result => self.postMessage(result));
+self.onmessage = textJobHandler(reviewReplacements, result => self.postMessage(result));

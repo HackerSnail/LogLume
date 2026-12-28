@@ -32,6 +32,7 @@ VS Code 功能全，但启动和内存开销大，打开 GB 级日志容易把�
 * **超大日志**支持超过 4 GiB 的文件。超过 200 MiB 自动进入只读，后台分组建立行索引，边读边显示。虚拟列表只取当前窗口，遇到异常长的记录会标明仅预览行首。滚动条或 `End` 可到达最后一行，滚轮仍按原行高移动。
 * **标记重要行**。在编辑器或只读日志中，单击行号旁的书签栏或按 `Ctrl+F2` 切换书签。用 `F2` 和 `Shift+F2` 循环跳转。只看查询结果时，跳过被隐藏的书签。每个文件最多 2,000 个，未保存编辑中的书签随文件保存。
 * **整理书签并提取现场片段**。`Ctrl+Shift+F2` 打开列表，按行首文字或 `#15` 精确找行。可一键标记查询直接命中、勾选书签、加入前后文并去重，再复制、提取到新文档或导出。只读日志导出保留源字节，编辑器按当前内容导出 UTF-8。
+* **定位并修改文字**。在编辑器按 `Ctrl+F`，可粘贴多行或勾选「仅选区」。`Enter` / `F3` 向下，按住 `Shift` 反向。输入命中序号直达，或用「全选命中」同时编辑最多 5,000 处。展开箭头可单次替换，`Ctrl+H` 把当前条件和范围带到替换预览。大文档按 `Enter` 开始后台查找，随时可停止。
 * **核对批量替换**。按 `Ctrl+H`，输入查找和替换内容，用 `Ctrl+Enter` 预览。支持多个选区、跨行文字和正则捕获组。空格勾选，双击返回原文。给每行加前缀时，查找 `^`，同时开启正则、逐行锚点和允许零宽。
 * **在只读日志中查找**。按 `Ctrl+F`，输入内容后按 `Enter`。支持区分大小写、整词和逐行正则。`Enter` 或 `F3` 逐处向下，按住 `Shift` 反向。统计期间可先浏览附近的命中，完成后输入序号跳转。过滤后默认只搜可见行。`Esc` 关闭并回到日志。
 * **查看与提取日志行**。点击长行标记、双击行号或选中后按 `Enter` 分页查看，`Ctrl+F` 在本页查找。勾选「整行」后按 `Enter` 可跨页查找，`Shift+Enter` 反向跳转。`Ctrl+G` 在查看器里定位到指定列。`Shift+单击` 扩选，`Ctrl+A` 全选当前视图，`Ctrl+C` 复制，`Ctrl+Shift+C` 附原行号。右键可提取到新文档或按原编码导出完整记录。筛选后只取可见行。
@@ -193,6 +194,7 @@ macOS 上 `Ctrl` 对应 `⌘`（`app/frontend/src/keymap.ts` 里 Ctrl 同时匹�
 | `Ctrl+Alt+S` | 按标签顺序保存全部修改，遇到取消或错误时停止 |
 | `Ctrl+W` | 关闭当前标签，有修改时可选择保存、不保存或取消 |
 | `Ctrl+Shift+S` | 另存为并切换到新路径，保留所选编码和书签 |
+| `Ctrl+F` / `F3` / `Shift+F3` | 查找 / 下一处 / 上一处。行查询也可按命中行跳转 |
 | `Ctrl+H` | 预览全文或多选区替换，逐项勾选后可一步撤销，也可生成新副本 |
 | `Ctrl+Shift+F` | 行过滤 / 高亮命中… |
 | `Ctrl+Shift+H` | 在文件中查找… |
@@ -255,6 +257,7 @@ The full feature list is in [docs/features.md](docs/features.md), design notes i
 ### Highlights
 
 * **Huge logs** can exceed 4 GiB. Files above 200 MiB open read-only with a compact background index and a virtualized view. Unusually long records are marked when the viewer shows only a prefix. The scrollbar and `End` reach the final row even beyond browser layout limits.
+* **Find and edit text.** In an editable tab, press `Ctrl+F`, paste multiline text or limit the search to your selections. Use `Enter` or `F3` to move forward, hold `Shift` to go back, or enter a match number. Select up to 5,000 matches for simultaneous edits. Expand the arrow to replace one match or carry the search and scope into review with `Ctrl+H`. Press `Enter` to start searching large documents. You can stop the search at any time.
 * **Find in a read-only log.** Press `Ctrl+F`, enter a pattern and press `Enter`. Toggle case sensitivity, whole words or line-based regular expressions. Use `Enter` or `F3` to move between occurrences, and hold `Shift` to go back. Browse nearby hits while counting continues or type a match number once the count is ready. In a filtered view, Find starts with visible rows only. Press `Esc` to return to the log.
 * **Bookmark important lines.** Click the bookmark gutter or press `Ctrl+F2` in the editor or a read-only log. Use `F2` and `Shift+F2` to cycle through visible bookmarks. Up to 2,000 lines per file are stored locally. Bookmarks added during edits are persisted when you save.
 * **Collect bookmarked excerpts.** Press `Ctrl+Shift+F2` to filter previews, jump to a line such as `#15`, or bookmark direct query matches. Check rows and add context to copy, extract or export merged ranges. Read-only exports preserve the original bytes. Editor exports include unsaved edits in UTF-8.
@@ -412,6 +415,7 @@ On macOS `Ctrl` means `⌘` (`app/frontend/src/keymap.ts` matches Ctrl to Cmd). 
 | `Ctrl+Alt+S` | Save all changes in tab order, stopping on cancellation or error |
 | `Ctrl+W` | Close the active document, prompting for unsaved changes |
 | `Ctrl+Shift+S` | Save As and follow the new path, retaining encoding and bookmarks |
+| `Ctrl+F` / `F3` / `Shift+F3` | Find / next match / previous match. Line queries can also navigate matching lines. |
 | `Ctrl+H` | Preview replacements across the file or selected ranges. Apply checked edits with one undo or create a separate draft. |
 | `Ctrl+Shift+F` | Filter / highlight lines… |
 | `Ctrl+Shift+H` | Find in files… |

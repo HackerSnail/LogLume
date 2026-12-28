@@ -41,6 +41,18 @@ describe("local snapshot workers", () => {
     expect(start).toHaveBeenCalledOnce();
   });
 
+  it("yields between batches even for tiny or empty selections", async () => {
+    const { start, worker, controller, compute } = setup();
+    const doc = Text.of(["x"]);
+    const input = Array.from({ length: 2000 }, (_, i) => ({ doc, from: 0, to: i % 2 }));
+    const task = runTextJob(start, input, "ok", controller.signal);
+    expect(worker.postMessage.mock.calls.length).toBeLessThan(input.length);
+    controller.abort();
+    await expect(task).rejects.toMatchObject({ name: "AbortError" });
+    expect(compute).not.toHaveBeenCalled();
+    expect(worker.terminate).toHaveBeenCalledOnce();
+  });
+
   it("propagates errors and terminates even for a bad range or a clone failure", async () => {
     const { start, worker, controller } = setup();
     await expect(runTextJob(start, [], "fail", controller.signal)).rejects.toThrow("worker error");
