@@ -11,7 +11,7 @@
 //! (`tests/bitorder_golden.rs`); the golden is the authority, this code conforms
 //! to it.
 
-use crate::dbc::{ByteOrder, Message, Mux, Signal};
+use crate::dbc::{ByteOrder, Message, Mux, Signal, SignalType};
 use crate::frame::SignalValue;
 
 /// Extract the `sig.length` raw bits for `sig` from `data` as an unsigned value.
@@ -70,9 +70,22 @@ pub fn raw_to_signed(raw: u64, length: u32) -> i64 {
     ((raw as i64) << shift) >> shift
 }
 
-/// `physical = raw * factor + offset` (spec §7.2; f64 throughout).
+fn unscaled(raw: i128, kind: SignalType) -> f64 {
+    match kind {
+        SignalType::Integer => raw as f64,
+        SignalType::Float32 => f64::from(f32::from_bits(raw as u32)),
+        SignalType::Float64 => f64::from_bits(raw as u64),
+    }
+}
+
+/// Apply scaling after interpreting integer values or raw IEEE bits.
 pub fn to_physical(raw: impl Into<i128>, sig: &Signal) -> f64 {
-    (raw.into() as f64) * sig.factor + sig.offset
+    let value = unscaled(raw.into(), sig.value_type);
+    if sig.factor == 1.0 && sig.offset == 0.0 {
+        value
+    } else {
+        value * sig.factor + sig.offset
+    }
 }
 
 /// Minimum number of payload bytes needed to read every bit of `sig`.
@@ -126,21 +139,33 @@ pub fn indexed_signals<'a>(
         .filter(move |(_, sig)| signal_required_bytes(sig) <= data.len())
         .map(move |(index, sig)| {
             let raw_u = extract_raw(data, sig);
-            let raw_i = if sig.is_signed {
+            let raw_i = if sig.value_type == SignalType::Integer && sig.is_signed {
                 i128::from(raw_to_signed(raw_u, sig.length))
             } else {
                 i128::from(raw_u)
             };
             let physical = to_physical(raw_i, sig);
-            let enum_text = sig
-                .value_table
-                .iter()
-                .find(|(v, _)| *v == raw_i)
-                .map(|(_, t)| t.clone());
+            // VAL_ entries refer to unscaled numbers, not to the IEEE bits.
+            let enum_text = if sig.value_table.is_empty() {
+                None
+            } else {
+                let value = match sig.value_type {
+                    SignalType::Integer => Some(raw_i),
+                    kind => {
+                        let n = unscaled(raw_i, kind);
+                        (n.fract() == 0.0).then_some(n as i128)
+                    }
+                };
+                sig.value_table
+                    .iter()
+                    .find(|(v, _)| Some(*v) == value)
+                    .map(|(_, t)| t.clone())
+            };
             (
                 index,
                 SignalValue {
                     name: sig.name.clone(),
+                    value_type: sig.value_type,
                     raw: raw_i,
                     physical,
                     enum_text,

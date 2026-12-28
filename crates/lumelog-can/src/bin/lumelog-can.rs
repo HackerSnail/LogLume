@@ -327,9 +327,12 @@ fn frame_json(f: &Frame, msg: Option<&Message>) -> String {
                     "{{\"name\":\"{}\",\"raw\":{},\"physical\":{},\"unit\":\"{}\"",
                     json_escape(&sv.name),
                     sv.raw,
-                    if sv.physical.is_finite() { sv.physical.to_string() } else { "null".to_string() },
+                    if sv.physical.is_finite() { format!("{:?}", sv.physical) } else { "null".to_string() },
                     json_escape(&sv.unit)
                 );
+                if let Some((kind, text)) = sv.float_info() {
+                    signal.push_str(&format!(",\"float_type\":\"{kind}\",\"raw_float\":\"{text}\""));
+                }
                 if let Some(exact) = sv.raw_exact() {
                     signal.push_str(&format!(",\"raw_exact\":\"{exact}\""));
                 }

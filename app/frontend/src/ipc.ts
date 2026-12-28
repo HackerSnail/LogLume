@@ -77,7 +77,11 @@ export interface SignalValueJson {
   raw: number;
   /** Supplied for integers that cannot safely round-trip through Number. */
   rawExact?: string;
-  /** null when the DBC scale or offset overflows a finite measurement. */
+  /** For IEEE signals raw/rawExact contain unsigned bits. The value before
+   * scaling is text so that -0, infinities and NaN survive JSON. */
+  floatType?: "f32" | "f64";
+  rawFloat?: string;
+  /** null for non-finite IEEE measurements and scale or offset overflow. */
   physical: number | null;
   enumText?: string;
   unit: string;

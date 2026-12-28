@@ -251,6 +251,11 @@ pub fn export_can<W: Write>(
 }
 
 fn matches_signal(frame: &FrameJson, f: &CanFilterJson) -> bool {
+    if f.signal_op == Some(SignalOp::NonFinite) {
+        return frame.signals.iter().any(|s| {
+            !s.physical.is_finite() && f.signal_name.as_ref().is_none_or(|name| name == &s.name)
+        });
+    }
     let (Some(name), Some(op)) = (&f.signal_name, f.signal_op) else {
         return true;
     };
@@ -285,7 +290,7 @@ fn matches_signal(frame: &FrameJson, f: &CanFilterJson) -> bool {
         SignalOp::Le => order.is_le(),
         SignalOp::Eq => equal,
         SignalOp::Ne => !equal,
-        SignalOp::Present | SignalOp::Missing => unreachable!(),
+        SignalOp::Present | SignalOp::Missing | SignalOp::NonFinite => unreachable!(),
     }
 }
 
@@ -363,6 +368,8 @@ mod tests {
             name: name.to_string(),
             raw: physical as i128,
             raw_exact: None,
+            float_type: None,
+            raw_float: None,
             physical,
             enum_text: None,
             unit: String::new(),
@@ -421,6 +428,18 @@ mod tests {
         assert!(frame_matches(&frame(1, Some("A"), None, vec![]), &flt));
         assert!(!frame_matches(&frame(1, Some("B"), None, vec![]), &flt));
         assert!(!frame_matches(&frame(1, None, None, vec![]), &flt), "no msg dropped when set");
+    }
+
+    #[test]
+    fn invalid_physical_checks_every_decoded_signal_or_a_named_one() {
+        let mut filter = CanFilterJson { signal_op: Some(SignalOp::NonFinite), ..f() };
+        let sample = frame(1, None, None, vec![sig("A", 0.0), sig("B", f64::NAN)]);
+        assert!(frame_matches(&sample, &filter));
+        assert!(!frame_matches(&frame(1, None, None, vec![]), &filter));
+        filter.signal_name = Some("A".into());
+        assert!(!frame_matches(&sample, &filter));
+        filter.signal_name = Some("B".into());
+        assert!(frame_matches(&sample, &filter));
     }
 
     #[test]
@@ -496,6 +515,7 @@ mod tests {
             length: 8,
             byte_order: ByteOrder::LittleEndian,
             is_signed: false,
+            value_type: lumelog_can::dbc::SignalType::Integer,
             factor: 1.0,
             offset: 0.0,
             minimum: 0.0,
@@ -827,6 +847,59 @@ mod tests {
             ",,,,,,0.000000001",
             ",,,,,,",
         ]);
+    }
+
+    #[test]
+    fn float_measurements_filter_by_physical_value_or_exact_wire_bits() {
+        let db = lumelog_can::dbc::parse(include_str!(
+            "../../../crates/lumelog-can/tests/data/floats.dbc"
+        ))
+        .unwrap();
+        let (_k, arc) =
+            doc_arc("can0 124#11EA2D819997713D\ncan0 124#000000000000F0FF\ncan0 124#01\n");
+        for (condition, expected) in [
+            (r#""signalOp":">","signalValue":0"#, 1),
+            (r#""signalOp":"!=","signalValue":0"#, 1),
+            (r#""signalOp":"==","signalRaw":"18442240474082181120""#, 2),
+            (r#""signalOp":"nonfinite""#, 2),
+            (r#""signalOp":"missing""#, 3),
+        ] {
+            let filter: CanFilterJson =
+                serde_json::from_str(&format!(r#"{{"signalName":"Interval",{condition}}}"#))
+                    .unwrap();
+            for wide in [true, false] {
+                let mut output = Vec::new();
+                let stats = export_can(
+                    &mut disk(&arc),
+                    Some(&db),
+                    "candump",
+                    &None,
+                    &filter,
+                    &mut output,
+                    &mut |_| {},
+                    &|| false,
+                    wide,
+                );
+                assert_eq!(stats.written, 1);
+                let text = String::from_utf8(output).unwrap();
+                if wide {
+                    let line = text.lines().nth(1).unwrap();
+                    assert!(line.starts_with(&format!("{expected},")));
+                    let physical = line.split(',').nth(10).unwrap();
+                    assert_eq!(physical, if expected == 1 { "0.000000000001" } else { "" });
+                } else {
+                    let frame: serde_json::Value = serde_json::from_str(&text).unwrap();
+                    assert_eq!(frame["lineNumber"], expected);
+                    if expected == 2 {
+                        let sig = &frame["signals"][0];
+                        assert_eq!(sig["rawFloat"], "-inf");
+                        assert_eq!(sig["floatType"], "f64");
+                        assert_eq!(sig["rawExact"], "18442240474082181120");
+                        assert!(sig["physical"].is_null());
+                    }
+                }
+            }
+        }
     }
 
     #[test]

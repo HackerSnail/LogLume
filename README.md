@@ -215,6 +215,10 @@ CSV 和 TSV 自动发现全文字段，使用正则、显式选列或导出 JSON
 
 桌面报文面板的“更多筛选”可按物理值、原始整数（如 `0xFFFFFFFFFFFFFFFF`）、枚举文本或信号有无筛选。也可展开帧后右键信号，直接查看同组中原始值或枚举相同的帧。
 
+浮点 DBC 可在信号定义后写 `SIG_VALTYPE_ 291 Voltage : 1;`。`1` 表示 32 位单精度，`2` 表示 64 位双精度，`0` 表示整数。解码时先按字节序还原原始浮点数，再应用比例和偏移。报文详情可复制十六进制原始位。选择「更多筛选 → 物理值无效」可查找 `NaN`、无穷大和缩放溢出，可不填信号名。缺失或未激活的信号用「缺少信号」查找。
+
+浮点信号的 `raw` 是无符号位编码，原始值筛选也按此比较。JSONL 额外提供类型与缩放前的浮点文本，桌面为 `floatType`、`rawFloat`，命令行为 `float_type`、`raw_float`。确定载荷中 NaN 的具体位模式时查看 `raw` 或其精确字符串。非有限物理值在 JSONL 中为 `null`，CSV 留空。
+
 桌面 CAN 宽表 CSV 按 DBC 声明顺序输出物理值。`消息名.信号名` 重复时依次追加 `#2`、`#3`，未激活的复用信号和短帧中缺少的字段留空。细小的有效读数会保留六位小数以后的数字。需要原始位、帧标记或枚举时请选择 JSONL。
 
 CAN JSONL 的 `raw` 保留完整 64 位整数。若用 JavaScript 读取，超出安全整数范围时请取命令行的 `raw_exact` 或桌面导出的 `rawExact`。命令行另给出命中的 `enum_text`。物理值按双精度计算，溢出时 JSON 为 `null`，桌面 CSV 对应单元格留空。
@@ -479,6 +483,10 @@ Use `kind` for `classic`, `fd`, `remote` (or `rtr`) and `error`. Flags `fd`, `br
 Use inclusive `--min-us` and `--max-us` bounds. Missing timestamps, reversals and out-of-range periods count as issues. `--events N` previews the first N issues and `--events all` prints all of them. Both scan the entire input. JSONL ends with group summaries and totals. `--out csv` prints group summaries by default, or just the events with `--events`. CSV totals go to stderr. `--check` exits with code 3 on any issue or if there are no measurable intervals in the selection. DLC changes and zero intervals are counted separately. A zero interval only fails a positive minimum.
 
 In the desktop CAN panel, expand the filters to match physical measurements, exact integer values such as `0xFFFFFFFFFFFFFFFF`, enum labels or signal presence. Right-click a decoded signal to find matching frames on the same channel with the same ID, format and frame type.
+
+Use `SIG_VALTYPE_ 291 Voltage : 1;` for an IEEE 32-bit float, `2` for a 64-bit double or `0` for an integer. Scaling follows byte-order decoding and numeric interpretation. Frame details include copyable hexadecimal float bits. Choose 物理值无效 under 更多筛选 to find NaN, infinity or scaling overflow. Leave the name blank to check all signals. 缺少信号 finds absent or inactive signals separately.
+
+For floats, `raw` and raw-value comparisons use the unsigned bit pattern. JSONL also provides the type and unscaled value as text in `floatType` and `rawFloat` on desktop, or `float_type` and `raw_float` on the CLI. Use the raw bits for the NaN payload. Non-finite physical values appear as `null` in JSONL and empty cells in CSV.
 
 Desktop CAN CSV exports use DBC declaration order for physical values. Duplicate `Message.Signal` headings gain `#2`, `#3` and so on. Inactive multiplexed signals and fields missing from a short frame stay empty. Small measurements can use more than six decimal places. Choose JSONL for raw values, frame flags and labels.
 

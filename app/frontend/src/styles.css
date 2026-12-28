@@ -3792,7 +3792,10 @@ html[data-tauri-platform="mac"] .win-btns {
   border: 1px solid var(--border);
   border-radius: var(--r-md);
 }
+.can-signals .can-invalid-physical { color: var(--danger); }
 .can-signals table {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
   border-collapse: collapse;
   width: 100%;
 }

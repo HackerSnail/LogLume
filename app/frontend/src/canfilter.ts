@@ -25,7 +25,7 @@ export interface CanFilter {
   msgName?: string;
   /** Presence checks need just a name. Comparisons have exactly one operand. */
   signalName?: string;
-  signalOp?: ">" | "<" | ">=" | "<=" | "==" | "!=" | "present" | "missing";
+  signalOp?: ">" | "<" | ">=" | "<=" | "==" | "!=" | "present" | "missing" | "nonfinite";
   signalValue?: number;
   /** Canonical decimal across the IPC boundary, including unsigned 64-bit values. */
   signalRaw?: string;
@@ -70,6 +70,10 @@ function compareInteger(a: string, b: string): number {
 
 function matchesSignal(frame: FrameJson, f: CanFilter): boolean {
   const { signalName, signalOp: op, signalRaw, signalEnum, signalValue } = f;
+  if (op === "nonfinite") {
+    return frame.signals.some(s => (signalName === undefined || s.name === signalName) &&
+      (s.physical == null || !Number.isFinite(s.physical)));
+  }
   if (signalName === undefined || op === undefined) return true;
   const hit = frame.signals.find(s => s.name === signalName);
   if (op === "missing") return !hit;
@@ -189,6 +193,11 @@ export function parseCanFilter(values: Record<string, string>): CanFilterResult 
   }
   const name = read("signalName");
   const mode = read("signalKind") || "physical";
+  if (mode === "nonfinite") {
+    if (name) f.signalName = name;
+    f.signalOp = mode;
+    return { filter: f };
+  }
   const presence = mode === "present" || mode === "missing";
   const value = mode === "enum" ? values.signalValue ?? "" : read("signalValue");
   if (!name && !value && !presence) return { filter: f };

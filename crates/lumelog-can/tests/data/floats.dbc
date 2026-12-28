@@ -1,0 +1,27 @@
+VERSION "Float signals"
+NS_ :
+    SIG_VALTYPE_
+BS_:
+BU_: ECU Tester
+
+BO_ 291 Measurements: 8 ECU
+ SG_ Voltage : 0|32@1- (0.5,1) [-1000|1000] "V" Tester
+ SG_ Speed : 39|32@0+ (2,-5) [-1000|1000] "rpm" Tester
+
+BO_ 2147483939 Position: 8 ECU
+ SG_ Distance : 7|64@0- (0.25,-10) [-1000000|1000000] "m" Tester
+
+BO_ 292 Clock: 8 ECU
+ SG_ Interval : 0|64@1+ (1,0) [-1000000|1000000] "s" Tester
+
+BO_ 293 TestMux: 8 ECU
+ SG_ Selector M : 0|8@1+ (1,0) [0|255] "" Tester
+ SG_ Angle m1 : 8|32@1+ (1,0) [-360|360] "deg" Tester
+ SG_ Counter m2 : 8|32@1+ (1,0) [0|4294967295] "" Tester
+
+SIG_VALTYPE_ 291 Voltage : 1;
+SIG_VALTYPE_ 291 Speed : 1;
+SIG_VALTYPE_ 2147483939 Distance : 2;
+SIG_VALTYPE_ 292 Interval : 2;
+SIG_VALTYPE_ 293 Angle : 1;
+SIG_VALTYPE_ 293 Counter : 0;

@@ -202,10 +202,11 @@ export class CanPanel {
       this.changeFilter({ ...filter, signalName: signal.name, ...condition });
     };
     return [
-      { label: "同组 · 原始值相同",
+      { label: signal.floatType ? "同组 · 浮点原始位相同" : "同组 · 原始值相同",
         run: choose({ signalOp: "==", signalRaw: signal.rawExact ?? String(signal.raw) }) },
       { label: "同组 · 枚举相同", disabled: !signal.enumText,
         run: choose({ signalOp: "==", signalEnum: signal.enumText }) },
+      { label: "同组 · 物理值无效", run: choose({ signalOp: "nonfinite" }) },
       { label: "同组 · 有此信号", run: choose({ signalOp: "present" }) },
       { label: "同组 · 缺少此信号", run: choose({ signalOp: "missing" }) },
     ];
@@ -413,7 +414,10 @@ export class CanPanel {
     }
     const table = document.createElement("table");
     const head = table.createTHead().insertRow();
-    for (const name of ["信号", "原始值", "物理值", "枚举", "单位"]) {
+    const hasFloat = f.signals.some(signal => signal.floatType);
+    const columns = ["信号", "原始值", "物理值", "枚举", "单位"];
+    if (hasFloat) columns.push("类型", "浮点原始位");
+    for (const name of columns) {
       const th = document.createElement("th");
       th.textContent = name;
       head.append(th);
@@ -422,11 +426,21 @@ export class CanPanel {
     for (const s of f.signals) {
       const row = body.insertRow();
       this.signalRows.set(row, { index: this.index, frame: f, signal: s });
-      for (const value of [s.name, s.rawExact ?? s.raw, s.physical ?? "—", s.enumText ?? "—", s.unit || "—"]) {
-        row.insertCell().textContent = String(value);
+      const raw = s.rawExact ?? s.raw;
+      const values = [s.name, s.rawFloat ?? raw, s.physical ?? "—", s.enumText ?? "—", s.unit || "—"];
+      if (hasFloat) {
+        const bits = s.floatType ? "0x" + BigInt(raw).toString(16).toUpperCase().padStart(s.floatType === "f32" ? 8 : 16, "0") : "—";
+        values.push(s.floatType ?? "整数", bits);
       }
-      if (s.physical == null) row.cells[2].title = "物理值溢出，无法参与数值筛选";
-      else if (s.rawExact) row.cells[2].title = "物理值按双精度浮点数计算，完整整数见原始值";
+      for (const value of values) row.insertCell().textContent = String(value);
+      if (s.physical == null) {
+        row.cells[2].title = "非有限值或物理值溢出，可用「物理值无效」筛选";
+        row.cells[2].className = "can-invalid-physical";
+      } else if (!s.floatType && s.rawExact) row.cells[2].title = "物理值按双精度浮点数计算，完整整数见原始值";
+      if (s.floatType) {
+        row.cells[1].title = "应用比例和偏移前的浮点数";
+        row.cells[6].title = "原始位的无符号整数 " + raw;
+      }
     }
     box.append(table);
     return box;

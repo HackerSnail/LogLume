@@ -37,7 +37,7 @@ export class CanFilterBar {
     signal.className = "can-field-group";
     const signalKind = this.select("signalKind", "信号条件", [
       ["physical", "物理值"], ["raw", "原始值"], ["enum", "枚举"],
-      ["present", "有此信号"], ["missing", "缺少信号"],
+      ["present", "有此信号"], ["missing", "缺少信号"], ["nonfinite", "物理值无效"],
     ]);
     signalKind.addEventListener("change", () => this.syncSignal());
     signal.append(this.input("signalName", "信号名称", "信号名称"), signalKind,
@@ -98,14 +98,17 @@ export class CanFilterBar {
     const op = this.fields.get("signalOp") as HTMLSelectElement;
     const input = this.fields.get("signalValue") as HTMLInputElement;
     const binary = mode === "enum";
-    const presence = mode === "present" || mode === "missing";
+    const unary = mode === "present" || mode === "missing" || mode === "nonfinite";
+    const name = this.fields.get("signalName") as HTMLInputElement;
+    name.placeholder = mode === "nonfinite" ? "任意信号" : "信号名称";
+    name.title = mode === "nonfinite" ? "留空可找出任意信号为 NaN、无穷大或物理值溢出的帧" : "信号名称";
     for (const option of op.options) {
       option.disabled = option.hidden = binary && !["==", "!="].includes(option.value);
     }
     if (binary && !["==", "!="].includes(op.value)) op.value = "==";
-    op.hidden = input.hidden = presence;
+    op.hidden = input.hidden = unary;
     input.placeholder = mode === "raw" ? "整数 / 0x" : binary ? "枚举文本" : "值";
-    input.title = mode === "raw" ? "精确原始整数，支持十进制和 0x 十六进制"
+    input.title = mode === "raw" ? "精确原始整数，浮点信号比较无符号原始位，支持十进制和 0x 十六进制"
       : binary ? "枚举文本完全匹配，区分大小写和空格" : "双精度物理值";
     input.classList.toggle("can-wide-value", mode === "raw" || binary);
   }
@@ -116,7 +119,7 @@ export class CanFilterBar {
   }
 
   private updateState(): void {
-    const active = Array.from(this.fields.values()).some((el) =>
+    const active = this.fields.get("signalKind")!.value === "nonfinite" || Array.from(this.fields.values()).some((el) =>
       this.extra.contains(el) && !el.hidden && el.name !== "signalKind" &&
       el.name !== "signalOp" && el.value.trim() !== "");
     this.more.classList.toggle("has-filter", active);
@@ -146,11 +149,11 @@ export class CanFilterBar {
   }
 
   restore(f: CanFilter = {}): void {
+    const unary = f.signalOp === "present" || f.signalOp === "missing" || f.signalOp === "nonfinite";
     for (const [key, el] of this.fields) {
       const value = f[key as keyof CanFilter];
-      const presence = f.signalOp === "present" || f.signalOp === "missing";
-      if (key === "signalOp") el.value = presence ? ">" : f.signalOp ?? ">";
-      else if (key === "signalKind") el.value = presence ? f.signalOp! :
+      if (key === "signalOp") el.value = unary ? ">" : f.signalOp ?? ">";
+      else if (key === "signalKind") el.value = unary ? f.signalOp! :
         f.signalRaw !== undefined ? "raw" : f.signalEnum !== undefined ? "enum" : "physical";
       else if (key === "signalValue") el.value = f.signalRaw ?? f.signalEnum ?? String(f.signalValue ?? "");
       else if (value === undefined) el.value = "";

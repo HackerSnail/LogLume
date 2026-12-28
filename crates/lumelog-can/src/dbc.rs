@@ -26,6 +26,16 @@ pub enum Mux {
     Indexed(u32),
 }
 
+/// Encoding of a DBC signal before applying its scale and offset.
+/// Float types reinterpret all extracted bits, regardless of the SG_ sign.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SignalType {
+    #[default]
+    Integer,
+    Float32,
+    Float64,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Signal {
     pub name: String,
@@ -33,6 +43,7 @@ pub struct Signal {
     pub length: u32,
     pub byte_order: ByteOrder,
     pub is_signed: bool,
+    pub value_type: SignalType,
     pub factor: f64,
     pub offset: f64,
     pub minimum: f64,

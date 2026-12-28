@@ -17,6 +17,7 @@ fn intel_signal(start_bit: u32, length: u32) -> Signal {
         length,
         byte_order: ByteOrder::LittleEndian,
         is_signed: false,
+        value_type: lumelog_can::dbc::SignalType::Integer,
         factor: 1.0,
         offset: 0.0,
         minimum: 0.0,

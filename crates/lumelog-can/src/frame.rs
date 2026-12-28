@@ -55,9 +55,10 @@ impl Frame {
 #[derive(Debug, Clone, PartialEq)]
 pub struct SignalValue {
     pub name: String,
-    /// Value in the union of i64 and u64. Sign-extend only signed signals.
+    pub value_type: crate::dbc::SignalType,
+    /// Signed/unsigned integer or the exact unsigned bits of an IEEE float.
     pub raw: i128,
-    /// `raw * factor + offset`.
+    /// Unscaled numeric value times factor plus offset.
     pub physical: f64,
     /// Enum text when the raw value hits a `VAL_` table entry.
     pub enum_text: Option<String>,
@@ -65,6 +66,18 @@ pub struct SignalValue {
 }
 
 impl SignalValue {
+    /// Lossless text for the original IEEE value, including signed zero and
+    /// non-finite values that JSON numbers cannot represent. The raw field
+    /// remains the exact bit pattern, including NaN payloads.
+    pub fn float_info(&self) -> Option<(&'static str, String)> {
+        use crate::dbc::SignalType;
+        match self.value_type {
+            SignalType::Integer => None,
+            SignalType::Float32 => Some(("f32", format!("{:?}", f32::from_bits(self.raw as u32)))),
+            SignalType::Float64 => Some(("f64", format!("{:?}", f64::from_bits(self.raw as u64)))),
+        }
+    }
+
     /// JSON numbers preserve all integer digits on disk, but a JavaScript
     /// client rounds integers outside this range when parsing them.
     pub fn raw_exact(&self) -> Option<String> {

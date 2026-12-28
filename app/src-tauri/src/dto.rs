@@ -234,6 +234,10 @@ pub struct SignalValueJson {
     /// Exact decimal text when the numeric field is outside JS's safe range.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub raw_exact: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub float_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub raw_float: Option<String>,
     pub physical: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub enum_text: Option<String>,
@@ -327,6 +331,8 @@ pub enum SignalOp {
     Present,
     #[serde(rename = "missing")]
     Missing,
+    #[serde(rename = "nonfinite")]
+    NonFinite,
 }
 
 /// The UI sends a normalized decimal string. Parse once when receiving the
@@ -622,8 +628,11 @@ impl From<CoreExportStats> for ExportStatsJson {
 }
 
 fn signal_value_json((dbc_index, s): (usize, SignalValue)) -> SignalValueJson {
+    let (float_type, raw_float) = s.float_info().unzip();
     SignalValueJson {
         dbc_index,
+        float_type: float_type.map(str::to_owned),
+        raw_float,
         raw_exact: s.raw_exact(),
         name: s.name,
         raw: s.raw,

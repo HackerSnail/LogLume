@@ -32,6 +32,18 @@ const FRAMES: FrameJson[] = [
 ];
 
 describe("applyCanFilter (spec §7.4 view filter)", () => {
+  it("separates invalid physical values from absent signals and ignores stale numeric fields", () => {
+    const row = frame({ signals: [sig("A", 0), { ...sig("B", 1), physical: null }] });
+    expect(parseCanFilter({ signalKind: "nonfinite", signalValue: "old", signalOp: "<" }))
+      .toEqual({ filter: { signalOp: "nonfinite" } });
+    expect(parseCanFilter({ signalName: " B ", signalKind: "nonfinite" }))
+      .toEqual({ filter: { signalName: "B", signalOp: "nonfinite" } });
+    expect(frameMatches(row, { signalOp: "nonfinite" })).toBe(true);
+    expect(frameMatches(row, { signalOp: "nonfinite", signalName: "B" })).toBe(true);
+    expect(frameMatches(row, { signalOp: "nonfinite", signalName: "A" })).toBe(false);
+    expect(frameMatches(row, { signalOp: "nonfinite", signalName: "absent" })).toBe(false);
+    expect(frameMatches(frame({ signals: [] }), { signalOp: "nonfinite" })).toBe(false);
+  });
   it("no_filter_returns_all: empty filter keeps order & length", () => {
     const out = applyCanFilter(FRAMES, {});
     expect(out).toHaveLength(4);

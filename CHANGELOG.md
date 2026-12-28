@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-28 — DBC 单双精度浮点解码、原始位核对与无效测量筛选
+
+**Files:** `crates/lumelog-can/src/{dbc,dbc/parse,dbc/parse/types,decode,frame,bin/lumelog-can}.rs`、`tests/{decode_proptest.rs,floats.rs,data/floats.dbc}`、`app/src-tauri/src/{dto,can_export}.rs`、`app/frontend/src/{canpanel,canpanel.test,canfilter,canfilter.test,canfields,ipc}.ts`、`styles.css`、`README.md`、`docs/features.md`。
+**Why:** 忽略 `SIG_VALTYPE_` 会把 -5.25 V 误读成 -526123007 V。按完整 DBC ID 和信号名关联前后声明，解码 32/64 位原始浮点后再缩放，保留无符号原始位和浮点文本。非法声明报告行号，宽容导入排除可定位的无效信号。报文详情可复制十六进制位，筛选和导出可按任意或指定信号查找 NaN、无穷大及溢出。
+**验证:** `cargo test --locked --workspace` 796 通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings` 和 `npm --prefix app/frontend run build` 通过。`vitest run --maxWorkers=3 --minWorkers=1` 94 文件 747 通过。用本机 cantools 39.4.5 对照固定随机种子 15,000 帧、22,500 个信号，含 38 个非有限值，大小端、缩放、复用与未缩放浮点一致。Windows WebView2 实测复制 `0xC093488000000000`、核对 -5.25 V，指定信号选第 6 行、任意信号选第 6/7 行，CSV 和 JSONL 逐行核对，短帧未误判。
+
 ## 2026-12-28 — 修正同名和复用信号 CSV 串列，保留微小物理值并加快宽表导出
 
 **Files:** `app/src-tauri/src/{can_export,commands,dto}.rs`、`crates/lumelog-can/src/{dbc,decode,frame,bin/lumelog-can}.rs`、`README.md`、`docs/features.md`。

@@ -89,6 +89,31 @@ function setup() {
 }
 
 describe("CAN frames and statistics", () => {
+  it("shows IEEE numbers separately from exact bits, even for invalid measurements", async () => {
+    const { panel, store, host, key, opts } = setup();
+    store.push([{ ...frame(6), signals: [
+      { name: "Voltage", raw: 3242721280, floatType: "f32", rawFloat: "-12.5", physical: -5.25, unit: "V" },
+      { name: "Clock", raw: 18442240474082181120, rawExact: "18442240474082181120",
+        floatType: "f64", rawFloat: "-inf", physical: null, unit: "s" },
+      { name: "State", raw: 3, physical: 3, unit: "" },
+    ] }]);
+    await new Promise(requestAnimationFrame);
+    key("End");
+    key(" ");
+    await new Promise(requestAnimationFrame);
+    const rows = host.querySelectorAll<HTMLTableRowElement>(".can-signals tbody tr");
+    const values = (i: number) => [...rows[i].cells].map(c => c.textContent);
+    expect(values(0)).toEqual(["Voltage", "-12.5", "-5.25", "—", "V", "f32", "0xC1480000"]);
+    expect(values(1)).toEqual(["Clock", "-inf", "—", "—", "s", "f64", "0xFFF0000000000000"]);
+    expect(values(2)).toEqual(["State", "3", "3", "—", "—", "整数", "—"]);
+    const actions = panel.signalActions(rows[1].cells[6]);
+    actions.find(a => a.label.includes("原始位相同"))!.run();
+    expect(opts.onFilterChange).toHaveBeenCalledWith(expect.objectContaining({
+      signalName: "Clock", signalOp: "==", signalRaw: "18442240474082181120",
+    }));
+    panel.destroy();
+  });
+
   it("shows the per-frame FD flags without splitting a series when they change", async () => {
     const { host, store, panel, key } = setup();
     store.push([{ ...frame(4), isFd: true, brs: false, esi: true },
@@ -245,6 +270,13 @@ it("restores raw, enum, presence and physical controls without leaking old value
   expect(get("signalValue").hidden && get("signalOp").hidden).toBe(true);
   bar.commit();
   expect(apply).toHaveBeenLastCalledWith({ signalName: "Mode", signalOp: "missing" });
+  bar.restore({ signalOp: "nonfinite" });
+  expect(get("signalKind").value).toBe("nonfinite");
+  expect(get("signalName").placeholder).toBe("任意信号");
+  expect(get("signalValue").hidden && get("signalOp").hidden).toBe(true);
+  expect(bar.element.querySelector(".has-filter")).not.toBeNull();
+  bar.commit();
+  expect(apply).toHaveBeenLastCalledWith({ signalOp: "nonfinite" });
   bar.restore();
   expect(get("signalKind").value).toBe("physical");
   expect(get("signalOp").value).toBe(">");

@@ -4,7 +4,9 @@
 //! spec names is modelled; comments (`CM_`), attributes (`BA_*`) and value tables
 //! (`VAL_TABLE_`) are recognised and skipped without gaining semantics.
 
-use super::{ByteOrder, Database, Message, Mux, Signal};
+mod types;
+
+use super::{ByteOrder, Database, Message, Mux, Signal, SignalType};
 use crate::error::CanError;
 use regex::{Captures, Regex};
 
@@ -60,6 +62,8 @@ fn parse_impl(src: &str, lenient: bool) -> Result<ParseOutcome, CanError> {
     let version = Regex::new(r#"^VERSION\s+"([^"]*)""#).unwrap();
     let pair = Regex::new(r#"^\s*(-?[0-9]+)\s+"((?:[^"\\]|\\.)*)""#).unwrap();
 
+    let signal_type = Regex::new(r"^SIG_VALTYPE_\s+(\d+)\s+(\w+)(.*)$").unwrap();
+    let mut type_queue = Vec::new();
     let mut db = Database::default();
     let mut errors: Vec<CanError> = Vec::new();
     let mut current: Option<usize> = None;
@@ -116,6 +120,15 @@ fn parse_impl(src: &str, lenient: bool) -> Result<ParseOutcome, CanError> {
                 },
                 None => note(&mut errors, lenient, syntax(lineno, t, "bad SG_"))?,
             }
+        } else if keyword == "SIG_VALTYPE_" && t != "SIG_VALTYPE_" {
+            let result = signal_type
+                .captures(t)
+                .ok_or_else(|| syntax(lineno, t, "bad SIG_VALTYPE_"))
+                .and_then(|c| types::Declaration::read(lineno, t, c));
+            match result {
+                Ok(declaration) => type_queue.push(declaration),
+                Err(e) => note(&mut errors, lenient, e)?,
+            }
         } else if keyword == "VAL_" && t != "VAL_" {
             match val.captures(t) {
                 Some(c) => {
@@ -148,6 +161,14 @@ fn parse_impl(src: &str, lenient: bool) -> Result<ParseOutcome, CanError> {
         }
         // Any other unrecognised line (e.g. `[NODE]` inside NS_) is ignored: the
         // subset does not model it and it is not a malformed construct.
+    }
+
+    if !type_queue.is_empty() {
+        types::attach(&mut db, type_queue, lenient, &mut errors)?;
+        errors.sort_by_key(|e| match e {
+            CanError::DbcSyntax { line, .. } => *line,
+            _ => 0,
+        });
     }
 
     // Attach enum value tables to their signals now that all messages exist.
@@ -207,6 +228,7 @@ fn build_signal(lineno: usize, ctx: &str, c: &Captures) -> Result<Signal, CanErr
         length,
         byte_order,
         is_signed,
+        value_type: SignalType::Integer,
         factor,
         offset,
         minimum,
