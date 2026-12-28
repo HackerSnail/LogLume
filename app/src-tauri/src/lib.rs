@@ -5,6 +5,7 @@
 
 mod ai;
 mod can_export;
+mod can_timing;
 mod commands;
 mod compare;
 mod config;
@@ -28,6 +29,7 @@ mod recent;
 mod recovery;
 mod script;
 mod selection;
+mod staged;
 mod state;
 mod table;
 mod viewers;
@@ -79,6 +81,7 @@ pub fn run() {
         .manage(state::AppDocs::default())
         .manage(logfind::Sessions::default())
         .manage(compare::Sessions::default())
+        .manage(can_timing::Sessions::default())
         .manage(table::Sessions::default())
         .manage(parser_export::Session::default())
         .manage(plugins::builtin::export::Session::default())
@@ -155,6 +158,11 @@ pub fn run() {
             commands::dbc_import,
             commands::can_parse,
             commands::can_parse_blf,
+            can_timing::can_timing_open,
+            can_timing::can_timing_page,
+            can_timing::can_timing_export,
+            can_timing::can_timing_finish,
+            can_timing::can_timing_close,
             commands::can_cancel,
             commands::can_decode_snippet,
             query::filter_run,

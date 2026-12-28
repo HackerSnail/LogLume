@@ -1,5 +1,6 @@
 //! Streaming CAN period analysis. Keep one record per channel, identifier,
 //! frame format and kind, independent of the number of input frames.
+pub mod report;
 use crate::frame::Frame;
 use std::collections::BTreeMap;
 
@@ -36,6 +37,27 @@ impl From<&Frame> for SeriesKey {
                 FrameKind::Classic
             },
         }
+    }
+}
+
+/// Only select whole series. Dropping individual payloads can manufacture
+/// artificial gaps between frames that were never neighbours.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct SeriesFilter {
+    pub id_from: Option<u32>,
+    pub id_to: Option<u32>,
+    pub channel: Option<u8>,
+    pub extended: Option<bool>,
+    pub kind: Option<FrameKind>,
+}
+
+impl SeriesFilter {
+    pub fn matches(&self, frame: &Frame) -> bool {
+        self.id_from.is_none_or(|n| frame.can_id >= n)
+            && self.id_to.is_none_or(|n| frame.can_id <= n)
+            && self.channel.is_none_or(|n| n == frame.channel)
+            && self.extended.is_none_or(|v| v == frame.flags.is_extended)
+            && self.kind.is_none_or(|v| v == SeriesKey::from(frame).kind)
     }
 }
 
@@ -89,6 +111,10 @@ pub struct Series {
 }
 
 impl Series {
+    pub fn issues(&self) -> u64 {
+        self.missing + self.reversals + self.too_short + self.too_long
+    }
+
     pub fn mean_us(&self) -> Option<f64> {
         (self.intervals > 0).then(|| self.total_us as f64 / self.intervals as f64)
     }
@@ -190,6 +216,10 @@ impl Timing {
 
     pub fn groups(&self) -> &BTreeMap<SeriesKey, Series> {
         &self.groups
+    }
+
+    pub fn into_groups(self) -> BTreeMap<SeriesKey, Series> {
+        self.groups
     }
 
     pub fn frames(&self) -> u64 {

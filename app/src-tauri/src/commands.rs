@@ -733,6 +733,7 @@ pub fn doc_close(
         app.state::<crate::logfind::Sessions>().remove(doc_id, None);
         app.state::<crate::table::Sessions>().remove_doc(doc_id);
         app.state::<crate::compare::Sessions>().remove_doc(doc_id);
+        app.state::<crate::can_timing::Sessions>().remove_doc(doc_id);
         Ok(())
     } else {
         Err(IpcError::new(

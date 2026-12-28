@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-28 — 桌面 CAN 周期报告后端，按组和异常类型分页、受保护 CSV 导出
+
+**Files:** `app/src-tauri/src/{can_timing/{mod,scan,events,rows,tests},commands,lib,staged,plugins/builtin/export}.rs`、`crates/lumelog-can/src/{timing,timing/report,bin/timing/mod}.rs`、`crates/lumelog-core/src/doc/source.rs`。
+**Why:** 直接在后台扫描已修改文本、尚未索引完的文件和 BLF，避免把所有报文传给普通面板。复用 CLI 分组和输出，自定义行号及整组筛选，限制 10 万组。每个异常 32 字节，超过 1 MiB 溢出到匿名临时文件，筛选时每 1,024 条保留一个计数，按需跳页。与日志字段导出共用临时文件确认和超时清理，关闭报告、源或目标变化、晚到取消均不发布旧结果。本提交提供 IPC，入口和交互由后续界面提交接入。
+**验证:** `cargo test --locked --workspace` 775 项通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings` 通过。`can_timing::tests` 6 项覆盖草稿、未索引、时间差边界、稀疏与密集分页、同源硬链接、会话替换、取消及目标冲突。隔离 Windows WebView2 通过实际 IPC 对 120 万帧 BLF 设 10,001 µs 下限，得 1,199,999 条过短，末页 99 条，末条为帧 1,199,999 → 1,200,000。丢弃待确认导出后保留原文件，确认导出后 62,577,803 字节与 `lumelog-can timing --events all --out csv` 逐字节一致。
+
 ## 2026-12-28 — BLF 按块解压、逐帧返回，长容器中也能停止
 
 **Files:** `crates/lumelog-can/src/{blf,blf/blocks}.rs`、`app/src-tauri/src/commands.rs`、`docs/features.md`。

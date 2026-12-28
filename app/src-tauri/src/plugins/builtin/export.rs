@@ -11,7 +11,7 @@ use lumelog_core::fields::stream::{Destination, Extraction, Policy};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tauri::{ipc::Channel, AppHandle, Manager};
 
@@ -78,7 +78,7 @@ fn check_target(docs: &AppDocs, config: &Path, target: &Path) -> Result<(), IpcE
     reject_open_target(docs, u64::MAX, target)
 }
 
-struct Pending {
+pub(crate) struct Pending {
     doc_id: u64,
     source: SourceCheck,
     target: PathBuf,
@@ -203,73 +203,7 @@ impl Request {
     }
 }
 
-// One desktop dock. Replacing a job on webview reload also releases an
-// unacknowledged stage. Late callbacks cannot claim another job's file.
-struct Job {
-    id: u64,
-    cancel: Arc<AtomicBool>,
-    pending: Option<Pending>,
-    // Dropping this sender releases the cleanup thread immediately.
-    expiry: Option<mpsc::Sender<()>>,
-}
-
-#[derive(Default)]
-pub struct Session(Arc<Mutex<Option<Job>>>);
-
-impl Session {
-    fn start(&self, id: u64, cancel: Arc<AtomicBool>) -> Result<(), IpcError> {
-        let mut slot = self.0.lock().map_err(|_| stopped())?;
-        if slot.as_ref().is_some_and(|job| job.id >= id) {
-            return Err(stopped());
-        }
-        if let Some(old) = slot.replace(Job {
-            id,
-            cancel,
-            pending: None,
-            expiry: None,
-        }) {
-            old.cancel.store(true, Ordering::Relaxed);
-        }
-        Ok(())
-    }
-
-    fn stage(&self, id: u64, pending: Pending) -> Result<(), IpcError> {
-        let mut slot = self.0.lock().map_err(|_| stopped())?;
-        let job = slot
-            .as_mut()
-            .filter(|j| j.id == id && !j.cancel.load(Ordering::Relaxed))
-            .ok_or_else(stopped)?;
-        // A webview crash can lose the acknowledgement. Avoid retaining a
-        // multi-GB temporary file or a closed document until the next export.
-        let (tx, rx) = mpsc::channel();
-        let weak = Arc::downgrade(&self.0);
-        std::thread::Builder::new()
-            .name("field-export-expiry".into())
-            .spawn(move || {
-                if let Err(mpsc::RecvTimeoutError::Timeout) =
-                    rx.recv_timeout(Duration::from_secs(60))
-                {
-                    if let Some(slot) = weak.upgrade() {
-                        let _ = Session(slot).take(id);
-                    }
-                }
-            })
-            .map_err(worker_error)?;
-        job.expiry = Some(tx);
-        job.pending = Some(pending);
-        Ok(())
-    }
-
-    fn take(&self, id: u64) -> Result<Pending, IpcError> {
-        self.0
-            .lock()
-            .map_err(|_| stopped())?
-            .take_if(|j| j.id == id)
-            .filter(|j| !j.cancel.load(Ordering::Relaxed))
-            .and_then(|j| j.pending)
-            .ok_or_else(stopped)
-    }
-}
+pub(crate) type Session = crate::staged::Staged<Pending>;
 
 #[tauri::command]
 pub async fn field_export_prepare(

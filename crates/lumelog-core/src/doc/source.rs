@@ -74,7 +74,8 @@ impl ReadSnapshot {
 
     /// A second read cursor for copying original byte ranges. Check identity
     /// against the open file, including after a same-name rotation.
-    pub(crate) fn copy_reader(&self) -> Result<File, CoreError> {
+    /// Binary consumers must call verify after the scan and before publication.
+    pub fn copy_reader(&self) -> Result<File, CoreError> {
         let file = File::open(&self.path)?;
         if same_file::Handle::from_file(file.try_clone()?)?
             != same_file::Handle::from_file(self.file.try_clone()?)?
