@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-28 — 防止 DBC ID 串报文和枚举错挂，按引用索引加速导入
+
+**Files:** `crates/lumelog-can/src/dbc/{parse,parse/types,parse/values}.rs`、`crates/lumelog-can/tests/dbc_values.rs`、`app/frontend/src/{dbc-model,dbc-model.test}.ts`、`README.md`、`docs/features.md`。
+**Why:** 含保留位的 ID 536871203 被截成 0x123 并抢先解码正常帧。`VAL_` 遇到多个同名定义直接取第一个，分段枚举也会互相覆盖。现阻止错误 ID 进入解码索引，按完整 ID 和信号名解析前置及后置枚举，合并有效项并剔除有冲突的标签。未知信号、歧义引用和坏值给出行号及中文说明，避免一行多处坏值反复复制长原文。
+**验证:** `cargo test --locked -p lumelog-can --test dbc_values` 新增 5 项先复现错误后通过。`cargo test --locked --workspace` 812 通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings`、`npm --prefix app/frontend run build` 通过，`vitest run --maxWorkers=3 --minWorkers=1` 99 文件 781 通过。Windows WebView2 核对 5 条告警、搜索复制和 4 帧 JSONL。`cargo build --locked --release -p lumelog-can --bin lumelog-can` 后，5 万报文各带一张枚举表，`dbc --file` 三次中位耗时由 1343 ms 降至 228 ms。
+
 ## 2026-12-28 — 同名复用信号按定义筛选并同步导出
 
 **Files:** `app/frontend/src/{canfields,canfilter,canpanel,dbc-model,dbc-browser,main}.ts`、`styles.css`、`{canfilter,canpanel,dbc-model,dbc-browser}.test.ts`、`app/src-tauri/src/{dto,can_export}.rs`、`README.md`、`docs/features.md`。

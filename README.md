@@ -109,6 +109,8 @@ Windows 需要 10 及以上，这是 Tauri v2 与 WebView2 运行时的最低要
 
 选择信号或枚举筛选报文时，会一起填入该信号在报文中的定义序号（从 1 开始）。比如 `Speed m0` 和 `Speed m1` 共用名称，选 `m1` 后，「有此信号」只保留解码出该定义的帧。「缺少信号」也会找出只解码出 `m0` 的帧。清空「定义序号」即可查所有同名分支，任一同名读数满足比较即可命中。报文详情中右击信号和导出 CSV、JSONL 遵循同一条件。改动 ID、ID 格式、报文名、信号名或重载 DBC 时会清空序号。
 
+导入时，ID 的第 29 或 30 位被置位的报文会跳过，最高位 31 仍表示扩展帧。`VAL_` 必须能通过完整 DBC ID 和信号名唯一确定目标。多处声明可合并，同一个原始值有冲突标签时保留读数并省略该值的标签。未知或有歧义的目标在「告警」里给出行号。命令行 `dbc` 默认按严格模式报告错误，`--lenient` 可查看宽容导入的统计。
+
 点行号打开 DBC 并按导入时的行号定位。在 BLF 视图打开原文将离开当前 BLF。点枚举值复制完整整数，点「筛选」按该原始值替换当前报文条件。告警可搜索和跨页复制。修好并保存文件后点「重新载入」。成功换库会清空旧的报文结果，需要重新解析。导入失败或没有可用报文时保留旧库。移除 DBC 不删除文件。
 
 **查看 CAN 趋势**。在报文或 ID 统计表中选一行，按 `T` 或点击「趋势图」。也可右击信号或直接点击展开区的字节。图中只含打开时已通过筛选的同组帧。可查看 DBC 物理值、字节、DLC 和相邻可见帧的间隔。时间缺失、倒退或全部相同时用组内序号，缺值处断线。
@@ -395,6 +397,8 @@ For frame-by-frame inspection, open ID statistics (「ID 统计」) after decodi
 **Browse DBC definitions** from Industrial Tools, the command palette (「DBC 浏览器与导入告警」), or the DBC filename in the frame panel. Double-click a message to inspect its signals, or search across messages with terms such as `0x123 rpm`. Filters cover multiplexing, enums, floating-point values and signals that extend beyond the declared payload. The byte layout numbers raw bits from the least significant bit at zero and marks the DBC start bit.
 
 Filtering from a signal, enum or frame detail uses the signal’s one-based position within the message. For example, when `Speed m0` and `Speed m1` share a name, selecting `m1` excludes frames carrying only `m0`. A missing-signal query includes them. Clear the position to compare across all branches. Any matching reading qualifies the frame, including for CSV and JSONL export. Editing the ID, ID format, message or signal name, or reloading the DBC clears that position.
+
+Import skips IDs with reserved bits 29 or 30 set. Bit 31 still marks an extended frame. Each `VAL_` must identify a single signal by its full DBC ID and name. Split tables merge in declaration order. If labels disagree on one value, that reading stays available without a label. The warnings list shows unresolved or ambiguous references with source lines. The `dbc` command is strict by default. Use `--lenient` for a best-effort summary.
 
 Click a line number to open the source at its imported position. Opening it leaves the BLF view. Click an enum integer to copy it exactly or use 「筛选」 to replace frame filters with that raw value. Search or copy import warnings across pages. Save fixes to disk before choosing 「重新载入」. A successful replacement clears decoded rows for a fresh run. A failed import or one with no usable messages keeps the previous database. Removing a DBC leaves the file intact.
 

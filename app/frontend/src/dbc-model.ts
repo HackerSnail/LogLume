@@ -86,15 +86,33 @@ export function signalBits(s: Pick<DbcSignal, "length" | "startBit" | "littleEnd
 }
 
 export function reason(w: DbcErrorJson): string {
+  if (w.kind.startsWith("conflicting VAL_ labels")) return "同一原始值的枚举文本冲突，已省略冲突标签";
   switch (w.kind) {
     case "bad BO_": return "报文声明格式错误";
+    case "bad BO_ id": return "报文 ID 超出整数范围";
+    case "bad BO_ dlc": return "报文长度无效";
+    case "invalid BO_ id (reserved bits 29 or 30 set)": return "报文 ID 占用了第 29 或 30 保留位";
     case "bad SG_": return "信号声明格式错误";
     case "SG_ outside BO_": return "信号缺少有效的报文声明";
+    case "bad VAL_": case "empty VAL_": return "枚举声明格式错误或没有可用值";
+    case "bad VAL_ id": return "枚举报文 ID 超出整数范围";
+    case "missing VAL_ semicolon": return "枚举声明缺少结尾分号";
+    case "unexpected text after VAL_": return "枚举声明结尾有多余内容";
+    case "ambiguous VAL_ signal": return "枚举对应多个同名信号，未应用该表";
+    case "VAL_ references an unknown signal": return "找不到枚举对应的信号，请核对 ID 和名称";
     case "bad VAL_ pair": case "bad VAL_ value": return "枚举值或文本格式错误";
     case "signal length out of range": return "信号长度超出 1–64 位";
-    case "bad factor": case "non-finite factor or offset": return "比例或偏移无效";
+    case "bad mux index": return "复用编号无效";
+    case "bad start_bit": return "信号起始位无效";
+    case "bad length": return "信号长度无效";
+    case "bad factor": case "bad offset": case "non-finite factor or offset": return "比例或偏移无效";
     case "SIG_VALTYPE_ 1 requires 32 bits": return "单精度信号需为 32 位";
     case "SIG_VALTYPE_ 2 requires 64 bits": return "双精度信号需为 64 位";
+    case "SIG_VALTYPE_ references an unknown signal": return "找不到类型声明对应的信号";
+    case "SIG_VALTYPE_ selector must be an integer": return "复用选择器必须为整数";
+    case "conflicting SIG_VALTYPE_ declarations": return "同一信号的类型声明冲突";
+    case "bad SIG_VALTYPE_": case "bad SIG_VALTYPE_ (expected 0, 1 or 2 and a semicolon)": return "类型声明应为 0、1 或 2，以分号结尾";
+    case "bad SIG_VALTYPE_ id": return "类型声明的报文 ID 超出整数范围";
     case "ambiguous SIG_VALTYPE_ signal": return "同名信号的浮点声明有歧义";
     default: return w.kind;
   }

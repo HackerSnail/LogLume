@@ -5,6 +5,7 @@
 //! (`VAL_TABLE_`) are recognised and skipped without gaining semantics.
 
 mod types;
+mod values;
 
 use super::{ByteOrder, Database, Message, Mux, Signal, SignalType};
 use crate::error::CanError;
@@ -64,8 +65,28 @@ fn note(errors: &mut Vec<CanError>, lenient: bool, e: CanError) -> Result<(), Ca
     }
 }
 
-/// A queued `VAL_` application: (original DBC id, signal name, enum table).
-type ValEntry = (u32, String, Vec<(i128, String)>);
+type Targets<'a> = std::collections::HashMap<u32, std::collections::HashMap<&'a str, Vec<(usize, usize)>>>;
+
+/// Resolve only the requested names, preserving the original extended bit.
+/// Remember all positions to distinguish a missing reference from ambiguity.
+fn referenced_signals<'a>(
+    db: &Database,
+    references: impl Iterator<Item = (u32, &'a str)>,
+) -> Targets<'a> {
+    let mut targets = Targets::new();
+    for (id, name) in references {
+        targets.entry(id).or_default().entry(name).or_default();
+    }
+    for (mi, msg) in db.messages.iter().enumerate() {
+        let Some(names) = targets.get_mut(&msg.dbc_id()) else { continue };
+        for (si, signal) in msg.signals.iter().enumerate() {
+            if let Some(positions) = names.get_mut(signal.name.as_str()) {
+                positions.push((mi, si));
+            }
+        }
+    }
+    targets
+}
 
 fn parse_impl(
     src: &str,
@@ -85,7 +106,7 @@ fn parse_impl(
         r"(.*)$"
     ))
     .unwrap();
-    let val = Regex::new(r"^VAL_\s+(\d+)\s+(\w+)\s+(.*);").unwrap();
+    let val = Regex::new(r"^VAL_\s+(\d+)\s+(\w+)\s+(.*)$").unwrap();
     let version = Regex::new(r#"^VERSION\s+"([^"]*)""#).unwrap();
     let pair = Regex::new(r#"^\s*(-?[0-9]+)\s+"((?:[^"\\]|\\.)*)""#).unwrap();
 
@@ -95,7 +116,7 @@ fn parse_impl(
     let mut errors: Vec<CanError> = Vec::new();
     let mut current: Option<usize> = None;
     // Retain bit 31 until the table has been attached to the right message.
-    let mut val_queue: Vec<ValEntry> = Vec::new();
+    let mut val_queue = Vec::new();
 
     for (idx, raw) in src.trim_start_matches('\u{feff}').lines().enumerate() {
         let lineno = idx + 1;
@@ -169,54 +190,29 @@ fn parse_impl(
                 Err(e) => note(&mut errors, lenient, e)?,
             }
         } else if keyword == "VAL_" && t != "VAL_" {
-            match val.captures(t) {
-                Some(c) => {
-                    let Ok(id) = c[1].parse::<u32>() else {
-                        note(&mut errors, lenient, syntax(lineno, t, "bad VAL_ id"))?;
-                        continue;
-                    };
-                    let name = c[2].to_string();
-                    let mut table = Vec::new();
-                    let mut rest = c[3].trim();
-                    while !rest.is_empty() {
-                        let Some(p) = pair.captures(rest) else {
-                            note(&mut errors, lenient, syntax(lineno, t, "bad VAL_ pair"))?;
-                            break;
-                        };
-                        rest = &rest[p.get(0).unwrap().end()..];
-                        match p[1].parse::<i128>() {
-                            Ok(v) if (i64::MIN as i128..=u64::MAX as i128).contains(&v) => {
-                                table.push((v, p[2].replace("\\\"", "\"").replace("\\\\", "\\")));
-                            }
-                            _ => note(&mut errors, lenient, syntax(lineno, t, "bad VAL_ value"))?,
-                        }
-                    }
-                    if !table.is_empty() {
-                        val_queue.push((id, name, table));
-                    }
+            if let Some(c) = val.captures(t) {
+                if let Some(e) = values::Declaration::read(lineno, t, c, &pair, lenient, &mut errors)? {
+                    val_queue.push(e);
                 }
-                None => note(&mut errors, lenient, syntax(lineno, t, "bad VAL_"))?,
+            } else {
+                note(&mut errors, lenient, syntax(lineno, t, "bad VAL_"))?;
             }
         }
         // Any other unrecognised line (e.g. `[NODE]` inside NS_) is ignored: the
         // subset does not model it and it is not a malformed construct.
     }
 
+    if !val_queue.is_empty() {
+        values::attach(&mut db, val_queue, lenient, &mut errors)?;
+    }
     if !type_queue.is_empty() {
         types::attach(&mut db, type_queue, lenient, &mut errors, lines.map(Vec::as_mut_slice))?;
+    }
+    if errors.len() > 1 {
         errors.sort_by_key(|e| match e {
             CanError::DbcSyntax { line, .. } => *line,
             _ => 0,
         });
-    }
-
-    // Attach enum value tables to their signals now that all messages exist.
-    for (id, name, table) in val_queue {
-        if let Some(m) = db.messages.iter_mut().find(|m| m.dbc_id() == id) {
-            if let Some(s) = m.signals.iter_mut().find(|s| s.name == name) {
-                s.value_table = table;
-            }
-        }
     }
 
     Ok(ParseOutcome { database: db, errors })
@@ -224,6 +220,11 @@ fn parse_impl(
 
 fn build_message(lineno: usize, ctx: &str, c: &Captures) -> Result<Message, CanError> {
     let raw_id: u32 = c[1].parse().map_err(|_| syntax(lineno, ctx, "bad BO_ id"))?;
+    // A CAN identifier has at most 29 bits. Only bit 31 is the DBC
+    // extension flag. Masking bits 29/30 would alias another message.
+    if raw_id & 0x6000_0000 != 0 {
+        return Err(syntax(lineno, ctx, "invalid BO_ id (reserved bits 29 or 30 set)"));
+    }
     let dlc: u8 = c[3].parse().map_err(|_| syntax(lineno, ctx, "bad BO_ dlc"))?;
     Ok(Message {
         id: raw_id & 0x1FFF_FFFF,

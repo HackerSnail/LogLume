@@ -54,26 +54,7 @@ pub(super) fn attach(
     if entries.is_empty() {
         return Ok(());
     }
-    // Only index referenced names. Multiple matches are ambiguous, including
-    // duplicate signal names in separate multiplexer branches.
-    let mut targets = HashMap::new();
-    for entry in &entries {
-        targets
-            .entry(entry.id)
-            .or_insert_with(HashMap::new)
-            .entry(entry.name)
-            .or_insert_with(Vec::new);
-    }
-    for (mi, msg) in db.messages.iter().enumerate() {
-        let Some(names) = targets.get_mut(&msg.dbc_id()) else {
-            continue;
-        };
-        for (si, signal) in msg.signals.iter().enumerate() {
-            if let Some(v) = names.get_mut(signal.name.as_str()) {
-                v.push((mi, si));
-            }
-        }
-    }
+    let targets = super::referenced_signals(db, entries.iter().map(|e| (e.id, e.name)));
     let mut seen = HashMap::new();
     let mut invalid = HashSet::new();
     for e in entries {

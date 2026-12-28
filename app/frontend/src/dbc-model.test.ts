@@ -43,6 +43,20 @@ describe("DBC browser metadata", () => {
     expect(localEntries(info, "warnings", "bad bo_")).toEqual([]);
   });
 
+  it("explains ambiguous enum targets, exclusions and conflicts without losing the raw reason", () => {
+    const warn = (kind: string) => ({ kind, context: "VAL_ 291 Mode", line: 7 });
+    const data = { ...info, errors: [
+      warn("invalid BO_ id (reserved bits 29 or 30 set)"), warn("ambiguous VAL_ signal"),
+      warn("VAL_ references an unknown signal"), warn("conflicting VAL_ labels (first conflicting raw value: -1)"),
+    ] };
+    expect(localEntries(data, "warnings", "保留位")).toHaveLength(1);
+    expect(localEntries(data, "warnings", "枚举 同名")).toHaveLength(1);
+    expect(localEntries(data, "warnings", "unknown 找不到")).toHaveLength(1);
+    const conflicts = localEntries(data, "warnings", "冲突");
+    expect(conflicts).toHaveLength(1);
+    expect(entryText(conflicts[0])).toContain("first conflicting raw value: -1");
+  });
+
   it("walks Intel and Motorola across byte boundaries in raw significance order", () => {
     expect(signalBits({ startBit: 6, length: 5, littleEndian: true })).toEqual([6, 7, 8, 9, 10]);
     expect(signalBits({ startBit: 2, length: 5, littleEndian: false })).toEqual([14, 15, 0, 1, 2]);
