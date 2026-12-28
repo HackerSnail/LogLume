@@ -103,6 +103,38 @@ describe("built-in log parsers", () => {
     expect(state.request?.from).toBe(1);
   });
 
+  it("exports the original range from later pages and temporary error inspection", () => {
+    const all = vi.fn(), run = vi.fn();
+    const state = new ParserFields(run, undefined, all);
+    const [settings, errors, , next, , full] = state.controls;
+    state.select("builtin:jsonl");
+    document.body.append(...state.controls);
+    settings.click();
+    const form = document.querySelector("form")!;
+    form.querySelector<HTMLInputElement>("[name=from]")!.value = "3";
+    form.querySelector<HTMLInputElement>("[name=to]")!.value = "44";
+    form.requestSubmit();
+    state.complete(stats, vi.fn());
+    next.click();
+    state.complete({ ...stats, fields: { ...stats.fields!, from: 7, nextLine: 12 } }, vi.fn());
+    full.click();
+    expect(all.mock.calls[0][0]).toMatchObject({ from: 3, to: 44, prior: [], keys: [], errorsOnly: false });
+    errors.click();
+    expect(state.request).toMatchObject({ from: 7, to: 11 });
+    full.click();
+    expect(all.mock.calls[1][0]).toMatchObject({ from: 3, to: 44, prior: [], errorsOnly: true });
+    state.setBusy(true);
+    full.click();
+    expect(all).toHaveBeenCalledTimes(2);
+    state.setBusy(false);
+    for (const key of ["builtin:csv", "external", "builtin:regex"]) {
+      state.select(key);
+      expect(full.hidden).toBe(true);
+    }
+    state.select("builtin:text");
+    expect(full.hidden).toBe(false);
+  });
+
   it("applies only the active custom rule and checks column names before parsing", () => {
     const edit = vi.fn(), run = vi.fn();
     const state = new ParserFields(run,edit);

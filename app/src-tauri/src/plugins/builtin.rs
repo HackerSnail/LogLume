@@ -1,5 +1,6 @@
 //! Built-in log formats share the plugin result grid. Columns can grow when
 //! a sparse key first appears. An earlier row always keeps its original prefix.
+pub mod export;
 pub mod preview;
 
 use super::{
@@ -100,6 +101,22 @@ fn column(key: &str) -> ParserColumnJson {
 }
 
 impl Options {
+    fn parser(&self) -> Result<Parser, String> {
+        if self.from == 0 || self.to.is_some_and(|n| n < self.from) || self.contains.len() > 4096 {
+            return Err("请检查起止行和原文筛选条件".into());
+        }
+        if !matches!(self.builtin, Kind::Regex) && (self.pattern.is_some() || self.ignore_case) {
+            return Err("仅自定义正则格式可设置表达式和忽略大小写".into());
+        }
+        Ok(match self.builtin {
+            Kind::Auto => Parser::Builtin(Format::Auto),
+            Kind::Jsonl => Parser::Builtin(Format::Jsonl),
+            Kind::Logfmt => Parser::Builtin(Format::Logfmt),
+            Kind::Text => Parser::Builtin(Format::Text),
+            Kind::Regex => Parser::regex(self.pattern.as_deref().unwrap_or(""), self.ignore_case)?,
+        })
+    }
+
     fn run(
         &self,
         mut lines: DocLines,
@@ -149,19 +166,7 @@ impl Options {
         max_rows: u64,
         max_text: usize,
     ) -> Result<(), String> {
-        if self.from == 0 || self.to.is_some_and(|n| n < self.from) || self.contains.len() > 4096 {
-            return Err("请检查起止行和原文筛选条件".into());
-        }
-        if !matches!(self.builtin, Kind::Regex) && (self.pattern.is_some() || self.ignore_case) {
-            return Err("仅自定义正则格式可设置表达式和忽略大小写".into());
-        }
-        let mut parser = match self.builtin {
-            Kind::Auto => Parser::Builtin(Format::Auto),
-            Kind::Jsonl => Parser::Builtin(Format::Jsonl),
-            Kind::Logfmt => Parser::Builtin(Format::Logfmt),
-            Kind::Text => Parser::Builtin(Format::Text),
-            Kind::Regex => Parser::regex(self.pattern.as_deref().unwrap_or(""), self.ignore_case)?,
-        };
+        let mut parser = self.parser()?;
         let fixed = parser.fixed_keys();
         let mut index = HashMap::new();
         let initial: &[String] = if !self.keys.is_empty() {

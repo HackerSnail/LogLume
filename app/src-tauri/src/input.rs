@@ -22,7 +22,7 @@ pub struct LineInput {
 }
 
 enum Reader {
-    Disk(RecordReader<File>, ReadSnapshot),
+    Disk(RecordReader<File>),
     Editor(RecordReader<Cursor<String>>),
 }
 
@@ -38,12 +38,32 @@ fn read_error(e: CoreError) -> IpcError {
     }
 }
 
-pub struct DocLines {
+/// Retain only what is needed to recheck the source at publication time.
+/// The decoder, long-line buffer and editor snapshot can be released sooner.
+pub struct SourceCheck {
     doc: Arc<Mutex<DocFile>>,
     path: PathBuf,
-    bytes: u64,
     revision: u64,
     encoding: EncodingLabel,
+    disk: Option<ReadSnapshot>,
+}
+
+impl SourceCheck {
+    pub fn verify(&mut self) -> Result<(), IpcError> {
+        if let Some(source) = &mut self.disk {
+            source.verify().map_err(read_error)?;
+        }
+        let d = self.doc.lock().map_err(|_| changed())?;
+        if self.revision != d.revision() || self.encoding != d.encoding() || self.path != d.path() {
+            return Err(changed());
+        }
+        Ok(())
+    }
+}
+
+pub struct DocLines {
+    source: SourceCheck,
+    bytes: u64,
     reader: Reader,
     cancel: Option<Arc<AtomicBool>>,
     error: Option<IpcError>,
@@ -66,6 +86,7 @@ impl DocLines {
             .as_ref()
             .and_then(|i| i.text.as_ref())
             .map_or_else(|| d.size(), |s| s.len() as u64);
+        let mut disk = None;
         let reader = if let Some(text) = input.and_then(|i| i.text) {
             let size = text.len() as u64;
             Reader::Editor(
@@ -80,14 +101,19 @@ impl DocLines {
                 ));
             }
             let source = d.read_snapshot().map_err(read_error)?;
-            Reader::Disk(source.records(limit).map_err(read_error)?, source)
+            let reader = Reader::Disk(source.records(limit).map_err(read_error)?);
+            disk = Some(source);
+            reader
         };
         Ok(Self {
-            doc: doc.clone(),
-            path: d.path().to_owned(),
+            source: SourceCheck {
+                doc: doc.clone(),
+                path: d.path().to_owned(),
+                encoding: d.encoding(),
+                revision: d.revision(),
+                disk,
+            },
             bytes,
-            encoding: d.encoding(),
-            revision: d.revision(),
             reader,
             cancel,
             error: None,
@@ -95,7 +121,7 @@ impl DocLines {
     }
 
     pub fn path(&self) -> &Path {
-        &self.path
+        &self.source.path
     }
 
     pub fn bytes(&self) -> u64 {
@@ -111,17 +137,30 @@ impl DocLines {
     /// Iterator consumers such as a CAN decoder may drop malformed source
     /// rows. A real I/O error must never be treated as a successful EOF.
     pub fn finish(self) -> Result<(), IpcError> {
-        if let Some(e) = self.error {
-            return Err(e);
+        self.into_check().map(drop)
+    }
+
+    pub fn into_check(mut self) -> Result<SourceCheck, IpcError> {
+        self.verify()?;
+        Ok(self.source)
+    }
+
+    /// A delimited export with unknown columns may need to replay the same
+    /// bytes. Keep the immutable editor buffer instead of requesting it twice.
+    pub fn rewind(&mut self) -> Result<(), IpcError> {
+        self.verify()?;
+        match &mut self.reader {
+            Reader::Disk(reader) => reader.rewind(),
+            Reader::Editor(reader) => reader.rewind(),
         }
-        if let Reader::Disk(_, mut source) = self.reader {
-            source.verify().map_err(read_error)?;
+        .map_err(read_error)
+    }
+
+    fn verify(&mut self) -> Result<(), IpcError> {
+        if let Some(e) = &self.error {
+            return Err(e.clone());
         }
-        let d = self.doc.lock().map_err(|_| changed())?;
-        if self.revision != d.revision() || self.encoding != d.encoding() || self.path != d.path() {
-            return Err(changed());
-        }
-        Ok(())
+        self.source.verify()
     }
 
     /// Borrow the decoder buffer for consumers that do not retain every line.
@@ -133,7 +172,7 @@ impl DocLines {
                 .is_none_or(|flag| !flag.load(Ordering::Relaxed))
         };
         match &mut self.reader {
-            Reader::Disk(reader, _) => reader.next_line_while(running),
+            Reader::Disk(reader) => reader.next_line_while(running),
             Reader::Editor(reader) => reader.next_line_while(running),
         }
         .map_err(read_error)

@@ -81,6 +81,7 @@ pub fn run() {
         .manage(compare::Sessions::default())
         .manage(table::Sessions::default())
         .manage(parser_export::Session::default())
+        .manage(plugins::builtin::export::Session::default())
         .manage(mf4::Mf4Sessions::default())
         .manage(watch::AppWatch::default())
         .manage(std::sync::Arc::new(std::sync::Mutex::new(
@@ -126,6 +127,8 @@ pub fn run() {
             plugins::syntax_plugins_list,
             plugins::parser_plugins_list,
             plugins::builtin::preview::parser_regex_preview,
+            plugins::builtin::export::field_export_prepare,
+            plugins::builtin::export::field_export_finish,
             commands::parser_run,
             commands::parser_cancel,
             parser_export::parser_export_begin,

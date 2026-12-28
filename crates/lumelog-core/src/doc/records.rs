@@ -37,6 +37,7 @@ pub struct RecordReader<R> {
     reader: R,
     label: EncodingLabel,
     size: u64,
+    origin: u64,
     offset: u64,
     block: Vec<u8>,
     consumed: usize,
@@ -63,6 +64,7 @@ impl<R: Read + Seek> RecordReader<R> {
             reader,
             size,
             label,
+            origin: offset,
             offset,
             block: vec![0; (size - offset).min(BLOCK as u64) as usize],
             consumed: 0,
@@ -71,6 +73,18 @@ impl<R: Read + Seek> RecordReader<R> {
             limit,
             line: 0,
         })
+    }
+
+    /// Replay the same snapshot after schema discovery. Discard buffered
+    /// read-ahead and start after the BOM, even on an early range stop.
+    pub fn rewind(&mut self) -> Result<(), CoreError> {
+        self.reader.seek(SeekFrom::Start(self.origin))?;
+        self.offset = self.origin;
+        self.line = 0;
+        self.partial.clear();
+        self.filled = 0;
+        self.consumed = 0;
+        Ok(())
     }
 
     fn advance(&mut self) -> Result<(std::ops::Range<usize>, bool), CoreError> {
@@ -216,6 +230,14 @@ mod tests {
                 }
                 assert_eq!(pos, bytes.len() as u64);
                 assert!(r.next_line().unwrap().is_none());
+                for _ in 0..2 {
+                    r.rewind().unwrap();
+                    let line = r.next_line().unwrap().unwrap();
+                    assert_eq!(
+                        (line.number, line.start, line.body()),
+                        (1, bom as u64, "上A")
+                    );
+                }
             }
         }
     }
@@ -241,6 +263,12 @@ mod tests {
         assert!(row.is_none());
         assert_eq!(r.reader.position(), (BLOCK * 2) as u64);
         assert!(r.next_line().unwrap().is_none());
+        r.rewind().unwrap();
+        let row = r.next_line().unwrap().unwrap();
+        assert_eq!(
+            (row.start, row.number, row.body().len()),
+            (0, 1, data.len())
+        );
     }
 
     #[test]

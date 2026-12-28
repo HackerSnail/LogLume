@@ -1698,6 +1698,7 @@ function invalidateDocumentTools(id: number, afterEdit = false): void {
   queries?.invalidate(id, afterEdit);
   tables?.invalidate(id);
   issues?.invalidate(id);
+  if (fieldExport?.docId === id) fieldExport.invalidate();
   if (parserOwner === id) clearParser("文档已变化，请重新解析");
 }
 
@@ -1841,6 +1842,7 @@ let parserToken = 0;
 let loadingParsers: ReturnType<typeof parserPluginsList> | undefined;
 let parserReloadBtn: HTMLButtonElement | undefined;
 let parserFields: ParserFields | undefined;
+let fieldExport: ReturnType<typeof import("./field-export").openFieldExport> | undefined;
 let parserInteracted = false;
 
 function buildParserDock(): HTMLElement {
@@ -1857,7 +1859,7 @@ function buildParserDock(): HTMLElement {
     parserInteracted = true;
     applyParserColumns();
   });
-  parserFields = new ParserFields(() => void onParserRunClick(), editFieldPattern);
+  parserFields = new ParserFields(() => void onParserRunClick(), editFieldPattern, exportAllFields);
   parserRunBtn = mkBtn("解析", "用选中的格式解析当前文档", () => void onParserRunClick());
   parserReloadBtn = mkBtn("重载插件", "重新扫描 plugins 目录", () => void loadParserPlugins(true));
   const clearBtn = mkBtn("清空", "清空解析结果", () => clearParser("已清空"));
@@ -1981,7 +1983,7 @@ function applyParserColumns(): void {
   parserPanel?.render();
 }
 
-function editFieldPattern(initial: import("./ipc").FieldOptions, apply: import("./pattern-dialog").ApplyPattern): void {
+function parserSource(expected: string) {
   const id = tabs.active()?.info.docId;
   const state = id === undefined ? undefined : docStates.get(id);
   if (id === undefined || !state) { toastMsg("请先打开一个文档"); return; }
@@ -1989,13 +1991,40 @@ function editFieldPattern(initial: import("./ipc").FieldOptions, apply: import("
   const editor = editors.get(id)?.view.state;
   const list = lists.get(id);
   const { revision, encoding, path } = state;
-  const cursor = editor ? editor.doc.lineAt(editor.selection.main.head).number : list?.findStartLine() ?? 1;
   const current = () => {
     const now = docStates.get(id);
-    return parserDockVisible && parserSel?.value === REGEX_PARSER && tabs.active()?.info.docId === id &&
+    return parserDockVisible && parserSel?.value === expected && tabs.active()?.info.docId === id &&
       now?.revision === revision && now.encoding === encoding && now.path === path &&
       editors.get(id)?.view.state.doc === editor?.doc && lists.get(id) === list;
   };
+  return { id, state, editor, list, current, path };
+}
+
+function exportAllFields(initial: import("./ipc").FieldOptions, known: string[]): void {
+  const source = parserSource("builtin:" + initial.builtin);
+  if (!source) return;
+  const { id, path } = source;
+  const request = parserFields?.request;
+  const current = () => source.current() && request === parserFields?.request && !parserJob;
+  const edit = editors.get(id);
+  const useEditor = isDraft(path) || edit?.isDirty() || edit?.normalizedLines();
+  const label = (parserSel?.selectedOptions[0]?.textContent ?? initial.builtin) +
+    (useEditor ? " · 当前编辑内容" : " · 源文件");
+  void import("./field-export").then(({ openFieldExport }) => {
+    if (!current() || document.querySelector("dialog[open]")) return;
+    fieldExport = openFieldExport({
+      docId: id, name: basenameOf(path), label, current,
+      input: () => lineInput(docStates.get(id), editors.get(id)),
+      closed: () => { fieldExport = undefined; },
+    }, initial, known);
+  }).catch(reportError);
+}
+
+function editFieldPattern(initial: import("./ipc").FieldOptions, apply: import("./pattern-dialog").ApplyPattern): void {
+  const source = parserSource(REGEX_PARSER);
+  if (!source) return;
+  const { id, state, editor, list, current, path } = source;
+  const cursor = editor ? editor.doc.lineAt(editor.selection.main.head).number : list?.findStartLine() ?? 1;
   void import("./pattern-dialog").then(({ openPatternDialog }) => {
     if (!current() || document.querySelector("dialog[open]")) return;
     openPatternDialog({ id, current, cursor, name: basenameOf(path), doc: editor?.doc,

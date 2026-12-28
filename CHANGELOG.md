@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-28 — 桌面内置日志跨批次全量导出与未识别行另存
+
+**Files:** `crates/lumelog-core/src/doc/records.rs`、`app/src-tauri/src/{input,lib,plugins/builtin,plugins/builtin/export,plugins/builtin/export/tests}.rs`、`app/frontend/src/{field-export,field-export.test,ipc,main,parser-fields,parser-fields.test,parser-tools}.ts`、`app/frontend/src/field-export.css`、`README.md`、`docs/features.md`。
+**Why:** 导出百万行日志需要保留表格预览之外的记录、字段和长值。五种内置解析方式复用 `lumelog fields` 流式写出，支持范围、选列、严格模式和未识别行另存。自动发现列时复用同一输入，写入后释放解码和编辑缓冲。保留表格的“导出本批”用于排序、筛选、勾选和插件结果。独立暂存与确认可处理停止竞态，提交时复核源和目标，超时清理未确认的临时文件。
+**验证:** `cargo test --locked --workspace` 748 通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings`、`npm --prefix app/frontend run build` 通过，`npm --prefix app/frontend test` 86 个文件、677 项通过。`plugins::builtin::export` 7 项覆盖 UTF-16 未索引输入、草稿重扫、硬链接、目标冲突、停止和异常原文等。隔离 Windows WebView2 中从 120 万行导出 1,198,797 条 TSV，与命令行结果 58,590,140 字节逐一比对相同，逐行核对 1,203 条异常 JSONL。实测 Esc 停止保留原文件、严格模式首错、427×551 窄窗提示、未保存 20,002 字字段及大整数保真。文件选择器用测试路径代替，读写经过真实桌面后端。
+
 ## 2026-12-28 — 流式字段导出与单独提取未识别日志
 
 **Files:** `crates/lumelog-core/src/{fields.rs,fields/stream.rs,fields/stream/tests.rs,bin/lumelog.rs,bin/lumelog/fields.rs}`、`crates/lumelog-core/tests/cli_fields.rs`、`README.md`、`docs/features.md`。

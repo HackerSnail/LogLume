@@ -1414,6 +1414,46 @@ export interface FieldOptions {
   errorsOnly: boolean;
 }
 
+export interface FieldExportRequest {
+  docId: number;
+  input: LineInput;
+  options: FieldOptions;
+  target: string;
+  format: "csv" | "tsv" | "jsonl";
+  strict: boolean;
+}
+
+export interface FieldExportProgress {
+  requestId: number;
+  bytes: number;
+  total: number;
+  scanned: number;
+  written: number;
+  discovering: boolean;
+}
+
+export interface PreparedFields {
+  id: number;
+  scanned: number;
+  rows: number;
+  parsed: number;
+  malformed: number;
+  invalid: number;
+  blank: number;
+  firstError: [number, string] | null;
+  columns: number;
+  moreKeys: boolean;
+}
+
+export function fieldExportPrepare(request: FieldExportRequest, progress: (p: FieldExportProgress) => void,
+  signal: AbortSignal): Promise<PreparedFields> {
+  return runWithProgress("field_export_prepare", { request }, progress, signal);
+}
+
+export function fieldExportFinish(id: number, publish: boolean): Promise<void> {
+  return call("field_export_finish", { id, publish });
+}
+
 export interface PatternTrial {
   keys: string[];
   rows: { cells: string[]; reason: string | null }[];

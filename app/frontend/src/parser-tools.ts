@@ -48,7 +48,7 @@ export class ParserTools {
   private copy = pressable("copy", "复制", "复制勾选行，未勾选时复制当前结果（带表头 TSV）", () => void this.output("copy"));
   private draft = pressable("draft", "提取", "按当前顺序新建 TSV 文档（带表头）", () => void this.output("draft"));
   private format = document.createElement("select");
-  private export = pressable("export", "导出…", "按表格顺序导出勾选行，未勾选时导出当前结果", () => void this.output("file"));
+  private export = pressable("export", "导出本批…", "按表格顺序导出本批勾选行，未勾选时导出当前结果", () => void this.output("file"));
   private rows: readonly ParserRow[] = [];
   private columns: readonly ParserColumn[] = [];
   private query: ParserQuery = { filter: null, sort: null };
