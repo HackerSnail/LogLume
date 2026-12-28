@@ -3,8 +3,39 @@
 //! (see `main.ts` `changeEncoding` → `doc_set_encoding`); this widget only
 //! reports the choice — it never mutates the editor itself.
 
+import type { EditorState } from "@codemirror/state";
 import { ENCODINGS, EOL_OPTIONS } from "./encoding-menu";
 import { AVAILABLE_MODES, MODE_LABELS } from "./syntax-catalog";
+
+interface SelectionSize {
+  lines: number;
+  units: number;
+}
+
+/** CodeMirror ranges are ordered and disjoint but can touch the same line.
+ * Count LF as one UTF-16 unit. An end exactly on a line break's far side
+ * does not include that next line. No selected text is ever copied. */
+export function selectionSize({ doc, selection }: EditorState): SelectionSize {
+  let last = 0;
+  let lines = 0;
+  let units = 0;
+  for (const { from, to } of selection.ranges) {
+    if (from === to) continue;
+    units += to - from;
+    const first = doc.lineAt(from).number;
+    const end = doc.lineAt(to - 1).number;
+    lines += end - Math.max(last, first - 1);
+    last = end;
+  }
+  return { lines, units };
+}
+
+interface ReadonlyPosition {
+  line?: number;
+  selected?: number;
+  filtered?: number;
+  indexed?: number;
+}
 
 export interface StatusbarCallbacks {
   onEncoding?: (label: string) => void;
@@ -31,6 +62,10 @@ export class Statusbar {
   private readonly modeSel: HTMLSelectElement;
   private readonly dirtyEl: HTMLElement;
   private readonly posEl: HTMLButtonElement;
+  private position = "";
+
+  /** Keep the clipboard position independent of optional selection details. */
+  positionText(): string { return this.position; }
   private readonly invalidEl: HTMLElement;
   private readonly watchEl: HTMLElement;
   private readonly followBtn: HTMLButtonElement;
@@ -188,24 +223,36 @@ export class Statusbar {
     }
   }
 
-  setPos(line: number, col: number, lines: number, cursors = 1): void {
-    const base = `行 ${line}/${lines} · 列 ${col}`;
-    // Multi-cursor: show how many cursors are active next to the main one.
+  private showPosition(position: string, details: string, hint: string): void {
+    this.position = position;
+    const text = position + details;
     this.posEl.hidden = false;
-    this.posEl.textContent = cursors > 1 ? `${base} · ${cursors} 个光标` : base;
+    if (this.posEl.textContent !== text) this.posEl.textContent = text;
+    this.posEl.title = text + "\n" + hint + "点击跳转到行或列";
   }
 
-  /** Read-only view: no cursor, so show the line tally instead of a position. */
-  setReadonly(lines: number): void {
-    this.setDirty(false);
-    this.posEl.hidden = false;
-    this.posEl.textContent = `只读 · 共 ${lines} 行`;
+  setPos(line: number, col: number, lines: number, cursors = 1, size?: SelectionSize): void {
+    const base = `行 ${line}/${lines} · 列 ${col}`;
+    const pos = cursors > 1 ? `${base} · ${cursors} 个光标` : base;
+    const extra = size?.units ? ` · 已选 ${size.lines} 行 · 长度 ${size.units}` : "";
+    this.showPosition(pos, extra, extra ? "长度按 UTF-16 码元计算，换行计 1。 " : "");
+  }
+
+  setReadonly(lines: number, { line, selected, filtered, indexed }: ReadonlyPosition = {}): void {
+    if (this.dirtyEl.textContent) this.setDirty(false);
+    const total = indexed === undefined ? String(lines) : `约 ${lines}`;
+    const pos = line === undefined ? `只读 · 共 ${total} 行` : `只读 · 行 ${line}/${total}`;
+    let extra = selected ? ` · 已选 ${selected} 行` : "";
+    if (filtered !== undefined) extra += ` · 筛后 ${filtered} 行`;
+    if (indexed !== undefined) extra += ` · 已索引 ${indexed} 行`;
+    this.showPosition(pos, extra, "显示原始行号，方向键移动，按住 Shift 扩选。 ");
   }
 
   clear(): void {
     this.setDirty(false);
     this.setInvalidCount(0);
     this.setFollowAvailable(false); // no document => no tail-follow toggle
+    this.position = "";
     this.posEl.hidden = true;
     this.posEl.textContent = "";
   }

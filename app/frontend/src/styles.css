@@ -2619,6 +2619,11 @@ html[data-tauri-platform="mac"] .win-btns {
   background: var(--hover);
 }
 .list-row.list-sel .list-gutter { color: var(--accent); }
+.list-row.list-head .list-gutter {
+  background: var(--accent);
+  color: var(--bg);
+}
+.list-row.list-head .list-bookmark { color: inherit; }
 .list-row.list-sel {
   background: var(--accent-soft);
   box-shadow: inset 2px 0 0 var(--accent);

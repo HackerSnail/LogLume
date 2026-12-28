@@ -16,6 +16,7 @@
 
 import type { TabView } from "./tabs";
 import { columnOffset } from "./jump";
+import { isIMEEvent } from "./shell";
 import { bookmarkNext, bookmarkPrev, bookmarkToggle } from "./editorops";
 import { BOOKMARKS_PER_DOC_MAX, BOOKMARK_LIMIT_MESSAGE, cleanBookmarks } from "./bookmarks-store";
 import type { RecordPoint } from "./recordindex";
@@ -55,6 +56,7 @@ export interface ListViewOpts {
   onInspectLine?: (line: number) => void;
   onLocationMismatch?: () => void;
   onSubsetChange?: () => void;
+  onPositionChange?: () => void;
   onCopySelection?: (numbered: boolean) => void;
   onBookmarksChanged?: (lines: number[]) => void;
   onBookmarkJump?: (line: number) => void;
@@ -176,7 +178,9 @@ export class ListView implements TabView {
 
     this.root = document.createElement("div");
     this.root.className = "listview";
-    this.root.tabIndex = 0; // focusable so keyboard scroll works; read-only otherwise
+    this.root.tabIndex = 0;
+    this.root.setAttribute("role", "region");
+    this.root.setAttribute("aria-label", "只读日志，方向键移动，Shift 扩选，回车查看整行");
     this.root.style.position = "relative";
     this.root.style.overflow = "auto";
     // Height is owned by the host layout (`styles.css`: `#tabs .listview` is a
@@ -211,7 +215,8 @@ export class ListView implements TabView {
       const row = gutter?.closest<HTMLElement>(".list-row");
       if (row?.dataset.line !== undefined) this.opts.onInspectLine?.(Number(row.dataset.line));
     });
-    this.root.addEventListener("keydown", (e) => this.onKeyDown(e));
+    // Handle row navigation before VirtualScroll's default scrolling.
+    this.root.addEventListener("keydown", (e) => this.onKeyDown(e), true);
     this.refresh();
   }
 
@@ -220,6 +225,14 @@ export class ListView implements TabView {
     if (this.selAnchor === null) return null;
     const head = this.selHead ?? this.selAnchor;
     return normalizeSelection(this.selAnchor, head);
+  }
+
+  /** Status updates must never materialize all runs of a sparse selection. */
+  selectionCount(): number {
+    const sel = this.selectedLines();
+    if (!sel) return 0;
+    const rows = this.visibleSubset();
+    return rows ? rows.lowerBound(sel.to + 1) - rows.lowerBound(sel.from) : sel.to - sel.from + 1;
   }
 
   /** No array of every row for Ctrl+A or a multi-million-line Shift+click.
@@ -252,12 +265,15 @@ export class ListView implements TabView {
 
   private updateSelection(): void {
     for (const row of this.rows.querySelectorAll<HTMLElement>(".list-row")) {
-      row.classList.toggle("list-sel", this.inSelection(Number(row.dataset.line)));
+      const line = Number(row.dataset.line);
+      row.classList.toggle("list-sel", this.inSelection(line));
+      row.classList.toggle("list-head", line === this.selHead);
     }
+    this.opts.onPositionChange?.();
   }
 
   private onKeyDown(e: KeyboardEvent): void {
-    if (e.defaultPrevented || e.target !== this.root || e.altKey || e.isComposing) return;
+    if (e.defaultPrevented || e.target !== this.root || e.altKey || isIMEEvent(e)) return;
     const total = this.viewTotal();
     if (!total) return;
     const accel = e.ctrlKey || e.metaKey;
@@ -276,23 +292,37 @@ export class ListView implements TabView {
     } else if (!accel && key === "enter" && this.selHead !== null && this.opts.onInspectLine) {
       e.preventDefault();
       this.opts.onInspectLine(this.selHead);
-    } else if (!accel && e.shiftKey && (key === "arrowdown" || key === "arrowup")) {
+    } else if (!accel && key === "escape" && this.selAnchor !== null) {
       e.preventDefault();
-      window.getSelection()?.removeAllRanges();
-      this.selAnchor ??= this.topLine();
-      const line = this.selHead ?? this.selAnchor;
-      const slot = this.hideNon ? this.slotForLine(line) : line;
-      const next = Math.max(0, Math.min(total - 1, slot + (key === "arrowdown" ? 1 : -1)));
-      this.selHead = this.lineAtSlot(next);
-      const y = next * ROW_HEIGHT;
-      if (y < this.scroll.top) this.setScrollTop(y);
-      else if (y + ROW_HEIGHT > this.scroll.top + this.scroll.height) {
-        this.setScrollTop(y + ROW_HEIGHT - this.scroll.height);
-      }
-      this.updateSelection();
-    } else if (!accel && key === "escape") {
       this.clearSelection();
+    } else if (key === "home" || key === "end" ||
+               (!accel && ["arrowdown", "arrowup", "pagedown", "pageup"].includes(key))) {
+      e.preventDefault();
+      this.moveSelection(key, e.shiftKey, total);
     }
+  }
+
+  private moveSelection(key: string, extend: boolean, total: number): void {
+    window.getSelection()?.removeAllRanges();
+    // With Shift keep the original anchor, even after scrolling away. Plain
+    // movement resumes at the viewport if the old head is no longer visible.
+    const line = extend && this.selHead !== null ? this.selHead : this.findStartLine() - 1;
+    const current = this.hideNon ? this.slotForLine(line) : line;
+    const byPage = key === "pageup" || key === "pagedown";
+    const step = byPage ? Math.max(1, Math.floor(this.scroll.height / ROW_HEIGHT) - 1) : 1;
+    const delta = key === "arrowup" || key === "pageup" ? -step : step;
+    const next = key === "home" ? 0 : key === "end" ? total - 1 :
+      Math.max(0, Math.min(total - 1, current + delta));
+    this.selHead = this.lineAtSlot(next);
+    this.selAnchor = extend ? this.selAnchor ?? line : this.selHead;
+    const before = this.scroll.top;
+    if (byPage) this.scroll.scrollTo(before + delta * ROW_HEIGHT);
+    this.scroll.revealRow(next);
+    if (before !== this.scroll.top) {
+      this.opts.onScrollTop?.(this.scroll.top, this.maxScrollTop());
+      this.render(false);
+    }
+    this.updateSelection();
   }
 
   clearSelection(): void {
@@ -417,8 +447,8 @@ export class ListView implements TabView {
     const top = this.topLine();
     const selected = this.selHead;
     if (selected === null || selected < top) return top + 1;
-    const distance = this.hideNon ? this.slotForLine(selected) - this.slotForLine(top) : selected - top;
-    return (distance * ROW_HEIGHT < this.scroll.height ? selected : top) + 1;
+    const slot = this.hideNon ? this.slotForLine(selected) : selected;
+    return (slot * ROW_HEIGHT < this.scroll.top + this.scroll.height ? selected : top) + 1;
   }
 
   visibleSubset(): QueryHits["rows"] | undefined {
@@ -445,7 +475,17 @@ export class ListView implements TabView {
   /** Re-measure total height and (re)render — call after open + on index progress. */
   refresh(): void {
     const total = this.viewTotal();
+    // The final index may be shorter than the initial estimate. Never keep
+    // an out-of-range copy target, even in a background tab.
+    if (!this.hideNon && this.selAnchor !== null && this.selHead !== null) {
+      if (Math.min(this.selAnchor, this.selHead) >= total) this.selAnchor = this.selHead = null;
+      else {
+        this.selAnchor = Math.min(this.selAnchor, total - 1);
+        this.selHead = Math.min(this.selHead, total - 1);
+      }
+    }
     this.scroll.update(Math.max(total, 1) * ROW_HEIGHT);
+    this.opts.onPositionChange?.();
     this.root.style.setProperty("--line-digits", String(Math.max(5, String(this.opts.totalLines()).length)));
     this.render(true);
   }
@@ -509,6 +549,7 @@ export class ListView implements TabView {
   setScrollTop(px: number): void {
     this.scroll.scrollTo(px);
     this.opts.onScrollTop?.(this.scroll.top, this.maxScrollTop());
+    this.opts.onPositionChange?.();
     this.render(true);
   }
 
@@ -606,7 +647,9 @@ export class ListView implements TabView {
     this.scrollScheduled = true;
     requestAnimationFrame(() => {
       this.scrollScheduled = false;
-      if (!this.destroyed) this.render(false);
+      if (this.destroyed) return;
+      this.opts.onPositionChange?.();
+      this.render(false);
     });
   }
 
@@ -753,6 +796,7 @@ export class ListView implements TabView {
     if (this.hits && (this.hideNon || this.hitMap) && this.hits.rows.has(line)) {
       row.classList.add(this.hits.matches.has(line) ? "list-query-match" : "list-context");
     }
+    if (line === this.selHead) row.classList.add("list-head");
     gutter.title = "单击选中行，Shift+单击扩选，双击查看全文";
     const mark = document.createElement("button");
     mark.type = "button";

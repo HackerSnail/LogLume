@@ -1,3 +1,5 @@
+import { isIMEEvent } from "./shell";
+
 // A browser caps layout coordinates (on WebView2 with 150% scaling a 60M px
 // spacer stops at ~22.37M). Keep the native scrollbar, but position just the
 // rendered slice in its coordinate space. Rows themselves stay full size.
@@ -146,7 +148,7 @@ export class VirtualScroll {
   };
 
   private onKey = (event: KeyboardEvent): void => {
-    if (event.defaultPrevented || event.target !== this.root || event.ctrlKey || event.metaKey ||
+    if (event.defaultPrevented || isIMEEvent(event) || event.target !== this.root || event.ctrlKey || event.metaKey ||
         event.altKey || event.shiftKey) return;
     const page = Math.max(this.lineHeight, this.height - this.lineHeight);
     let y = this.top;

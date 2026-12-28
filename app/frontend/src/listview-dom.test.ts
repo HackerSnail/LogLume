@@ -182,6 +182,90 @@ describe("whole-row selection", () => {
     return event.defaultPrevented;
   }
 
+  it("moves the head by visible rows and pages, extends in both directions and clamps to both ends", async () => {
+    const { view } = list(Array.from({ length: 200 }, (_, i) => String(i)));
+    Object.defineProperty(view.root, "clientHeight", { value: 100 });
+    const hits = QueryHits.from([0, 1, 4, 12, 13, 20, 49, 87, 90, 109].map(line => ({ line, ranges: [] })));
+    view.setView(hits, true, true);
+    await Promise.resolve();
+    const intervals = vi.spyOn(hits.rows, "ranges");
+    const active = () => view.root.querySelector<HTMLElement>(".list-head")?.dataset.line;
+    expect(key(view, "Home")).toBe(true);
+    expect(active()).toBe("0");
+    expect(key(view, "ArrowDown")).toBe(true);
+    expect(view.findStartLine()).toBe(2);
+    expect(key(view, "PageDown", { shiftKey: true })).toBe(true);
+    expect(view.topLine()).toBe(13);
+    expect(view.selectionCount()).toBe(5);
+    expect(view.findStartLine()).toBe(21);
+    expect(active()).toBe("20");
+    key(view, "Home", { metaKey: true, shiftKey: true });
+    expect(view.selectionCount()).toBe(2);
+    expect(view.topLine()).toBe(0);
+    key(view, "ArrowUp");
+    expect(view.selectionCount()).toBe(1);
+    key(view, "End", { ctrlKey: true, shiftKey: true });
+    expect(view.findStartLine()).toBe(110);
+    expect(view.selectionCount()).toBe(10);
+    key(view, "PageUp");
+    expect(view.selectionCount()).toBe(1);
+    expect(active()).toBe("20");
+    expect(key(view, "Escape")).toBe(true);
+    expect(view.selectionCount()).toBe(0);
+    expect(active()).toBeUndefined();
+    expect(intervals).not.toHaveBeenCalled();
+    expect(key(view, "ArrowDown", { altKey: true })).toBe(false);
+    expect(key(view, "ArrowDown", { isComposing: true })).toBe(false);
+    expect(view.selectionCount()).toBe(0);
+    view.destroy();
+  });
+
+  it("resumes at the viewport after scrolling away, including partially visible bottom rows", () => {
+    const { view } = list(Array.from({ length: 200 }, (_, i) => String(i)));
+    Object.defineProperty(view.root, "clientHeight", { value: 100 });
+    view.refresh();
+    view.selectLine(5);
+    expect(view.findStartLine()).toBe(1);
+    view.setScrollTop(7);
+    expect(view.findStartLine()).toBe(6);
+    view.setScrollTop(1800);
+    key(view, "ArrowDown");
+    expect(view.selectedLines()).toEqual({ from: 91, to: 91 });
+    key(view, "PageDown");
+    expect(view.selectedLines()).toEqual({ from: 95, to: 95 });
+    expect(view.topLine()).toBe(94);
+    view.destroy();
+  });
+
+  it("keeps huge keyboard jumps exact and reconciles the final index without stale copy targets", () => {
+    let total = 3_500_000_000;
+    const changed = vi.fn();
+    const view = new ListView({
+      docId: 5, totalLines: () => total, indexedLines: () => 0, loadWindow: vi.fn(),
+      onPositionChange: changed,
+    });
+    Object.defineProperty(view.root, "clientHeight", { value: 203 });
+    view.refresh();
+    key(view, "End");
+    expect(view.findStartLine()).toBe(total);
+    key(view, "ArrowUp", { shiftKey: true });
+    expect(view.selectionCount()).toBe(2);
+    expect(view.findStartLine()).toBe(total - 1);
+    total -= 100;
+    view.refresh();
+    expect(view.selectionCount()).toBe(0);
+    key(view, "a", { ctrlKey: true });
+    expect(view.selectionCount()).toBe(total);
+    total -= 150;
+    view.refresh();
+    expect(view.selectedLines()).toEqual({ from: 0, to: total - 1 });
+    changed.mockClear();
+    view.setView([], true, true);
+    expect(changed).toHaveBeenCalled();
+    expect(view.selectionCount()).toBe(0);
+    view.destroy();
+  });
+
   it("represents Ctrl+A as one interval and bounds the context without expanding it", async () => {
     const view = new ListView({
       docId: 5, totalLines: () => 3_500_000_000, indexedLines: () => 0,

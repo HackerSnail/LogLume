@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
-import { Statusbar } from "./statusbar";
+import { EditorSelection, EditorState } from "@codemirror/state";
+import { selectionSize, Statusbar } from "./statusbar";
 
 function mountBar(): { root: HTMLElement; chip: HTMLElement; bar: Statusbar } {
   const root = document.createElement("div");
@@ -150,6 +151,41 @@ describe("Statusbar cursor count", () => {
     mode.value = "auto";
     mode.dispatchEvent(new Event("change"));
     expect(mode.title).toContain("Auto");
+  });
+
+  it("counts non-empty ranges once per touched line using normalized UTF-16 positions", () => {
+    const state = EditorState.create({
+      doc: "a🚗bc\r\nx\r\nyz",
+      extensions: [EditorState.allowMultipleSelections.of(true)],
+      selection: EditorSelection.create([
+        EditorSelection.range(3, 1), EditorSelection.range(4, 6), EditorSelection.cursor(7),
+        EditorSelection.range(10, 8),
+      ]),
+    });
+    const size = selectionSize(state);
+    expect(size).toEqual({ lines: 2, units: 6 });
+    const { bar, root } = mountBar();
+    bar.setPos(1, 2, 3, 4, size);
+    const pos = root.querySelector<HTMLElement>(".doc-pos")!;
+    expect(pos.textContent).toContain("已选 2 行 · 长度 6");
+    expect(pos.title).toContain("UTF-16");
+    expect(bar.positionText()).toBe("行 1/3 · 列 2 · 4 个光标");
+    bar.setPos(1, 2, 3, 1, selectionSize(EditorState.create()));
+    expect(pos.textContent).toBe("行 1/3 · 列 2");
+    bar.clear();
+    expect(bar.positionText()).toBe("");
+  });
+
+  it("distinguishes source row, filtered count and unfinished index and drops stale selection details", () => {
+    const { bar, root } = mountBar();
+    const pos = root.querySelector<HTMLElement>(".doc-pos")!;
+    bar.setReadonly(1200000, { line: 111, selected: 3, indexed: 90 });
+    expect(pos.textContent).toBe("只读 · 行 111/约 1200000 · 已选 3 行 · 已索引 90 行");
+    bar.setReadonly(1150000, { line: 111, filtered: 9 });
+    expect(pos.textContent).toBe("只读 · 行 111/1150000 · 筛后 9 行");
+    expect(bar.positionText()).toBe("只读 · 行 111/1150000");
+    bar.setReadonly(1150000, { filtered: 0 });
+    expect(pos.textContent).toBe("只读 · 共 1150000 行 · 筛后 0 行");
   });
 
   it("shows line/column only while a single cursor is active", () => {

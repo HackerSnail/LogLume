@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-28 — 只读日志键盘选行、原始位置与编辑器多选区统计
+
+**Files:** `app/frontend/src/{listview,listview-dom.test,main,statusbar,statusbar.test,virtualscroll}.ts`、`app/frontend/src/styles.css`、`README.md`、`docs/features.md`。
+**Why:** 键盘翻页后复制原先会沿用旧选行。现在上下键、翻页、首尾随可见行移动选择，Shift 扩选，行号栏标出活动端，输入法选词不触发滚动。筛选计数通过区间索引两次定位，后台索引完成时收回越界选区。编辑器复用选区更新通知，合计 UTF-16 长度和去重后的行数，避免拷贝选区文本。右键复制位置不附加统计。
+**验证:** `npm --prefix app/frontend run build` 通过，`vitest run --maxWorkers=3 --minWorkers=1` 89 文件 719 项通过，`listview-dom/statusbar/virtualscroll` 定向 34 项通过。覆盖估算 35 亿行修正、方向键和翻页、筛选反选方向、输入法、多光标与代理对。隔离 Windows WebView2 对 1,000,187 行日志跳至 999,987 行，反向扩选、首尾全选、清除、筛后 9 行中复制原行 17/27/37 均吻合。两个标签来回切换恢复各自选区，2,400 行编辑选区显示长度 74,800，位置复制格式不变。
+
 ## 2026-12-28 — 小窗口可完整访问菜单，点击状态栏行号跳转
 
 **Files:** `app/frontend/src/{main,statusbar,statusbar.test}.ts`、`app/frontend/src/styles.css`、`README.md`。

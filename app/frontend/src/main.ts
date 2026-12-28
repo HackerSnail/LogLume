@@ -116,7 +116,7 @@ import { lineInput, StreamJob } from "./lineinput";
 import { CanFilterBar } from "./canfields";
 import { type CanFilter } from "./canfilter";
 import { TabStrip } from "./tabs";
-import { Statusbar } from "./statusbar";
+import { selectionSize, Statusbar } from "./statusbar";
 import { extOf } from "./encoding-menu";
 import { autoModeIdForPath, registerPluginLanguages, syntaxModes, type ModeId } from "./syntax-catalog";
 import { initTheme } from "./theme";
@@ -350,6 +350,7 @@ statusEl.addEventListener("contextmenu", (e) => {
   const ds = a ? docStates.get(a.info.docId) : undefined;
   const valueOf = (cls: string): string =>
     (statusEl.querySelector(`select.${cls}`) as HTMLSelectElement | null)?.value ?? "";
+  const position = status.positionText();
   const pos = statusEl.querySelector(".doc-pos")?.textContent ?? "";
   const summary = [
     valueOf("encoding") && `编码 ${valueOf("encoding")}`,
@@ -372,8 +373,8 @@ statusEl.addEventListener("contextmenu", (e) => {
     },
     {
       label: "复制光标位置",
-      disabled: !pos,
-      run: () => copyText(pos, "已复制光标位置"),
+      disabled: !position,
+      run: () => copyText(position, "已复制光标位置"),
     },
     "sep",
     { label: "全部命令…", hint: "Ctrl+Shift+P", run: () => openPalette() },
@@ -3205,7 +3206,6 @@ function onIndexProgress(p: IndexProgress): void {
     }
     resumeSourceLine(p.docId);
     if (p.docId === tabs.active()?.info.docId) {
-      status.setReadonly(p.indexedLines);
       updateInspector(p.docId);
     }
     list.refreshTail(previous);
@@ -3536,7 +3536,6 @@ async function revealFileMatch(hit: FifHit): Promise<boolean> {
     navigation.arrive(previous, () => view.dispatch({
       selection: { anchor: line.from + span[0], head: line.from + span[1] }, userEvent: "navigate.directory", scrollIntoView: true,
     }));
-    updatePos(handle);
     view.focus();
   } else {
     navigation.arrive(previous, () => handle.revealLine(hit.line));
@@ -3684,7 +3683,6 @@ function restoreLocation(id: number, place: FileLocation): void {
     const line = doc.line(Math.min(doc.lines, place.line));
     const at = line.from + columnOffset(line.text, place.column);
     h.view.dispatch({ selection: { anchor: at }, scrollIntoView: true });
-    updatePos(h);
   } else if (place.line > 1) {
     pendingSourceLines.set(id, { line: place.line, restore: true });
     resumeSourceLine(id);
@@ -4327,7 +4325,7 @@ async function mountDoc(info: DocInfo, path: string): Promise<void> {
       if (editorRef.isDirty()) scheduleRecovery(info.docId);
       else cancelRecovery(info.docId);
     },
-    // Multi-cursor count → status bar ("N 个光标").
+    // Includes programmatic jumps, selection changes and edits.
     onCursors: () => {
       if (editorRef && info.docId === tabs.active()?.info.docId) updatePos(editorRef);
     },
@@ -4357,7 +4355,6 @@ async function mountDoc(info: DocInfo, path: string): Promise<void> {
   editorRef = handle;
   editors.set(info.docId, handle);
   tabs.add({ docId: info.docId, path }, handle);
-  trackCursor(handle);
   navigation.watchEditor(info.docId, handle);
   tabs.refreshDirty(info.docId);
   if (handle.isDirty()) scheduleRecovery(info.docId);
@@ -4411,6 +4408,7 @@ function mountList(info: DocInfo, path: string): void {
     onLocationMismatch: () => toastMsg("此行内容与查找结果不同，请重新查找"),
     onInspectLine: (line) => void recordAction(recordSnapshot(info.docId, [[line, line]], 1), "inspect"),
     onCopySelection: (numbered) => void recordAction(listSnapshot(list), numbered ? "numbered" : "copy"),
+    onPositionChange: () => updateListPos(info.docId),
     onScrollTop: (top, maxScroll) => onListScroll(info.docId, top, maxScroll),
     followEnd: () => {
       const state = followStates.get(info.docId);
@@ -4425,22 +4423,26 @@ function mountList(info: DocInfo, path: string): void {
   syncStatus(info.docId);
 }
 
-function trackCursor(handle: EditorHandle): void {
-  // Light listeners keep line/col in sync; the full selection extension is a
-  // Task 11 GUI polish.
-  handle.view.dom.addEventListener("keyup", () => updatePos(handle));
-  handle.view.dom.addEventListener("mouseup", () => updatePos(handle));
+function updateListPos(id: number): void {
+  if (tabs.active()?.info.docId !== id) return;
+  const list = lists.get(id);
+  const ds = docStates.get(id);
+  if (!list || !ds) return;
+  status.setReadonly(ds.totalLines, {
+    line: list.hasVisibleLines() ? list.findStartLine() : undefined,
+    selected: list.selectionCount(),
+    filtered: list.visibleSubset()?.length,
+    indexed: indexing.has(id) ? indexed.get(id) : undefined,
+  });
 }
 
 function updatePos(handle: EditorHandle): void {
-  const st = handle.view.state.selection.main.head;
-  const line = handle.view.state.doc.lineAt(st).number;
-  const col = st - handle.view.state.doc.line(line).from + 1;
-  const cursors = handle.view.state.selection.ranges.length;
-  if (tabs.active()?.info.docId === handle.docId) {
-    status.setPos(line, col, handle.view.state.doc.lines, cursors);
-    scheduleSession();
-  }
+  if (tabs.active()?.info.docId !== handle.docId) return;
+  const state = handle.view.state;
+  const head = state.selection.main.head;
+  const line = state.doc.lineAt(head);
+  status.setPos(line.number, head - line.from + 1, state.doc.lines, state.selection.ranges.length, selectionSize(state));
+  scheduleSession();
 }
 
 async function saveActive(saveAs = false): Promise<boolean> {
@@ -4837,7 +4839,7 @@ function syncStatus(docId: number): void {
   if (view) status.setDirty(view.isDirty());
   const handle = editors.get(docId); // line/col only for editable docs
   if (handle) updatePos(handle);
-  else status.setReadonly(ds.totalLines);
+  else updateListPos(docId);
   // Follow UI belongs to the ACTIVE doc only (syncStatus also runs for
   // background reloads); a hidden tab may be followed but its chip stays hidden.
   if (handle) {
@@ -4941,7 +4943,6 @@ async function handleReadonlyAppend(docId: number, path: string): Promise<void> 
     const st = followStates.get(docId);
     if (st?.on && !st.paused) list.scrollToBottom();
     if (docId === tabs.active()?.info.docId) {
-      status.setReadonly(r.totalLines);
       status.setEol(r.eol);
       updateInspector(docId);
     }
@@ -5217,7 +5218,6 @@ function openJumpPrompt(): void {
       const line = handle.view.state.doc.line(target.line);
       const pos = line.from + columnOffset(line.text, target.column);
       handle.view.dispatch({ selection: { anchor: pos }, userEvent: "navigate.line", scrollIntoView: true });
-      updatePos(handle);
     } else if (specificColumn) {
       locateRecord(id, target.line, { column: target.column, length: 0 });
     } else {
