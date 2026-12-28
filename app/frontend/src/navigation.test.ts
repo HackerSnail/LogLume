@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { EditorSelection, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { JumpHistory, Navigation, type Place } from "./navigation";
+import { editorNavigation } from "./editor-navigation";
 import { ListView } from "./listview";
 
 const point = (id: number, head: number, anchor = head): Place => ({ id, kind: "editor", anchor, head });
@@ -75,11 +76,12 @@ function fixture() {
     if (id !== next) nav.remember(id);
     id = next;
   }
+  const bindings = editors.map(editorNavigation);
   const nav = new Navigation({
-    active: () => id, activate, enabled: () => true, editor: i => editors[i], list: i => i === 2 ? list : undefined,
+    active: () => id, activate, enabled: () => true, editor: i => bindings[i], list: i => i === 2 ? list : undefined,
     notify, showLine, label: i => `文件${i}`,
   });
-  editors.forEach((view, i) => nav.watchEditor(i, view));
+  bindings.forEach((editor, i) => nav.watchEditor(i, editor));
   function jump(line: number, userEvent = "navigate.line") {
     const view = editors[id];
     view.dispatch({ selection: { anchor: view.state.doc.line(line).from }, userEvent });

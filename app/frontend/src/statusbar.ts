@@ -4,7 +4,7 @@
 //! reports the choice — it never mutates the editor itself.
 
 import { ENCODINGS, EOL_OPTIONS } from "./encoding-menu";
-import { AVAILABLE_MODES, MODE_LABELS } from "./language";
+import { AVAILABLE_MODES, MODE_LABELS } from "./syntax-catalog";
 
 export interface StatusbarCallbacks {
   onEncoding?: (label: string) => void;

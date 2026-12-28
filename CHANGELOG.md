@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-28 — 只读启动延后编辑器加载，修复首次打开时函数列表为空
+
+**Files:** `app/frontend/src/{clipboard,editor,editor.test,editor-navigation,field-clipboard,language,language.test,main,navigation,navigation.test,save-flow,statusbar,syntax-catalog}.ts`、`app/frontend/vite.config.ts`。
+**Why:** 空窗口和只读日志不需要编辑器引擎。拆出语法目录、输入框剪贴板和编辑位置适配，首次编辑时并行导入和读取内容，首次写盘再载入保存流程。生产构建核对静态依赖链。符号提取复用自动识别的语言，语法包加载失败可继续编辑和重试，插件重载时清除旧解析器缓存。
+**验证:** `npm --prefix app/frontend run build` 通过，`npm --prefix app/frontend test` 88 个文件、699 项通过。`editor.test.ts` 先复现 Python 首开无符号，再验证修复、预取文本和语法包失败后重试。临时注入静态编辑器依赖，Vite 构建按预期拒绝。相同配置的生产入口 JS 从 718,167 字节减至 356,182 字节。隔离 Windows WebView2 使用构建产物打开 205 MiB 日志，资源记录无 CodeMirror 或 Lezer，打开 Python 后才加载，函数列表跳转后 Ctrl+S 写入的中文按字节核对通过。另实测跨标签后退、前进、编辑位置迁移和撤销。
+
 ## 2026-12-28 — 编辑器按正则捕获组试取、组合字段和精确去重
 
 **Files:** `app/frontend/src/{capture-job,editor-find,editor-find.test,find-capture,find-capture.test,find-capture.worker,find-index,find-list,find-output,hit-text,replacetools}.ts`、`app/frontend/src/find-list.css`、`README.md`、`docs/features.md`。

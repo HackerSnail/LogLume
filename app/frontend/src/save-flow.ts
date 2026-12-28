@@ -4,6 +4,7 @@ import { editorAnchors, type EditorHandle, type EditorSnapshot } from "./editor"
 import { docSave, IpcError, type SaveReportJson } from "./ipc";
 import { confirmEncodingLoss, confirmExternalConflict } from "./save-dialog";
 import { lossSummary, planPlaceholders } from "./save-loss";
+export { savedSnapshot } from "./save-loss";
 
 interface SaveContext {
   handle: EditorHandle;

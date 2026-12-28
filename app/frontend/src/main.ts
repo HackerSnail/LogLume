@@ -93,15 +93,13 @@ import { CSV_PARSER, REGEX_PARSER, ParserFields, parserChoices } from "./parser-
 import { PdfView, clampPage, stepZoom } from "./pdfview";
 import { Debouncer, formatSavedAt, humanSize, RecoveryQueue } from "./recovery";
 import { confirmUnsaved, documentTitle, draftKey, isDraft, nextDraftName } from "./drafts";
-import { writeSnapshot } from "./save-flow";
-import { savedSnapshot } from "./save-loss";
 import { eventToAccel, DEFAULT_BINDINGS, mergeBindings, type ActionId } from "./keymap";
 import { openKeymapModal } from "./keymap-ui";
 import { openAiSettingsModal } from "./aisettings";
 import { AiPanel, type AiScenario } from "./aipanel";
 import type { ScriptModal } from "./script-ui";
 import { Mf4View, type Mf4Query } from "./mf4-ui";
-import { bookmarkBatch, editorAnchors, openEditable, type EditorHandle, type EditorSnapshot } from "./editor";
+import type { EditorHandle, EditorSnapshot } from "./editor";
 import {
   MACRO_STORE_MAX,
   parseMacros,
@@ -120,7 +118,7 @@ import { type CanFilter } from "./canfilter";
 import { TabStrip } from "./tabs";
 import { Statusbar } from "./statusbar";
 import { extOf } from "./encoding-menu";
-import { autoModeIdForPath, registerPluginLanguages, syntaxModes, type ModeId } from "./language";
+import { autoModeIdForPath, registerPluginLanguages, syntaxModes, type ModeId } from "./syntax-catalog";
 import { initTheme } from "./theme";
 import { mountGitPanel } from "./gitpanel";
 import {
@@ -135,7 +133,7 @@ import {
 } from "./shell";
 import { filterCommands, type Command } from "./palette";
 import { showContextMenu, type CtxRow } from "./contextmenu";
-import { editorClipboardRows, fieldClipboardRows } from "./clipboard";
+import { fieldClipboardRows } from "./field-clipboard";
 import { isLogDocument } from "./docKind";
 import { BOOKMARK_LIMIT_MESSAGE, parseBookmarkStore, serializeBookmarkStore, type BookmarkStore } from "./bookmarks-store";
 import type { FormatCommand } from "./format-plan";
@@ -310,7 +308,7 @@ const tabs = new TabStrip(tabsEl, {
 });
 const navigation = new Navigation({
   active: () => tabs.active()?.info.docId,
-  editor: id => editors.get(id)?.view,
+  editor: id => editors.get(id),
   list: id => lists.get(id),
   enabled: () => !restoringSession && !savingAll,
   label: id => [basenameOf(docStates.get(id)?.path ?? ""), tabs.context(id)].filter(Boolean).join(" · "),
@@ -931,7 +929,7 @@ function openEditorContextMenu(e: MouseEvent, handle: EditorHandle): void {
   const hasSel = !view.state.selection.main.empty;
   const logDoc = isLogDocument(tabs.active()?.info.path ?? null);
   const rows: CtxRow[] = [
-    ...editorClipboardRows(view, () => activeEditor() === handle, toastMsg),
+    ...handle.clipboardRows(() => activeEditor() === handle, toastMsg),
     "sep",
     { label: "查找 / 替换…", hint: "Ctrl+F", icon: "i-search", run: () => openDocumentFind() },
     { label: "替换预览…", hint: keymapState.bindings["replace-preview"], run: () => void openReplacePreview() },
@@ -3118,7 +3116,7 @@ function applyFormatter(kind: FormatCommand): void {
     if (!current() || !h.view.state.selection.eq(selection)) return;
     const bar = formatBar = new FormatBar(h.docId, {
       view: h.view, current, notify: toastMsg,
-      anchors: () => [...editorAnchors(h.view), ...navigation.anchors(h.docId)],
+      anchors: () => [...h.anchors(), ...navigation.anchors(h.docId)],
       closed: () => { if (formatBar === bar) formatBar = undefined; },
     });
     tabsEl.querySelector(".tabbar")!.after(bar.root);
@@ -3762,7 +3760,7 @@ async function openBookmarkList(): Promise<void> {
     if (view !== activeBookmarkView() || bookmarkDialog || document.querySelector("dialog[open]")) return;
     const editor = editors.get(id);
     const snapshot = editor?.snapshot();
-    const update = editor && bookmarkBatch(editor.view);
+    const update = editor?.bookmarkBatch();
     const list = lists.get(id);
     const visible = list?.visibleSubset();
     const revision = state.revision;
@@ -4242,6 +4240,10 @@ async function mountDoc(info: DocInfo, path: string): Promise<void> {
   // The cursor count arrives before `handle` exists on the first dispatch, so
   // the callback reads it through this holder instead of the const below.
   let editorRef: EditorHandle | null = null;
+  // Empty and read-only sessions do not load CodeMirror. Start decoding
+  // immediately so the first editable tab doesn't serialize I/O and import.
+  const [{ openEditable }, content] = await Promise.all([import("./editor"), loadAllText(info.docId, total)]);
+  if (docStates.get(info.docId) !== previous) return;
   const handle = await openEditable({
     parent: tabsEl,
     info,
@@ -4264,6 +4266,10 @@ async function mountDoc(info: DocInfo, path: string): Promise<void> {
     onCursors: () => {
       if (editorRef && info.docId === tabs.active()?.info.docId) updatePos(editorRef);
     },
+    onLanguageError: (error) => {
+      console.warn("Syntax highlighting failed", error);
+      toastMsg(`${basenameOf(state.path)} 语法高亮加载失败，已用纯文本显示，可切换语法重试`);
+    },
     onInvalid: (n) => {
       // Persistent ⚠ beside the encoding (spec §5.4), not a transient toast —
       // a wrong-encoding file must stay discoverable while it is open.
@@ -4274,7 +4280,7 @@ async function mountDoc(info: DocInfo, path: string): Promise<void> {
       if (editorRef && !editorRef.isDirty()) rememberBookmarks(state.path, lines);
     },
     onBookmarkLimit: () => toastMsg(BOOKMARK_LIMIT_MESSAGE),
-  });
+  }, content);
   if (docStates.get(info.docId) !== previous) {
     handle.destroy();
     return;
@@ -4287,7 +4293,7 @@ async function mountDoc(info: DocInfo, path: string): Promise<void> {
   editors.set(info.docId, handle);
   tabs.add({ docId: info.docId, path }, handle);
   trackCursor(handle);
-  navigation.watchEditor(info.docId, handle.view);
+  navigation.watchEditor(info.docId, handle);
   tabs.refreshDirty(info.docId);
   if (handle.isDirty()) scheduleRecovery(info.docId);
   syncStatus(info.docId);
@@ -4405,6 +4411,7 @@ async function saveDocument(docId: number, saveAs = false): Promise<boolean> {
       if (typeof dest !== "string") return false;
       target = dest;
     }
+    const { writeSnapshot, savedSnapshot } = await import("./save-flow");
     if (docStates.get(docId) !== ds || editors.get(docId) !== handle) return false;
     const snapshot = handle.snapshot();
     const marks = handle.bookmarkLines();
@@ -4915,7 +4922,7 @@ async function openEditorFind(id: number, initial?: string, repeat?: 1 | -1): Pr
         create: newDraft,
         bookmarks: () => editor.bookmarkLines(),
         apply: lines => {
-          bookmarkBatch(editor.view)(lines);
+          editor.bookmarkBatch()(lines);
           const state = docStates.get(id);
           if (state && !editor.isDirty()) rememberBookmarks(state.path, lines);
         },

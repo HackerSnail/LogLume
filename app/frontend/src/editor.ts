@@ -65,6 +65,8 @@ import {
   type LanguageSupport,
 } from "@codemirror/language";
 import { loadAllText, type DocInfo } from "./ipc";
+import { editorClipboardRows } from "./clipboard";
+import { editorNavigation, type EditorNavigation } from "./editor-navigation";
 import { BOOKMARKS_PER_DOC_MAX, cleanBookmarks } from "./bookmarks-store";
 import { autoModeId, autoModeIdForPath, resolveLanguage, type ModeId } from "./language";
 import {
@@ -261,9 +263,12 @@ export interface EditorSnapshot {
   eol: string;
 }
 
-export interface EditorHandle {
+export interface EditorHandle extends EditorNavigation {
   readonly docId: number;
   readonly view: EditorView;
+  clipboardRows(active: () => boolean, notify: (msg: string) => void): ReturnType<typeof editorClipboardRows>;
+  anchors(): number[];
+  bookmarkBatch(): (lines: number[]) => void;
   /** Same element as `view.dom` — lets `TabStrip` treat editors/lists uniformly. */
   readonly root: HTMLElement;
   getText(): string;
@@ -347,6 +352,8 @@ export interface OpenEditableOpts {
   onEdit?: () => void;
   /** Decoded U+FFFD replacement count from the full load (spec §5). */
   onInvalid?: (count: number) => void;
+  /** A missing optional grammar must not prevent editing the text. */
+  onLanguageError?: (error: unknown) => void;
   /** Bookmarks changed (toggle/clear) → current 1-based lines (Plan 38). */
   onBookmarksChanged?: (lines: number[]) => void;
   onBookmarkLimit?: () => void;
@@ -359,9 +366,12 @@ export interface OpenEditableOpts {
  * the view, so the first paint shows the full document. Returns a handle once
  * the editor is live.
  */
-export async function openEditable(opts: OpenEditableOpts): Promise<EditorHandle> {
+export async function openEditable(
+  opts: OpenEditableOpts,
+  content?: Awaited<ReturnType<typeof loadAllText>>,
+): Promise<EditorHandle> {
   const total = opts.info.totalLines ?? opts.info.lineCountEstimate;
-  const { text, invalidCount } = await loadAllText(opts.info.docId, total);
+  const { text, invalidCount } = content ?? await loadAllText(opts.info.docId, total);
   opts.onInvalid?.(invalidCount);
 
   let dirty = false;
@@ -380,7 +390,7 @@ export async function openEditable(opts: OpenEditableOpts): Promise<EditorHandle
   let macro: MacroOp[] | null = null; // non-null while recording
   let recorded: MacroOp[] = []; // last finished macro
   let minimapOn = true;
-  let currentMode: ModeId | null = null;
+  let currentMode = opts.path ? autoModeIdForPath(opts.path) : autoModeId(opts.ext);
   let overviewRedrawQueued = false;
   // Language packages load on demand, so a mode switch resolves asynchronously;
   // the token makes a slow early request lose to a later one instead of
@@ -400,9 +410,12 @@ export async function openEditable(opts: OpenEditableOpts): Promise<EditorHandle
     opts.onEdit?.();
   };
 
-  const lang = await resolveLanguage(
-    opts.path ? autoModeIdForPath(opts.path) : autoModeId(opts.ext),
-  );
+  const languageFor = (mode: ModeId | null, token: number) =>
+    resolveLanguage(mode).catch((error: unknown) => {
+      if (!destroyed && token === modeToken) opts.onLanguageError?.(error);
+      return null;
+    });
+  const lang = await languageFor(currentMode, modeToken);
   // Single font-size holder shared by the wheel handler and `zoomFont`.
   const zoom = { size: FONT_BASE };
   // True while a keymap-hooked word command is dispatching, so the follow-up
@@ -621,7 +634,10 @@ export async function openEditable(opts: OpenEditableOpts): Promise<EditorHandle
 
   return {
     docId: opts.info.docId,
-    view,
+    ...editorNavigation(view),
+    clipboardRows: (active, notify) => editorClipboardRows(view, active, notify),
+    anchors: () => editorAnchors(view),
+    bookmarkBatch: () => bookmarkBatch(view),
     root: view.dom,
     getText: () => view.state.doc.toString(),
     isDirty: () => dirty,
@@ -646,7 +662,7 @@ export async function openEditable(opts: OpenEditableOpts): Promise<EditorHandle
     setMode: (mode: ModeId | null) => {
       currentMode = mode;
       const token = ++modeToken;
-      void resolveLanguage(mode).then((next) => {
+      void languageFor(mode, token).then((next) => {
         if (destroyed || token !== modeToken) return;
         view.dispatch({ effects: langConf.reconfigure(next ?? []) });
       });

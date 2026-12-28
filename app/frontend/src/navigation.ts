@@ -1,5 +1,5 @@
-import { StateEffect, type ChangeDesc, type EditorState, type Transaction } from "@codemirror/state";
-import { EditorView } from "@codemirror/view";
+import type { ChangeDesc, EditorState, Transaction } from "@codemirror/state";
+import type { EditorNavigation } from "./editor-navigation";
 import type { Command } from "./palette";
 import type { ListView } from "./listview";
 
@@ -95,7 +95,7 @@ export class JumpHistory {
 
 interface Host {
   active(): number | undefined;
-  editor(id: number): EditorView | undefined;
+  editor(id: number): EditorNavigation | undefined;
   list(id: number): ListView | undefined;
   label(id: number): string;
   enabled(): boolean;
@@ -121,8 +121,8 @@ export class Navigation {
   private current(): Place | undefined {
     const id = this.host.active();
     if (id === undefined) return;
-    const view = this.host.editor(id);
-    if (view) return editorPlace(id, view.state);
+    const editor = this.host.editor(id);
+    if (editor) return editorPlace(id, editor.view.state);
     const list = this.host.list(id);
     if (list) return { id, kind: "log", ...list.navigationPoint() };
   }
@@ -134,10 +134,8 @@ export class Navigation {
     if (here) this.history.remember(here);
   }
 
-  watchEditor(id: number, view: EditorView): void {
-    view.dispatch({ effects: StateEffect.appendConfig.of(EditorView.updateListener.of(update => {
-      for (const tr of update.transactions) this.transaction(id, tr);
-    })) });
+  watchEditor(id: number, editor: EditorNavigation): void {
+    editor.watchTransactions(tr => this.transaction(id, tr));
   }
 
   transaction(id: number, tr: Transaction): void {
@@ -180,11 +178,7 @@ export class Navigation {
       this.host.activate(place.id);
       if (this.host.active() !== place.id) return;
       if (place.kind === "editor") {
-        const view = this.host.editor(place.id);
-        if (!view) return;
-        const { anchor, head } = place;
-        view.dispatch({ selection: { anchor, head }, effects: EditorView.scrollIntoView(head, { y: "center" }) });
-        view.focus();
+        this.host.editor(place.id)?.revealSelection(place.anchor, place.head);
       } else {
         const list = this.host.list(place.id);
         if (!list) return;
@@ -222,7 +216,7 @@ export class Navigation {
         const label = this.host.label(p.id);
         let line: number, column: number;
         if (p.kind === "editor") {
-          const doc = this.host.editor(p.id)?.state.doc;
+          const doc = this.host.editor(p.id)?.view.state.doc;
           if (!doc) continue;
           const row = doc.lineAt(p.head);
           line = row.number;

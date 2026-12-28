@@ -334,6 +334,22 @@ describe("syntax plugins (plugin interface, increment 1)", () => {
     expect(await resolveLanguage(pluginModeId("nope"))).toBeNull();
   });
 
+  it("reuses plugin support until a manifest is replaced or removed", async () => {
+    const mode = pluginModeId("plc-log");
+    registerPluginLanguages([plugin()]);
+    const before = await resolveLanguage(mode);
+    expect(before).toBeInstanceOf(LanguageSupport);
+    expect(await resolveLanguage(mode)).toBe(before);
+    registerPluginLanguages([plugin({ extensions: ["plc2"] })]);
+    expect(autoModeId("plc")).toBeNull();
+    expect(autoModeId("plc2")).toBe(mode);
+    const after = await resolveLanguage(mode);
+    expect(after).toBeInstanceOf(LanguageSupport);
+    expect(after).not.toBe(before);
+    registerPluginLanguages([]);
+    expect(await resolveLanguage(mode)).toBeNull();
+  });
+
   it("drops rules whose regex does not compile, with a warning", () => {
     const warnings = registerPluginLanguages([
       plugin({

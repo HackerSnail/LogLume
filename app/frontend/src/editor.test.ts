@@ -336,14 +336,23 @@ describe("EditorHandle tools (Plan 29)", () => {
     handle.destroy();
   });
 
-  it("lists symbols for the current mode", async () => {
-    const handle = await mount("py");
-    await flush();
-    // mock doc "b\na" has no symbols; the important bit is the shape + mode id
+  it("uses the detected syntax for symbols on the first open and accepts prefetched text", async () => {
+    const parent = document.createElement("div");
+    document.body.append(parent);
+    const onInvalid = vi.fn();
+    const text = "class Motor:\n    def stop(self): pass";
+    const handle = await openEditable({ parent, info: info(), ext: "py", onInvalid }, { text, invalidCount: 3 });
+    expect(onInvalid).toHaveBeenCalledWith(3);
+    expect(handle.getText()).toBe(text);
+    const expected = [
+      { name: "Motor", line: 1, kind: "class" },
+      { name: "stop", line: 2, kind: "function" },
+    ];
+    expect(handle.listSymbols()).toEqual(expected);
+    handle.setMode(null);
     expect(handle.listSymbols()).toEqual([]);
     handle.setMode("python");
-    await flush();
-    expect(handle.listSymbols()).toEqual([]);
+    expect(handle.listSymbols()).toEqual(expected);
     handle.destroy();
   });
 });
@@ -353,6 +362,33 @@ describe("EditorHandle.setMode", () => {
     const handle = await mount("py");
     expect(handle.view.state.facet(language)?.name).toBe("python");
     handle.destroy();
+  });
+
+  it("keeps the file editable on grammar failure and can retry without losing edits", async () => {
+    const failure = new Error("grammar unavailable");
+    const grammar = vi.fn().mockImplementationOnce(() => { throw failure; });
+    vi.doMock("@codemirror/lang-css", async () => {
+      const { css } = await vi.importActual<typeof import("@codemirror/lang-css")>("@codemirror/lang-css");
+      return { css: grammar.mockImplementation(css) };
+    });
+    const parent = document.createElement("div");
+    document.body.append(parent);
+    const onLanguageError = vi.fn();
+    try {
+      const h = await openEditable({ parent, info: info(), ext: "css", onLanguageError });
+      expect(h.view.state.facet(language)).toBeNull();
+      expect(onLanguageError).toHaveBeenCalledWith(failure);
+      h.replaceText("a { color: red }");
+      h.setMode("css");
+      await vi.waitFor(() => expect(h.view.state.facet(language)?.name).toBe("css"));
+      expect(grammar).toHaveBeenCalledTimes(2);
+      expect(h.getText()).toBe("a { color: red }");
+      expect(h.isDirty()).toBe(true);
+      h.destroy();
+    } finally {
+      vi.doUnmock("@codemirror/lang-css");
+      parent.remove();
+    }
   });
 
   it("keeps the last mode when switches race", async () => {
