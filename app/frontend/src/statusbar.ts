@@ -9,6 +9,7 @@ import { AVAILABLE_MODES, MODE_LABELS } from "./syntax-catalog";
 export interface StatusbarCallbacks {
   onEncoding?: (label: string) => void;
   onEol?: (eol: string) => void;
+  onJump?: () => void;
   /** Mode id — a builtin name or `plugin:<id>` from the plugin registry. */
   onMode?: (mode: string) => void;
   /** Tail follow toggle (read-only docs only). */
@@ -29,7 +30,7 @@ export class Statusbar {
   private readonly eolSel: HTMLSelectElement;
   private readonly modeSel: HTMLSelectElement;
   private readonly dirtyEl: HTMLElement;
-  private readonly posEl: HTMLElement;
+  private readonly posEl: HTMLButtonElement;
   private readonly invalidEl: HTMLElement;
   private readonly watchEl: HTMLElement;
   private readonly followBtn: HTMLButtonElement;
@@ -55,7 +56,12 @@ export class Statusbar {
     this.modeSel.addEventListener("change", () => cb.onMode?.(this.modeSel.value));
 
     this.dirtyEl = mkSpan("dirty-flag", "");
-    this.posEl = mkSpan("doc-pos", "");
+    this.posEl = document.createElement("button");
+    this.posEl.type = "button";
+    this.posEl.className = "doc-pos";
+    this.posEl.title = "跳转到行或列";
+    this.posEl.hidden = true;
+    this.posEl.addEventListener("click", () => cb.onJump?.());
     // Persistent ⚠ beside the encoding name (spec §5.4): a decoded window that
     // hit unmappable bytes stays flagged while the doc is open, so a wrong
     // encoding is discoverable — not a one-shot toast that scrolls away.
@@ -81,9 +87,9 @@ export class Statusbar {
     });
 
     root.append(
-      mkLabel("编码"), this.encSel, this.invalidEl,
-      mkLabel("行尾"), this.eolSel,
-      mkLabel("语法"), this.modeSel,
+      labeled("编码", this.encSel), this.invalidEl,
+      labeled("行尾", this.eolSel),
+      labeled("语法", this.modeSel),
       this.followBtn, this.watchEl, this.dirtyEl, this.posEl,
     );
   }
@@ -108,11 +114,13 @@ export class Statusbar {
       this.modeSel.append(opt);
     }
     if (modes.some((m) => m.id === current)) this.modeSel.value = current;
+    describe(this.modeSel);
   }
 
   setMode(mode: string, editable: boolean): void {
     this.modeSel.value = mode;
     if (!this.modeSel.value) this.modeSel.value = "auto";
+    describe(this.modeSel);
     this.modeSel.disabled = !editable;
     this.eolSel.disabled = !editable;
   }
@@ -154,12 +162,14 @@ export class Statusbar {
       this.encSel.value = label;
       this.encSel.dataset.raw = "1";
     }
+    describe(this.encSel);
   }
 
   setEol(eol: string): void {
     const v = eol.toUpperCase();
     const i = EOL_CHOICES.findIndex((e) => e === v);
     this.eolSel.selectedIndex = i >= 0 ? i : 0;
+    describe(this.eolSel);
   }
 
   setDirty(dirty: boolean): void {
@@ -181,12 +191,14 @@ export class Statusbar {
   setPos(line: number, col: number, lines: number, cursors = 1): void {
     const base = `行 ${line}/${lines} · 列 ${col}`;
     // Multi-cursor: show how many cursors are active next to the main one.
+    this.posEl.hidden = false;
     this.posEl.textContent = cursors > 1 ? `${base} · ${cursors} 个光标` : base;
   }
 
   /** Read-only view: no cursor, so show the line tally instead of a position. */
   setReadonly(lines: number): void {
     this.setDirty(false);
+    this.posEl.hidden = false;
     this.posEl.textContent = `只读 · 共 ${lines} 行`;
   }
 
@@ -194,6 +206,7 @@ export class Statusbar {
     this.setDirty(false);
     this.setInvalidCount(0);
     this.setFollowAvailable(false); // no document => no tail-follow toggle
+    this.posEl.hidden = true;
     this.posEl.textContent = "";
   }
 
@@ -226,9 +239,16 @@ function mkSpan(cls: string, text: string): HTMLElement {
   return s;
 }
 
-function mkLabel(text: string): HTMLElement {
-  const l = document.createElement("span");
-  l.className = "status-label";
-  l.textContent = text;
-  return l;
+function describe(select: HTMLSelectElement): void {
+  select.title = select.getAttribute("aria-label") + " · " + (select.selectedOptions[0]?.text ?? "");
+}
+
+function labeled(text: string, select: HTMLSelectElement): HTMLElement {
+  const label = document.createElement("label");
+  label.className = "status-field";
+  label.append(mkSpan("status-label", text), select);
+  select.setAttribute("aria-label", text);
+  select.addEventListener("change", () => describe(select));
+  describe(select);
+  return label;
 }

@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-28 — 小窗口可完整访问菜单，点击状态栏行号跳转
+
+**Files:** `app/frontend/src/{main,statusbar,statusbar.test}.ts`、`app/frontend/src/styles.css`、`README.md`。
+**Why:** 640×400 下工控菜单首项原先超出窗口上缘 60 像素。现在按按钮下方空间限高、内部滚动，向上键可从末项打开。高缩放下保留拖动区和窗口按钮，放不下的常用工具移入菜单。状态栏按控件分组换行，选择器有可访问名称和当前值提示，编辑和只读视图都能点击位置打开跳转框。
+**验证:** `npm --prefix app/frontend run build` 通过，`vitest run --maxWorkers=3 --minWorkers=1` 89 文件 714 项通过。隔离 Windows WebView2 在 320–1320 像素间测试 17 种视口宽度，页面均无额外滚动条。4 种尺寸检查菜单边界、Home / End / ↑ / Esc。点击状态栏定位编辑器 218:11，以及 205 MiB、1,000,187 行只读日志的第 999,987 行。窄于原生最小窗口的情况使用模拟视口。
+
 ## 2026-12-28 — 桌面 CAN 周期检查入口、异常钻取与原文往返
 
 **Files:** `app/frontend/src/{can-timing,can-timing-form,can-timing-grid,can-timing-model,can-timing-report,can-timing.test,ipc,keymap,main}.ts`、`app/frontend/src/can-timing.css`、`app/src-tauri/src/menu.rs`、`README.md`、`docs/features.md`。

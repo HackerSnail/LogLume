@@ -117,6 +117,41 @@ describe("Statusbar tail follow (Roadmap)", () => {
 });
 
 describe("Statusbar cursor count", () => {
+  it("opens the same jump action from an editable or read-only position and clears it", () => {
+    const root = document.createElement("div");
+    let jumps = 0;
+    const bar = new Statusbar(root, { onJump: () => { jumps++; } });
+    const pos = root.querySelector<HTMLButtonElement>(".doc-pos")!;
+    expect(pos.hidden).toBe(true);
+    bar.setPos(18, 4, 100);
+    expect(pos.hidden).toBe(false);
+    expect(pos.title).toContain("跳转");
+    pos.click();
+    bar.setReadonly(1200000);
+    expect(pos.textContent).toContain("1200000");
+    pos.click();
+    expect(jumps).toBe(2);
+    bar.clear();
+    expect(pos.hidden).toBe(true);
+    expect(pos.textContent).toBe("");
+  });
+
+  it("names compact selectors and keeps their tooltips in sync with changes and plugins", () => {
+    const { root, bar } = mountBar();
+    const [enc, eol, mode] = root.querySelectorAll("select");
+    expect([enc, eol, mode].map(el => el.getAttribute("aria-label"))).toEqual(["编码", "行尾", "语法"]);
+    bar.setEncoding("GBK");
+    bar.setEol("crlf");
+    bar.setSyntaxModes([{ id: "auto", label: "Auto" }, { id: "plugin:long", label: "自定义日志" }]);
+    bar.setMode("plugin:long", true);
+    expect(enc.title).toContain("GBK");
+    expect(eol.title).toContain("CRLF");
+    expect(mode.title).toContain("自定义日志");
+    mode.value = "auto";
+    mode.dispatchEvent(new Event("change"));
+    expect(mode.title).toContain("Auto");
+  });
+
   it("shows line/column only while a single cursor is active", () => {
     const { root, bar } = mountBar();
     bar.setPos(3, 5, 100);

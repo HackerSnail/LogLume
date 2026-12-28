@@ -78,7 +78,7 @@ Windows 需要 10 及以上，这是 Tauri v2 与 WebView2 运行时的最低要
 
 重新打开和启动恢复会记住编辑器光标、只读视图顶部的原始行号、手动编码和语法。窗口内可重开最近关闭的 20 个文件，清空历史后失效。重开读取磁盘内容，未命名草稿和明确丢弃的改动不在其中。
 
-打开后用 `Ctrl+O` 选日志文件，`Ctrl+Shift+F` 做行过滤与高亮，`Ctrl+G` 跳到指定行，`Ctrl+Shift+P` 搜命令。导入 DBC 后在报文面板看信号解码结果，MF4 文件有独立的表格与波形视图。
+打开后用 `Ctrl+O` 选日志文件，`Ctrl+Shift+F` 做行过滤与高亮，按 `Ctrl+G` 或点击状态栏的行号跳到指定位置，`Ctrl+Shift+P` 搜命令。导入 DBC 后在报文面板看信号解码结果，MF4 文件有独立的表格与波形视图。
 
 只读日志可用 `Ctrl+G` 输入 `2:85196813`，直接定位第 2 行第 85,196,813 列。列号从 1 开始，按 UTF-16 单元计。超过 4,096 列的目标会打开完整行查看器，目录查找也能直接跳到对应页。整行查找区分大小写，按字面匹配，跨页结果只计一次并高亮起始页内的部分。查找词最多 8,192 个 UTF-8 字节，支持最多 131,072 个有命中的页。
 
@@ -336,7 +336,7 @@ With no document open, use the start page to open a file, start a draft, search 
 
 Reopening a file or restoring a session remembers the caret or first visible source line, along with manual encoding and syntax choices. Reopen uses the current on-disk content. It excludes drafts and discarded edits. The current window keeps up to 20 closed files until you clear history.
 
-Open a log with `Ctrl+O`, filter and highlight lines with `Ctrl+Shift+F`, jump to a line with `Ctrl+G`, and search commands with `Ctrl+Shift+P`. Import a DBC file to see decoded signals in the message panel; MF4 files get their own table and waveform views.
+Open a log with `Ctrl+O`, filter and highlight lines with `Ctrl+Shift+F`, jump to a position with `Ctrl+G` or by clicking the line number in the status bar, and search commands with `Ctrl+Shift+P`. Import a DBC file to see decoded signals in the message panel; MF4 files get their own table and waveform views.
 
 In a read-only log, press `Ctrl+G` and enter `2:85196813` to reach column 85,196,813 on line 2. Columns start at 1 and count UTF-16 units. Targets past column 4,096 open the corresponding page in the record viewer, including jumps from directory search. Whole-record search is literal and case-sensitive. A match crossing a page boundary counts once and highlights the portion on the starting page. The limit is 8,192 UTF-8 bytes per pattern and 131,072 pages with hits.
 

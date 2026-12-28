@@ -502,6 +502,23 @@ html[data-tauri-platform="mac"] .appbar {
 html[data-tauri-platform="mac"] .win-btns {
   display: none;
 }
+/* Keep a drag target and all three window buttons reachable at high zoom.
+   The compact menu offers the actions that no longer fit on the strip. */
+@media (max-width: 514px) {
+  html:not([data-tauri-platform="mac"]) .appbar { padding-inline: 6px; gap: 4px; }
+  html:not([data-tauri-platform="mac"]) .appbar .app-name { display: none; }
+  html.has-custom-titlebar .win-btns { margin-right: -6px; }
+  .appbar .titlebar-drag { min-width: 24px; }
+  .appbar .appbar-group { gap: 1px; }
+}
+@media (max-width: 414px) {
+  .appbar .appbar-extra { display: none; }
+  .appbar .win-btn { width: 30px; padding: 0; }
+}
+@media (max-width: 335px) {
+  .appbar button.icon-only { width: 23px; }
+  .appbar .win-btn { width: 28px; }
+}
 /* Appbar dropdown: NoteLume has no dropdown, so derive it from its floating
  * layers — --bg fill, 1px --border, --r-md, --shadow-2, 26px rows with
  * --hover, 1px separators, and a right-aligned muted hint slot. */
@@ -511,7 +528,11 @@ html[data-tauri-platform="mac"] .win-btns {
 .app-menu {
   position: fixed;
   z-index: var(--z-menu);
-  min-width: 232px;
+  min-width: min(232px, calc(100vw - 16px));
+  max-width: calc(100vw - 16px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
   padding: 4px;
   border: 1px solid var(--border);
   border-radius: var(--r-md);
@@ -539,6 +560,11 @@ html[data-tauri-platform="mac"] .win-btns {
   background: var(--hover);
   outline: none;
 }
+.app-menu .menu-label {
+  min-width: 0;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
 .app-menu .menu-hint {
   margin-left: auto;
   padding-left: 16px;
@@ -557,8 +583,8 @@ html[data-tauri-platform="mac"] .win-btns {
 .ctx-menu {
   position: fixed;
   z-index: calc(var(--z-modal) + 4);
-  min-width: 190px;
-  max-width: 360px;
+  min-width: min(190px, calc(100vw - 8px));
+  max-width: min(360px, calc(100vw - 8px));
   max-height: 60vh;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -2801,7 +2827,9 @@ html[data-tauri-platform="mac"] .win-btns {
   flex: 0 0 auto;
   display: flex;
   align-items: center;
-  gap: 10px;
+  flex-wrap: wrap;
+  white-space: nowrap;
+  gap: 3px 10px;
   min-height: 30px;
   padding: 4px 12px;
   border-top: 1px solid var(--border);
@@ -2809,11 +2837,20 @@ html[data-tauri-platform="mac"] .win-btns {
   color: var(--muted);
   font-size: 12px;
 }
+#status .status-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+}
 #status .status-label {
   color: var(--muted);
   font-size: 12px;
 }
 #status select {
+  min-width: 0;
+  max-width: min(166px, 38vw);
+  text-overflow: ellipsis;
   height: 20px;
   padding: 0 4px;
   border-color: transparent;
@@ -2835,8 +2872,33 @@ html[data-tauri-platform="mac"] .win-btns {
 }
 #status .doc-pos {
   margin-left: auto;
-  color: var(--muted);
+  border: 0;
+  background: transparent;
+  padding: 0 4px;
+  height: 20px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: color-mix(in srgb, var(--fg) 40%, var(--muted));
+  font: inherit;
   font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+#status .doc-pos:hover, #status .doc-pos:focus-visible {
+  background: var(--hover);
+  color: var(--accent);
+}
+#status .doc-pos[hidden], #status .dirty-flag:empty { display: none; }
+@media (max-width: 740px) {
+  #status { padding-inline: 6px; column-gap: 5px; }
+  #status .status-label { display: none; }
+  #status .mode { max-width: 108px; }
+  #status select { padding-inline: 1px; }
+  #status .status-follow { padding-inline: 4px; }
+}
+@media (max-width: 460px) {
+  #status .mode { max-width: 90px; }
+  #status .doc-pos { padding-inline: 1px; }
 }
 #status .status-watch {
   color: var(--warn);

@@ -322,6 +322,7 @@ const navigation = new Navigation({
 });
 const status = new Statusbar(statusEl, {
   onEncoding: (label) => void changeEncoding(label),
+  onJump: openJumpPrompt,
   onEol: (eol) => {
     const a = tabs.active();
     const handle = a && editors.get(a.info.docId);
@@ -410,18 +411,21 @@ function layout(): void {
   menuBtn.addEventListener("keydown", (e) => {
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
-      if (!menuEl) toggleAppMenu(menuBtn, industrialRows());
+      if (!menuEl) toggleAppMenu(menuBtn, industrialRows(), e.key === "ArrowUp");
     }
   });
   aiBtn = mkBtn("", "AI 助手（默认关闭）", () => toggleAiPanel(), "i-spark");
+  const viewerBtn = mkBtn("", "查看 xlsx / docx / pdf 文档", () => void openViewerFile(), "i-doc");
+  const scriptBtn = mkBtn("", "打开脚本管理器（QuickJS 逐行变换）", () => openScriptManager(), "i-script");
+  for (const button of [viewerBtn, scriptBtn, aiBtn]) button.classList.add("appbar-extra");
   primary.append(
     mkBtn("", "打开文件（Ctrl+O）", () => void openFile(), "i-open"),
     mkBtn("", "保存（Ctrl+S）", () => void saveActive(), "i-save"),
     mkBtn("", "行过滤 / 高亮命中", () => openQueryPanel(), "i-search"),
-    mkBtn("", "查看 xlsx / docx / pdf 文档", () => void openViewerFile(), "i-doc"),
+    viewerBtn,
     // Scripts are a general per-line transform, not an industrial tool, so they
     // keep a direct button instead of a submenu (one extra hop for a daily use).
-    mkBtn("", "打开脚本管理器（QuickJS 逐行变换）", () => openScriptManager(), "i-script"),
+    scriptBtn,
     aiBtn,
     menuBtn,
   );
@@ -614,7 +618,14 @@ let menuAnchor: HTMLButtonElement | null = null;
 
 /** The industrial groups: 报文 (CAN) → 测量 (MF4) → 插件解析. */
 function industrialRows(): MenuRow[] {
+  const extra: MenuRow[] = window.matchMedia("(max-width: 414px)").matches ? [
+    { label: "查看 xlsx / docx / pdf 文档", run: () => void openViewerFile() },
+    { label: "打开脚本管理器", run: () => openScriptManager() },
+    { label: "AI 助手", run: () => toggleAiPanel() },
+    "sep",
+  ] : [];
   return [
+    ...extra,
     {
       label: canDockVisible ? "隐藏报文面板" : "报文面板（过滤 / 导出）",
       run: () => toggleCanDock(),
@@ -668,7 +679,7 @@ function onMenuOutside(e: MouseEvent): void {
   }
 }
 
-function toggleAppMenu(anchor: HTMLButtonElement, rows: MenuRow[]): void {
+function toggleAppMenu(anchor: HTMLButtonElement, rows: MenuRow[], last = false): void {
   if (menuEl) {
     const same = menuAnchor === anchor;
     closeAppMenu();
@@ -736,8 +747,9 @@ function toggleAppMenu(anchor: HTMLButtonElement, rows: MenuRow[]): void {
 
   document.getElementById("app")?.append(menu);
   const r = anchor.getBoundingClientRect();
-  const left = Math.min(Math.max(8, r.left), window.innerWidth - menu.offsetWidth - 8);
-  const top = Math.min(r.bottom + 4, window.innerHeight - menu.offsetHeight - 8);
+  const top = Math.max(8, r.bottom + 4);
+  menu.style.maxHeight = Math.max(0, window.innerHeight - top - 8) + "px";
+  const left = Math.max(8, Math.min(r.left, window.innerWidth - menu.offsetWidth - 8));
   menu.style.left = `${left}px`;
   menu.style.top = `${top}px`;
   menuEl = menu;
@@ -745,7 +757,7 @@ function toggleAppMenu(anchor: HTMLButtonElement, rows: MenuRow[]): void {
   anchor.setAttribute("aria-expanded", "true");
   document.addEventListener("mousedown", onMenuOutside, true);
   window.addEventListener("resize", onMenuDismiss);
-  items[0]?.focus();
+  items[last ? items.length - 1 : 0]?.focus();
 }
 
 /** Drive the frameless window; guarded so a plain-browser `vite dev` (no Tauri
