@@ -101,7 +101,7 @@ import { openAiSettingsModal } from "./aisettings";
 import { AiPanel, type AiScenario } from "./aipanel";
 import type { ScriptModal } from "./script-ui";
 import { Mf4View, type Mf4Query } from "./mf4-ui";
-import { bookmarkBatch, openEditable, type EditorHandle, type EditorSnapshot } from "./editor";
+import { bookmarkBatch, editorAnchors, openEditable, type EditorHandle, type EditorSnapshot } from "./editor";
 import {
   MACRO_STORE_MAX,
   parseMacros,
@@ -138,13 +138,8 @@ import { showContextMenu, type CtxRow } from "./contextmenu";
 import { editorClipboardRows, fieldClipboardRows } from "./clipboard";
 import { isLogDocument } from "./docKind";
 import { BOOKMARK_LIMIT_MESSAGE, parseBookmarkStore, serializeBookmarkStore, type BookmarkStore } from "./bookmarks-store";
-import {
-  formatJson,
-  formatSql,
-  formatXml,
-  minifyJson,
-  type FormatResult,
-} from "./formatters";
+import { formatSql, formatXml, type FormatResult } from "./formatters";
+import type { JsonCommand } from "./json-format";
 import { macroForAccel, parseMacroBindings, serializeMacroBindings, type MacroBindings } from "./macrokeys";
 import { ClosedFiles, historyKey, parseSession, serializeSession, type FileLocation } from "./session";
 import {
@@ -284,6 +279,7 @@ const tabs = new TabStrip(tabsEl, {
   onActivate: (id) => {
     aiPanel?.cancelPreparation("切换了文档，取样已取消，未发送");
     if (bookmarkDialog && bookmarkDialog.id !== id) bookmarkDialog.close();
+    if (formatBar && formatBar.id !== id) formatBar.close();
     if (replaceDialog && replaceDialog.id !== id) replaceDialog.close();
     document.getElementById("jump-panel")?.remove();
     if (extBarDocId !== null) hideExtBar(extBarDocId);
@@ -971,6 +967,9 @@ function openEditorContextMenu(e: MouseEvent, handle: EditorHandle): void {
       items: [
         { label: "JSON：格式化", run: () => applyFormatter("json") },
         { label: "JSON：压缩", run: () => applyFormatter("json-min") },
+        { label: "JSON：校验并定位错误", run: () => applyFormatter("json-check") },
+        { label: "JSON Lines：逐行压缩", run: () => applyFormatter("jsonl-min") },
+        { label: "JSON Lines：逐行校验并定位错误", run: () => applyFormatter("jsonl-check") },
         { label: "XML：格式化", run: () => applyFormatter("xml") },
         { label: "SQL：排版", run: () => applyFormatter("sql") },
       ],
@@ -1686,6 +1685,7 @@ let issues: import("./issueview").IssueWorkspace | undefined;
 const pendingSourceLines = new Map<number, { line: number; point?: RecordPoint; restore?: boolean; current?: () => boolean; record?: boolean }>();
 
 function invalidateDocumentTools(id: number, afterEdit = false): void {
+  if (formatBar?.id === id) formatBar.close();
   aiPanel?.cancelPreparation("文档已变化，未发送", id);
   scriptModal?.invalidateSource(id);
   if (bookmarkDialog?.id === id) bookmarkDialog.invalidate();
@@ -3033,11 +3033,31 @@ async function openPath(path: string, opts?: OpenOptions): Promise<boolean> {
   }
 }
 
-/** Apply one formatter over the selection (or whole doc), single dispatch
- *  (Plan 42). Validation failures toast and leave the text untouched. */
-function applyFormatter(kind: "json" | "json-min" | "xml" | "sql"): void {
+let formatBar: import("./format-view").FormatBar | undefined;
+let formatRequest = 0;
+
+function applyFormatter(kind: JsonCommand | "xml" | "sql"): void {
   const h = activeEditor();
-  if (!h) return;
+  if (!h) { toastMsg("请先打开可编辑的文档"); return; }
+  formatBar?.close();
+  h.focus();
+  const request = ++formatRequest;
+  if (kind !== "xml" && kind !== "sql") {
+    const { doc, selection } = h.view.state;
+    const current = () => request === formatRequest && activeEditor() === h && h.view.state.doc === doc &&
+      !document.querySelector("dialog[open], .palette-overlay, .modal-3way");
+    void import("./format-view").then(({ FormatBar }) => {
+      if (!current() || !h.view.state.selection.eq(selection)) return;
+      const bar = formatBar = new FormatBar(h.docId, {
+        view: h.view, current, notify: toastMsg,
+        anchors: () => [...editorAnchors(h.view), ...navigation.anchors(h.docId)],
+        closed: () => { if (formatBar === bar) formatBar = undefined; },
+      });
+      tabsEl.querySelector(".tabbar")!.after(bar.root);
+      return bar.run(kind);
+    }).catch(reportError);
+    return;
+  }
   const sel = h.view.state.selection.main;
   const from = sel.empty ? 0 : sel.from;
   const to = sel.empty ? h.view.state.doc.length : sel.to;
@@ -3047,9 +3067,7 @@ function applyFormatter(kind: "json" | "json-min" | "xml" | "sql"): void {
     return;
   }
   let r: FormatResult;
-  if (kind === "json") r = formatJson(src);
-  else if (kind === "json-min") r = minifyJson(src);
-  else if (kind === "xml") r = formatXml(src);
+  if (kind === "xml") r = formatXml(src);
   else r = { ok: true, text: formatSql(src) };
   if (!r.ok) {
     toastMsg(r.error);
@@ -4650,6 +4668,7 @@ function registerCloseGuard(): void {
 }
 
 function removeDocument(docId: number): void {
+  if (formatBar?.id === docId) formatBar.close();
   const where = locationOf(docId);
   if (where) closedFiles.remember(where, tabs.list().findIndex(t => t.docId === docId));
   cancelRecovery(docId);
@@ -5403,6 +5422,9 @@ function buildCommands(): Command[] {
       run: () => applyFormatter("json"),
     },
     { id: "fmt-json-min", title: "JSON：压缩", run: () => applyFormatter("json-min") },
+    { id: "check-json", title: "JSON：校验并定位错误", run: () => applyFormatter("json-check") },
+    { id: "fmt-jsonl", title: "JSON Lines：逐行压缩", run: () => applyFormatter("jsonl-min") },
+    { id: "check-jsonl", title: "JSON Lines：逐行校验并定位错误", run: () => applyFormatter("jsonl-check") },
     { id: "fmt-xml", title: "XML：格式化", run: () => applyFormatter("xml") },
     { id: "fmt-sql", title: "SQL：排版", run: () => applyFormatter("sql") },
     { id: "nav-clear", title: "清空跳转历史和上次编辑位置", run: () => {
@@ -5601,6 +5623,7 @@ function openCommandList(
     (already.querySelector("input") as HTMLInputElement | null)?.focus();
     return;
   }
+  const previous = document.activeElement;
   const overlay = document.createElement("div");
   overlay.id = domId;
   overlay.className = "palette-overlay";
@@ -5625,7 +5648,12 @@ function openCommandList(
     );
     list.children[sel]?.scrollIntoView?.({ block: "nearest" });
   };
-  const close = () => overlay.remove();
+  const close = () => {
+    overlay.remove();
+    if (previous instanceof HTMLElement && previous.isConnected && !previous.closest("[hidden]")) {
+      previous.focus({ preventScroll: true });
+    }
+  };
   const run = (i: number) => {
     const c = view[i];
     close();

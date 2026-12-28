@@ -61,6 +61,14 @@ export class JumpHistory {
     }
   }
 
+  anchors(id: number): number[] {
+    const points: number[] = [];
+    for (const p of [...this.back, ...this.forward, this.lastEdit]) {
+      if (p?.id === id && p.kind === "editor") points.push(p.anchor, p.head);
+    }
+    return points;
+  }
+
   /** Rebase saved offsets instead of retaining the previous document.
    * Insertions before a selection move it. Edits at its end stay outside. */
   map(id: number, change: ChangeDesc): void {
@@ -150,6 +158,8 @@ export class Navigation {
   }
 
   drop(id?: number): void { this.history.drop(id); }
+
+  anchors(id: number): number[] { return this.history.anchors(id); }
 
   /** A tab change followed by a source reveal is a single jump. */
   arrive(previous: number | undefined, run: () => void): void {

@@ -10,20 +10,14 @@ const err = (error: string): FormatResult => ({ ok: false, error });
 
 // ---- JSON ---------------------------------------------------------------------
 
+import { jsonText } from "./json-format";
+
 export function formatJson(text: string): FormatResult {
-  try {
-    return ok(JSON.stringify(JSON.parse(text), null, 2));
-  } catch (e) {
-    return err(`JSON 无效：${(e as Error).message}`);
-  }
+  return jsonText(text, "json");
 }
 
 export function minifyJson(text: string): FormatResult {
-  try {
-    return ok(JSON.stringify(JSON.parse(text)));
-  } catch (e) {
-    return err(`JSON 无效：${(e as Error).message}`);
-  }
+  return jsonText(text, "json-min");
 }
 
 // ---- XML ----------------------------------------------------------------------

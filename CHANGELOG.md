@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-28 — JSON 精确格式化与 JSON Lines 逐行压缩、校验和定位
+
+**Files:** `app/frontend/src/{json-format,json-format.worker,json-format.test,format-view,format-view.test,formatters,main,navigation}.ts`、`format-view.css`、`README.md`、`docs/features.md`。
+**Why:** 避免解析为 JS 对象再序列化时舍入数字、改写指数和转义、重排及合并重复键。迭代校验原始符号，只调整空白。支持多个选区、逐行统计、定位或复制前 1,000 处问题、停止和一次撤销。校验失败不应用任何改动。密集修改按块合并并避开光标、书签和跳转位置。命令面板关闭后恢复焦点，特大文本处理期间可正常移动和停止。
+**验证:** `npm --prefix app/frontend run build` 通过，`npm --prefix app/frontend test` 81 个文件、643 项通过。4,200 组输入与 `JSON.parse` 比对，覆盖 15,000 层、5 万条分段改动、超大整数、重复键、过期结果和多选区。隔离 Windows WebView2 实测 35 万行校验约 0.39 秒、压缩约 0.89 秒、书签和历史回跳、撤销、停止、运行中移动光标后不套用旧结果、坏行定位及错误位置复制。仅本机合成样本，未测其他平台。
+
 ## 2026-12-28 — 跨标签跳转历史与上次编辑位置
 
 **Files:** `app/frontend/src/{navigation,navigation.test,editor,keymap,keymap.test,listview,main,querymarks,querypanel,replace-job,save-flow,tabs,tabs.test}.ts`、`app/src-tauri/src/menu.rs`、`README.md`、`docs/features.md`。

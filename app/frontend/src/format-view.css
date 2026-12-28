@@ -1,0 +1,23 @@
+.format-bar:not([hidden]) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  font: 12px/1.45 var(--font-ui);
+  color: var(--fg);
+  background: var(--bg-panel);
+  padding: 6px 9px;
+  border-bottom: 1px solid var(--border);
+  flex: 0 0 auto;
+  max-height: 32%;
+  overflow: auto;
+}
+.format-bar [hidden] { display: none; }
+.format-bar [role=status] {
+  flex: 1 1 230px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.format-bar.invalid [role=status] { color: var(--danger); }
+.format-bar button { white-space: nowrap; padding-inline: 7px; }
