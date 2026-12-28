@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-28 — BLF 按块解压、逐帧返回，长容器中也能停止
+
+**Files:** `crates/lumelog-can/src/{blf,blf/blocks}.rs`、`app/src-tauri/src/commands.rs`、`docs/features.md`。
+**Why:** 原读取器同时保留压缩数据、解压副本和整容器的帧队列。现在对无压缩与 zlib 容器逐块读取，每个对象只复制解码所需的前缀，保留原单对象和解压上限。跨容器接续，核对压缩流结束与非零声明长度。导入和导出可在跳过未知对象或解压中停止，错误和取消均终止该读取器。普通面板已接收的帧仍由界面保留。
+**验证:** `cargo test --locked --workspace` 769 项通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings` 通过。新增单容器首帧停止、逐字节拆分 FD64、长未知对象、声明长度及截断 zlib 尾部 5 项。`cargo build --locked --release -p lumelog-can --bin lumelog-can` 后在 Windows 对同一个 8,427,532 字节 zlib 容器执行 `lumelog-can timing --format blf --log … --check`，改前后均读出 1,200,000 帧、1,199,999 个 10,000 µs 间隔。进程采样峰值工作集从 347,262,976 降至 4,734,976 字节，单次用时从 0.231 降至 0.106 秒。截短压缩尾部返回 1，未输出成功汇总。
+
 ## 2026-12-28 — 命令行 CAN 周期检查、异常行号和批处理退出码
 
 **Files:** `crates/lumelog-can/src/{lib,timing,bin/lumelog-can,bin/timing/mod}.rs`、`crates/lumelog-can/tests/{cli_can,timing}.rs`、`README.md`、`docs/features.md`。

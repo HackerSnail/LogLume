@@ -8,12 +8,14 @@
 //! as `skipped`; corrupt/truncated data stops the stream and surfaces through
 //! [`BlfSource::take_error`] instead of panicking.
 
-use std::collections::VecDeque;
+mod blocks;
+
+use blocks::Blocks;
 use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::Path;
-
-use flate2::read::ZlibDecoder;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 
 use crate::error::CanError;
 use crate::frame::{Frame, FrameFlags, SourceStats};
@@ -61,22 +63,24 @@ fn dlc2len(code: u8) -> u8 {
 }
 
 pub struct BlfSource {
-    file: BufReader<File>,
+    blocks: Blocks,
     /// Epoch seconds from the file header `SYSTEMTIME`; `None` when invalid.
     start_epoch: Option<f64>,
-    /// Bytes of a container-inner object that continues in the next container.
-    tail: Vec<u8>,
-    pending: VecDeque<Frame>,
+    done: bool,
     stats: SourceStats,
     error: Option<CanError>,
-    next_line: u64,
 }
 
 impl BlfSource {
     pub fn open(path: &Path) -> Result<Self, CanError> {
-        let mut file = BufReader::new(File::open(path)?);
+        Self::from_file(File::open(path)?)
+    }
+
+    /// Read an already opened file positioned at the beginning of the BLF.
+    pub fn from_file(file: File) -> Result<Self, CanError> {
+        let mut file = BufReader::with_capacity(64 * 1024, file);
         let mut head = [0u8; FILE_HEADER_MIN];
-        read_exact(&mut file, &mut head).map_err(|e| {
+        file.read_exact(&mut head).map_err(|e| {
             if e.kind() == std::io::ErrorKind::UnexpectedEof {
                 CanError::SourceFormat("blf: file too short for a header".into())
             } else {
@@ -99,13 +103,11 @@ impl BlfSource {
         }
         let start_epoch = systemtime_epoch(&head[40..56]);
         Ok(Self {
-            file,
+            blocks: Blocks::new(file),
             start_epoch,
-            tail: Vec::new(),
-            pending: VecDeque::new(),
+            done: false,
             stats: SourceStats::default(),
             error: None,
-            next_line: 1,
         })
     }
 
@@ -114,133 +116,63 @@ impl BlfSource {
         self.error.take()
     }
 
-    fn pull(&mut self) -> Result<Option<Frame>, CanError> {
-        loop {
-            if let Some(frame) = self.pending.pop_front() {
-                return Ok(Some(frame));
-            }
-            let mut base = [0u8; OBJ_HEADER_BASE];
-            if !read_object_base(&mut self.file, &mut base)? {
-                if !self.tail.is_empty() {
-                    return Err(CanError::SourceFormat(
-                        "blf: truncated object at end of file".into(),
-                    ));
-                }
-                return Ok(None);
-            }
-            if &base[0..4] != b"LOBJ" {
-                return Err(CanError::SourceFormat("blf: bad object signature".into()));
-            }
-            let obj_size = u32::from_le_bytes(base[8..12].try_into().unwrap()) as u64;
-            let obj_type = u32::from_le_bytes(base[12..16].try_into().unwrap());
-            if obj_size < OBJ_HEADER_BASE as u64 {
-                return Err(CanError::SourceFormat(format!(
-                    "blf: invalid object size {obj_size}"
-                )));
-            }
-            if obj_size > MAX_OBJECT_SIZE {
-                return Err(CanError::SourceFormat(format!(
-                    "blf: object too large ({obj_size} bytes)"
-                )));
-            }
-            let mut payload = vec![0u8; obj_size as usize - OBJ_HEADER_BASE];
-            self.file
-                .read_exact(&mut payload)
-                .map_err(|e| io_to_format(e, "truncated object"))?;
-            skip_padding(&mut self.file, obj_size)?;
-
-            if obj_type != LOG_CONTAINER {
-                self.stats.skipped += 1; // LIN/FlexRay/statistics/... unsupported
-                continue;
-            }
-            if payload.len() < LOG_CONTAINER_HEADER {
-                return Err(CanError::SourceFormat("blf: container header too small".into()));
-            }
-            let method = u16::from_le_bytes(payload[0..2].try_into().unwrap());
-            let data = &payload[LOG_CONTAINER_HEADER..];
-            let body = match method {
-                COMPRESSION_NONE => data.to_vec(),
-                COMPRESSION_ZLIB => {
-                    let mut out = Vec::new();
-                    ZlibDecoder::new(data)
-                        .take(MAX_CONTAINER_DECOMPRESSED + 1)
-                        .read_to_end(&mut out)
-                        .map_err(|e| io_to_format(e, "corrupt zlib container"))?;
-                    if out.len() as u64 > MAX_CONTAINER_DECOMPRESSED {
-                        return Err(CanError::SourceFormat(
-                            "blf: decompressed container too large".into(),
-                        ));
-                    }
-                    out
-                }
-                _ => {
-                    self.stats.skipped += 1; // unsupported compression
-                    continue;
-                }
-            };
-            self.parse_container(&body)?;
-        }
+    /// Stop between frames, compressed chunks or skipped objects. A stopped
+    /// source reports no parse error. The caller owns the cancellation flag.
+    pub fn set_cancel(&mut self, cancel: Arc<AtomicBool>) {
+        self.blocks.cancel = Some(cancel);
     }
 
-    /// Parse complete `LOBJ` objects from one (decompressed) container, keeping a
-    /// trailing partial object in `tail` for the next container.
-    fn parse_container(&mut self, data: &[u8]) -> Result<(), CanError> {
-        // A partial object waiting for the next container cannot exceed the
-        // single-object cap (checked before merging, not after).
-        if self.tail.len() as u64 > MAX_OBJECT_SIZE {
-            return Err(CanError::SourceFormat(
-                "blf: container tail exceeds object limit".into(),
-            ));
-        }
-        let mut buf = std::mem::take(&mut self.tail);
-        buf.extend_from_slice(data);
-        let mut pos = 0usize;
-        loop {
-            let search_end = (pos + 8).min(buf.len());
-            let found = (pos..search_end).find(|&i| buf[i..].starts_with(b"LOBJ"));
-            let Some(obj_start) = found else {
-                let rest = &buf[pos..];
-                // Trailing 1-3 bytes of zero padding after the last inner object
-                // are not a torn object; anything else short is left for the next
-                // container, and a long garbage run is corruption.
-                if rest.len() < OBJ_HEADER_BASE && rest.iter().all(|&b| b == 0) {
-                    return Ok(());
+    fn pull(&mut self) -> Result<Option<Frame>, CanError> {
+        // The longest prefix used by any supported record is the V2 header
+        // followed by the 40-byte FD64 metadata and up to 64 captured bytes.
+        let mut record = [0u8; OBJ_HEADER_BASE + 24 + 40 + 64];
+        while !self.blocks.cancelled() {
+            let header = &mut record[..OBJ_HEADER_BASE];
+            let got = self.blocks.consume(OBJ_HEADER_BASE, header)?;
+            if got != OBJ_HEADER_BASE {
+                if got <= 3 && header[..got].iter().all(|&b| b == 0) {
+                    return Ok(None);
                 }
-                if rest.len() > 8 {
-                    return Err(CanError::SourceFormat(
-                        "blf: could not find next object".into(),
-                    ));
+                return Err(CanError::SourceFormat(
+                    "blf: truncated object at end of file".into(),
+                ));
+            }
+            // Writers differ in padding. Preserve the existing eight-byte
+            // signature search without swallowing partial split signatures.
+            if &header[..4] != b"LOBJ" {
+                let pad = (1..8)
+                    .find(|&i| header[i..].starts_with(b"LOBJ"))
+                    .ok_or_else(|| {
+                        CanError::SourceFormat("blf: could not find next object".into())
+                    })?;
+                header.copy_within(pad.., 0);
+                if self
+                    .blocks
+                    .consume(pad, &mut header[OBJ_HEADER_BASE - pad..])?
+                    != pad
+                {
+                    return Err(CanError::SourceFormat("blf: truncated inner header".into()));
                 }
-                self.tail = rest.to_vec();
-                return Ok(());
-            };
-            if obj_start + OBJ_HEADER_BASE > buf.len() {
-                self.tail = buf[obj_start..].to_vec();
-                return Ok(());
             }
-            let header_version = u16::from_le_bytes(
-                buf[obj_start + 6..obj_start + 8].try_into().unwrap(),
-            );
-            let obj_size = u32::from_le_bytes(
-                buf[obj_start + 8..obj_start + 12].try_into().unwrap(),
-            ) as usize;
-            let obj_type = u32::from_le_bytes(
-                buf[obj_start + 12..obj_start + 16].try_into().unwrap(),
-            );
-            if obj_size < OBJ_HEADER_BASE {
-                return Err(CanError::SourceFormat("blf: invalid inner object size".into()));
+            let version = u16::from_le_bytes(header[6..8].try_into().unwrap());
+            let size = u32::from_le_bytes(header[8..12].try_into().unwrap()) as usize;
+            let kind = u32::from_le_bytes(header[12..16].try_into().unwrap());
+            if !(OBJ_HEADER_BASE..=MAX_OBJECT_SIZE as usize).contains(&size) {
+                return Err(CanError::SourceFormat(format!(
+                    "blf: invalid inner object size {size}"
+                )));
             }
-            if obj_size as u64 > MAX_OBJECT_SIZE {
-                return Err(CanError::SourceFormat("blf: inner object too large".into()));
+            let rest = size - OBJ_HEADER_BASE;
+            if self.blocks.consume(rest, &mut record[OBJ_HEADER_BASE..])? != rest {
+                return Err(CanError::SourceFormat("blf: truncated inner object".into()));
             }
-            if obj_start + obj_size > buf.len() {
-                self.tail = buf[obj_start..].to_vec();
-                return Ok(());
+            if let Some(frame) =
+                self.parse_inner_object(&record[..size.min(record.len())], version, kind)?
+            {
+                return Ok(Some(frame));
             }
-            let object = &buf[obj_start..obj_start + obj_size];
-            self.parse_inner_object(object, header_version, obj_type)?;
-            pos = obj_start + obj_size;
         }
+        Ok(None)
     }
 
     fn parse_inner_object(
@@ -248,13 +180,13 @@ impl BlfSource {
         object: &[u8],
         header_version: u16,
         obj_type: u32,
-    ) -> Result<(), CanError> {
+    ) -> Result<Option<Frame>, CanError> {
         let ext_len = match header_version {
             1 => 16usize,
             2 => 24usize,
             _ => {
                 self.stats.skipped += 1;
-                return Ok(());
+                return Ok(None);
             }
         };
         if object.len() < OBJ_HEADER_BASE + ext_len {
@@ -276,15 +208,12 @@ impl BlfSource {
             CAN_FD_MESSAGE_64 => self.fd64_frame(payload, ext_len, timestamp)?,
             _ => {
                 self.stats.skipped += 1;
-                return Ok(());
+                return Ok(None);
             }
         };
         let mut frame = frame;
-        frame.line_number = self.next_line;
-        self.next_line += 1;
-        self.stats.decoded += 1;
-        self.pending.push_back(frame);
-        Ok(())
+        frame.line_number = self.stats.decoded + 1;
+        Ok(Some(frame))
     }
 
     fn classic_frame(
@@ -404,26 +333,29 @@ impl BlfSource {
 
 impl FrameSource for BlfSource {
     fn next_frame(&mut self) -> Option<Frame> {
-        // Frames parsed before a mid-container error stay visible (spec §5).
-        if let Some(frame) = self.pending.pop_front() {
-            return Some(frame);
-        }
-        if self.error.is_some() {
+        if self.done {
             return None;
         }
-        match self.pull() {
-            Ok(frame) => frame,
-            Err(e) => {
-                self.error = Some(e);
-                // `pull` may have queued frames from this container before hitting
-                // the corrupt object; hand them out first (spec §5).
-                self.pending.pop_front()
+        let result = self.pull();
+        if !self.blocks.cancelled() {
+            match result {
+                Ok(Some(frame)) => {
+                    self.stats.decoded += 1;
+                    return Some(frame);
+                }
+                Ok(None) => {}
+                Err(e) => self.error = Some(e),
             }
         }
+        self.done = true;
+        None
     }
 
     fn stats(&self) -> SourceStats {
-        self.stats
+        SourceStats {
+            decoded: self.stats.decoded,
+            skipped: self.stats.skipped + self.blocks.skipped,
+        }
     }
 }
 
@@ -444,10 +376,6 @@ fn read_object_base(file: &mut BufReader<File>, buf: &mut [u8; OBJ_HEADER_BASE])
         }
     }
     Ok(true)
-}
-
-fn read_exact(file: &mut BufReader<File>, buf: &mut [u8]) -> std::io::Result<()> {
-    file.read_exact(buf)
 }
 
 fn skip_padding(file: &mut BufReader<File>, obj_size: u64) -> Result<(), CanError> {
@@ -970,6 +898,135 @@ mod tests {
         let frames = drain(&mut src);
         assert_eq!(frames.len(), 1);
         assert_eq!(&frames[0].data[..4], &[1, 2, 3, 4]);
+        std::fs::remove_dir_all(path.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn stop_before_the_rest_of_a_single_large_container() {
+        let obj = object(
+            CAN_MESSAGE,
+            &classic_payload(1, 0, 0, 1, &[]),
+            0,
+            TIME_ONE_NANS,
+        );
+        let mut inner = obj.repeat(8000);
+        inner.extend_from_slice(&[0xcc; 24]);
+        let path = write_temp("lazy", &file(&[container(&inner, true)]));
+        let mut src = BlfSource::from_file(File::open(&path).unwrap()).unwrap();
+        let flag = Arc::new(AtomicBool::new(false));
+        src.set_cancel(flag.clone());
+        assert_eq!(src.next_frame().unwrap().line_number, 1);
+        assert_eq!(src.stats().decoded, 1);
+        assert!(src.take_error().is_none());
+        flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(src.next_frame().is_none());
+        assert_eq!(src.stats().decoded, 1);
+        assert!(src.take_error().is_none());
+        std::fs::remove_dir_all(path.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn a_split_at_every_byte_keeps_fd64_and_padding() {
+        let mut payload = fd64_payload(3, 0x22, 3, FD64_EDL, &[7, 8, 9]);
+        payload.truncate(43);
+        let first = object(CAN_FD_MESSAGE_64, &payload, 100, TIME_ONE_NANS);
+        let second = object_v(
+            CAN_FD_MESSAGE_64,
+            &fd64_payload(15, 0x33, 64, FD64_EDL, &[0xab; 64]),
+            200,
+            TIME_ONE_NANS,
+            2,
+        );
+        let inner = [first, second].concat();
+        let pieces = inner
+            .chunks(1)
+            .enumerate()
+            .map(|(i, byte)| container(byte, i % 2 == 0))
+            .collect::<Vec<_>>();
+        let path = write_temp("pieces", &file(&pieces));
+        let mut src = BlfSource::open(&path).unwrap();
+        let got = drain(&mut src);
+        assert!(src.take_error().is_none());
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].payload(), [7, 8, 9]);
+        assert_eq!(got[1].payload(), [0xab; 64]);
+        std::fs::remove_dir_all(path.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn skip_large_records_and_unknown_top_level_objects() {
+        let unknown = object(999, &vec![1; 135_003], 0, TIME_ONE_NANS);
+        let good = object(
+            CAN_MESSAGE,
+            &classic_payload(1, 0, 0, 7, &[]),
+            0,
+            TIME_ONE_NANS,
+        );
+        let mut unsupported = container(&good, false);
+        unsupported[16] = 42;
+        let objects = [
+            unknown.clone(),
+            unsupported,
+            container(&[unknown.clone(), good.clone()].concat(), false),
+            container(&[unknown, good].concat(), true),
+        ];
+        let path = write_temp("large_skip", &file(&objects));
+        let mut src = BlfSource::open(&path).unwrap();
+        assert_eq!(drain(&mut src).len(), 2);
+        assert!(src.take_error().is_none());
+        assert_eq!(
+            src.stats(),
+            SourceStats {
+                decoded: 2,
+                skipped: 4
+            }
+        );
+        std::fs::remove_dir_all(path.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn validate_declared_sizes_and_terminate_after_error() {
+        let good = object(
+            CAN_MESSAGE,
+            &classic_payload(1, 0, 0, 1, &[]),
+            0,
+            TIME_ONE_NANS,
+        );
+        for (i, size) in [0u32, 49, u32::MAX].into_iter().enumerate() {
+            let mut c = container(&good, true);
+            c[24..28].copy_from_slice(&size.to_le_bytes());
+            let path = write_temp(
+                &format!("declared{i}"),
+                &file(&[c, container(&good, false)]),
+            );
+            let mut src = BlfSource::open(&path).unwrap();
+            let frames = drain(&mut src);
+            assert_eq!(frames.len(), [2, 1, 0][i]);
+            assert_eq!(src.take_error().is_some(), i != 0);
+            assert!(src.next_frame().is_none());
+            assert!(src.take_error().is_none());
+            std::fs::remove_dir_all(path.parent().unwrap()).ok();
+        }
+    }
+
+    #[test]
+    fn truncated_zlib_trailer_does_not_consume_next_object() {
+        let good = object(
+            CAN_MESSAGE,
+            &classic_payload(1, 0, 0, 1, &[]),
+            0,
+            TIME_ONE_NANS,
+        );
+        let mut c = container(&good, true);
+        let size = u32::from_le_bytes(c[8..12].try_into().unwrap()) - 2;
+        c[8..12].copy_from_slice(&size.to_le_bytes());
+        c.truncate(size as usize);
+        c.resize((size + size % 4) as usize, 0);
+        let path = write_temp("torn", &file(&[c, container(&good, false)]));
+        let mut src = BlfSource::open(&path).unwrap();
+        let frames = drain(&mut src);
+        assert!(frames.len() <= 1);
+        assert_eq!(src.take_error().unwrap().ipc_code(), "source_format");
         std::fs::remove_dir_all(path.parent().unwrap()).ok();
     }
 

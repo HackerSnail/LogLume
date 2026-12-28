@@ -1063,6 +1063,7 @@ pub fn can_parse_blf(
     // Open synchronously so a bad/missing file rejects the promise instead of
     // streaming zero frames; the reader itself is `Send` for the worker.
     let mut src = BlfSource::open(Path::new(&path)).map_err(|e| fail(IpcError::from_can(e)))?;
+    src.set_cancel(cancel.clone());
     let db_arc = dbc_id.and_then(|i| state.get_dbc(i));
     tauri::async_runtime::spawn_blocking(move || {
         let db = db_arc.as_deref();
@@ -1301,6 +1302,7 @@ fn run_blf_export(
     let mut output = open_export_target(&state, u64::MAX, Path::new(&path), &target).map_err(fail)?;
     tauri::async_runtime::spawn_blocking(move || {
         let mut src = src;
+        src.set_cancel(cancel.clone());
         let mut prog = |written: u64| {
             let _ = on_progress.send(CanExportProgress { written });
         };
