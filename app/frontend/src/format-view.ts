@@ -2,8 +2,7 @@ import { isolateHistory } from "@codemirror/commands";
 import { EditorView } from "@codemirror/view";
 import { runTextJob } from "./text-job";
 import { selectionInputs } from "./replace-job";
-import type { JsonCommand } from "./json-format";
-import type { FormatIssue, FormatPlan } from "./format-plan";
+import type { FormatCommand, FormatIssue, FormatPlan } from "./format-plan";
 import FormatWorker from "./format.worker?worker&inline";
 import "./format-view.css";
 
@@ -64,7 +63,7 @@ export class FormatBar {
     return !this.abort.signal.aborted && this.host.current() && this.host.view.state.doc === this.doc;
   }
 
-  async run(kind: JsonCommand | "sql"): Promise<void> {
+  async run(kind: FormatCommand): Promise<void> {
     const { view, notify } = this.host;
     const input = selectionInputs(view.state);
     if (!input.length && this.selection.ranges.length > 1) {
@@ -75,8 +74,8 @@ export class FormatBar {
     const scope = input.length ? `${input.length} 个选区` : "全文";
     if (!input.length) input.push({ doc: this.doc, from: 0, to: this.doc.length });
     const check = kind.endsWith("-check");
-    const label = kind === "sql" ? "SQL" : kind.startsWith("jsonl") ? "JSON Lines" : "JSON";
-    const action = check ? "校验" : kind === "sql" ? "排版" : kind === "json" ? "格式化" : "压缩";
+    const label = kind === "sql" ? "SQL" : kind.startsWith("xml") ? "XML" : kind.startsWith("jsonl") ? "JSON Lines" : "JSON";
+    const action = check ? "校验" : kind === "sql" ? "排版" : kind.endsWith("-min") ? "压缩" : "格式化";
     this.reveal = setTimeout(() => { this.root.hidden = false; }, 150);
     try {
       const options = { kind, anchors: check ? [] : this.host.anchors() };

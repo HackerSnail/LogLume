@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-28 — XML 结构校验、保留原始标记的排版与多选区定位
+
+**Files:** `app/frontend/{package.json,package-lock.json}`、`app/frontend/src/{xml-format,xml-format.test,format-plan,format-view,format.worker,formatters,formatters.test,main}.ts`、`README.md`、`docs/features.md`。
+**Why:** 旧版重建 DOM 会丢失声明、DOCTYPE 和属性原貌，去掉正文空格或拆开混排内容。将锁文件已有的 `saxes` 6.0.0 作为运行时依赖，在本地 Worker 检查结构并按原始偏移缩进，保留正文、标记、CDATA 及指定保留的空白。可只校验、停止、处理多个选区和复制问题位置，有错时全部保留，成功后一次撤销。自定义实体不展开，不做 DTD 验证，不加载外部资源。
+**验证:** `npm --prefix app/frontend ci --dry-run --offline --ignore-scripts --no-audit --no-fund`、`npm --prefix app/frontend run build` 通过，`npm --prefix app/frontend test` 83 个文件、658 项通过。用 Python ElementTree 比对 3,000 组合成样本的结构、属性和文字，重复排版结果稳定。隔离 Windows WebView2 验证双选区有错时保持原文、跳转第 3 行第 8 列、停止、重试、尾行核对和撤销。14 万条记录校验约 0.88 秒，排版约 1.86 秒。
+
 ## 2026-12-28 — SQL 排版保留注释边界、引用文本、参数与批次
 
 **Files:** `app/frontend/src/{format-plan,format.worker,format-view,format-view.test,formatters,formatters.test,json-format,json-format.test,sql-format,sql-format.test,main}.ts`、移除原 `json-format.worker.ts`、`README.md`、`docs/features.md`。

@@ -44,7 +44,8 @@
     "@viz-js/lang-dot": "^1.0.5",
     "cm6-graphql": "^1.0.0",
     "graphql": "^16.11.0",
-    "pdfjs-dist": "^6.4.299"
+    "pdfjs-dist": "^6.4.299",
+    "saxes": "6.0.0"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2",

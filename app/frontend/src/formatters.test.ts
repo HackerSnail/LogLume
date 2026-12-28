@@ -27,7 +27,7 @@ describe("XML", () => {
         '<root a="1" b="x&quot;y">',
         "  <!--note-->",
         "  <child/>",
-        "  <t>hi</t>",
+        "  <t> hi </t>",
         "</root>",
       ].join("\n"),
     });

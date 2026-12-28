@@ -1,6 +1,9 @@
 import type { TextSlice } from "./text-job";
+import type { JsonCommand } from "./json-format";
+import type { XmlCommand } from "./xml-format";
 import type { Replacement } from "./replacetools";
 
+export type FormatCommand = JsonCommand | XmlCommand | "sql";
 export interface FormatIssue { at: number; message: string }
 export interface FormatPlan {
   records: number;

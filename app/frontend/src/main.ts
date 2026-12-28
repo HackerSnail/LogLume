@@ -138,8 +138,7 @@ import { showContextMenu, type CtxRow } from "./contextmenu";
 import { editorClipboardRows, fieldClipboardRows } from "./clipboard";
 import { isLogDocument } from "./docKind";
 import { BOOKMARK_LIMIT_MESSAGE, parseBookmarkStore, serializeBookmarkStore, type BookmarkStore } from "./bookmarks-store";
-import { formatXml } from "./formatters";
-import type { JsonCommand } from "./json-format";
+import type { FormatCommand } from "./format-plan";
 import { macroForAccel, parseMacroBindings, serializeMacroBindings, type MacroBindings } from "./macrokeys";
 import { ClosedFiles, historyKey, parseSession, serializeSession, type FileLocation } from "./session";
 import {
@@ -971,6 +970,7 @@ function openEditorContextMenu(e: MouseEvent, handle: EditorHandle): void {
         { label: "JSON Lines：逐行压缩", run: () => applyFormatter("jsonl-min") },
         { label: "JSON Lines：逐行校验并定位错误", run: () => applyFormatter("jsonl-check") },
         { label: "XML：格式化", run: () => applyFormatter("xml") },
+        { label: "XML：校验并定位错误", run: () => applyFormatter("xml-check") },
         { label: "SQL：排版", run: () => applyFormatter("sql") },
       ],
     },
@@ -3036,43 +3036,25 @@ async function openPath(path: string, opts?: OpenOptions): Promise<boolean> {
 let formatBar: import("./format-view").FormatBar | undefined;
 let formatRequest = 0;
 
-function applyFormatter(kind: JsonCommand | "xml" | "sql"): void {
+function applyFormatter(kind: FormatCommand): void {
   const h = activeEditor();
   if (!h) { toastMsg("请先打开可编辑的文档"); return; }
   formatBar?.close();
   h.focus();
   const request = ++formatRequest;
-  if (kind !== "xml") {
-    const { doc, selection } = h.view.state;
-    const current = () => request === formatRequest && activeEditor() === h && h.view.state.doc === doc &&
-      !document.querySelector("dialog[open], .palette-overlay, .modal-3way");
-    void import("./format-view").then(({ FormatBar }) => {
-      if (!current() || !h.view.state.selection.eq(selection)) return;
-      const bar = formatBar = new FormatBar(h.docId, {
-        view: h.view, current, notify: toastMsg,
-        anchors: () => [...editorAnchors(h.view), ...navigation.anchors(h.docId)],
-        closed: () => { if (formatBar === bar) formatBar = undefined; },
-      });
-      tabsEl.querySelector(".tabbar")!.after(bar.root);
-      return bar.run(kind);
-    }).catch(reportError);
-    return;
-  }
-  const sel = h.view.state.selection.main;
-  const from = sel.empty ? 0 : sel.from;
-  const to = sel.empty ? h.view.state.doc.length : sel.to;
-  const src = h.view.state.sliceDoc(from, to);
-  if (src.trim() === "") {
-    toastMsg("选区为空");
-    return;
-  }
-  const r = formatXml(src);
-  if (!r.ok) {
-    toastMsg(r.error);
-    return;
-  }
-  h.view.dispatch({ changes: { from, to, insert: r.text } });
-  toastMsg("已格式化");
+  const { doc, selection } = h.view.state;
+  const current = () => request === formatRequest && activeEditor() === h && h.view.state.doc === doc &&
+    !document.querySelector("dialog[open], .palette-overlay, .modal-3way");
+  void import("./format-view").then(({ FormatBar }) => {
+    if (!current() || !h.view.state.selection.eq(selection)) return;
+    const bar = formatBar = new FormatBar(h.docId, {
+      view: h.view, current, notify: toastMsg,
+      anchors: () => [...editorAnchors(h.view), ...navigation.anchors(h.docId)],
+      closed: () => { if (formatBar === bar) formatBar = undefined; },
+    });
+    tabsEl.querySelector(".tabbar")!.after(bar.root);
+    return bar.run(kind);
+  }).catch(reportError);
 }
 
 /** Index progress tick (Plan 37): non-done ticks move the 待索引 boundary and
@@ -5424,6 +5406,7 @@ function buildCommands(): Command[] {
     { id: "fmt-jsonl", title: "JSON Lines：逐行压缩", run: () => applyFormatter("jsonl-min") },
     { id: "check-jsonl", title: "JSON Lines：逐行校验并定位错误", run: () => applyFormatter("jsonl-check") },
     { id: "fmt-xml", title: "XML：格式化", run: () => applyFormatter("xml") },
+    { id: "check-xml", title: "XML：校验并定位错误", run: () => applyFormatter("xml-check") },
     { id: "fmt-sql", title: "SQL：排版", run: () => applyFormatter("sql") },
     { id: "nav-clear", title: "清空跳转历史和上次编辑位置", run: () => {
       navigation.drop();
