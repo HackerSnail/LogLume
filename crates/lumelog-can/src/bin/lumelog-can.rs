@@ -3,28 +3,29 @@
 //! Hand-rolled `std::env::args` parsing — no clap, no serde (JSON/CSV via
 //! `format!`). Subcommands:
 //!
-//!   lumelog-can dbc    --file PATH [--lenient]
+//!   lumelog-can dbc    --file PATH|- [--lenient] [--check [--limit N] [--out jsonl|csv]]
 //!   lumelog-can decode --log PATH --format candump|asc|regex|blf
 //!                      [--regex STR] [--dbc PATH] [--limit N] [--out jsonl|csv]
 //!
 //!   lumelog-can timing --log PATH --format candump|asc|regex|blf [--min-us N] [--max-us N]
 //!
-//! Exit codes: 2 = usage error, 1 = file/parse error, 3 = failed timing check.
+//! Exit codes: 2 = usage error, 1 = file/parse error, 3 = failed DBC or timing check.
 
+mod dbc;
 mod timing;
 
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Write};
 use std::process::ExitCode;
 
-use lumelog_can::dbc::{parse, parse_lenient, Database, Message};
+use lumelog_can::dbc::{parse_lenient, Database, Message};
 use lumelog_can::decode::decode_signals;
 use lumelog_can::frame::{Frame, SourceStats};
 use lumelog_can::BlfSource;
 use lumelog_can::source::{AscSource, CandumpSource, FrameSource, RegexSource};
 
 const USAGE: &str = "usage:
-  lumelog-can dbc    --file PATH [--lenient]
+  lumelog-can dbc    --file PATH|- [--lenient] [--check [--limit N] [--out jsonl|csv]]
   lumelog-can decode --log PATH|- --format candump|asc|regex|blf [--regex STR] [--dbc PATH] [--limit N] [--out jsonl|csv]
 
   lumelog-can timing --log PATH|- --format candump|asc|regex|blf [--regex STR]
@@ -36,6 +37,9 @@ Use --log - for UTF-8 lines from stdin. BLF requires a file.
 --regex captures: id and data (hex) required. Optional channel, extended, kind
 (classic|fd|remote|error), fd, brs, esi, dlc (RTR only), and one time field:
 ts (seconds), ts_ms, ts_us or ts_ns. Use 0/1 or false/true for flags.
+dbc: UTF-8 DBC file or stdin. Default strict summary, --lenient keeps valid definitions.
+--check reports syntax and layout diagnostics in source order. --limit only caps details.
+--check exits 3 for any finding or no usable message.
 decode: default preview is 20 frames.
 --out prints all frames unless --limit is given. --limit 0 prints no frames.
 Totals always cover the whole input (stderr for CSV, last line for JSON).
@@ -43,7 +47,7 @@ timing: per-channel/ID/format/kind periods in microseconds. Bounds are inclusive
 --events shows missing timestamps, clock reversals and out-of-range intervals.
 JSONL includes summaries. CSV prints summaries or, with --events, only the events.
 --check exits 3 on an anomaly or no measurable intervals.
-exit codes: 2 = usage error, 1 = file/parse error, 3 = failed timing check";
+exit codes: 2 = usage error, 1 = file/parse error, 3 = failed DBC or timing check";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -57,7 +61,7 @@ fn run(args: &[String]) -> u8 {
     };
     let options = &args[1..];
     let allowed: &[&str] = match sub.as_str() {
-        "dbc" => &["--file", "--lenient"],
+        "dbc" => dbc::OPTIONS,
         "decode" => &["--log", "--format", "--regex", "--dbc", "--limit", "--out"],
         "timing" => timing::OPTIONS,
         "help" | "-h" | "--help" => {
@@ -79,8 +83,8 @@ fn run(args: &[String]) -> u8 {
             eprintln!("{sub}: unknown option '{key}'\n{USAGE}");
             return 2;
         }
-        if sub == "timing" && options.iter().filter(|v| *v == key).count() > 1 {
-            eprintln!("timing: repeated option '{key}'");
+        if matches!(sub.as_str(), "timing" | "dbc") && options.iter().filter(|v| *v == key).count() > 1 {
+            eprintln!("{sub}: repeated option '{key}'");
             return 2;
         }
         if !matches!(key.as_str(), "--lenient" | "--check") && iter.next().is_none_or(|v| v.starts_with("--")) {
@@ -89,7 +93,7 @@ fn run(args: &[String]) -> u8 {
         }
     }
     match sub.as_str() {
-        "dbc" => cmd_dbc(options),
+        "dbc" => dbc::run(options),
         "timing" => timing::run(options),
         _ => cmd_decode(options),
     }
@@ -107,35 +111,6 @@ fn has(args: &[String], name: &str) -> bool {
 fn load_db(path: &str) -> Option<Database> {
     let src = std::fs::read_to_string(path).map_err(|e| eprintln!("cannot read {path}: {e}")).ok()?;
     Some(parse_lenient(&src).database)
-}
-
-fn cmd_dbc(args: &[String]) -> u8 {
-    let Some(path) = flag(args, "--file") else {
-        eprintln!("dbc: --file PATH is required\n{USAGE}");
-        return 2;
-    };
-    let Ok(text) = std::fs::read_to_string(path) else {
-        eprintln!("dbc: cannot read {path}");
-        return 1;
-    };
-
-    let (db, errors) = if has(args, "--lenient") {
-        let outcome = parse_lenient(&text);
-        let n = outcome.errors.len();
-        (outcome.database, n)
-    } else {
-        match parse(&text) {
-            Ok(db) => (db, 0usize),
-            Err(e) => {
-                eprintln!("dbc: {e}");
-                return 1;
-            }
-        }
-    };
-
-    let signals: usize = db.messages.iter().map(|m| m.signals.len()).sum();
-    println!("{{\"messages\":{},\"signals\":{},\"errors\":{}}}", db.messages.len(), signals, errors);
-    0
 }
 
 fn cmd_decode(args: &[String]) -> u8 {

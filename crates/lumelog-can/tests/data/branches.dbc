@@ -1,0 +1,8 @@
+BO_ 291 Mix: 2 ECU
+ SG_ Speed m0 : 8|8@1+ (1,0) [0|255] "rpm" ECU
+ SG_ Speed m1 : 15|8@0+ (2,0) [0|510] "rpm" ECU
+ SG_ Mode M : 0|1@1+ (1,0) [0|1] "" ECU
+VAL_ 291 Mode 0 "Stop" 1 "Go" ;
+BO_ 2147483939 Ext: 2 ECU
+ SG_ Mode : 7|16@0- (1,0) [-32768|32767] "" ECU
+VAL_ 2147483939 Mode -32768 "Low" 32767 "High" ;

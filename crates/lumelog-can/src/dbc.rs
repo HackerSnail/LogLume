@@ -2,6 +2,7 @@
 //! this module holds only the shared types for the rest of the crate and, later,
 //! the IPC layer.
 
+pub mod check;
 pub mod parse;
 pub use parse::{parse, parse_lenient, parse_lenient_with_lines, MessageLines, ParseOutcome, SignalSource};
 

@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-28 — DBC 结构检查、原文冲突行与命令行验收报告
+
+**Files:** `crates/lumelog-can/src/{dbc,dbc/check,bin/lumelog-can,bin/dbc/mod}.rs`、`crates/lumelog-can/tests/dbc_check.rs`、`tests/data/{branches,structure}.dbc`、`README.md`、`docs/features.md`。
+**Why:** 文件能导入仍可能存在永远无法解码的分支、共用位、重复报文和失效枚举。增加只读检查，按帧格式与实际复用关系检查载荷布局、选择器、声明范围、比例和整数 / IEEE 枚举可达性。`dbc --check` 以 JSONL 或 CSV 合并语法和结构诊断，提供当前与关联行，限制明细不影响总数和失败退出码，保留原有统计模式。
+**验证:** `cargo test --locked -p lumelog-can --test dbc_check` 7 通过，含按单位置 1 解码的随机重叠对拍。`cargo test --locked --workspace` 820 通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings` 通过。`cargo build --locked --release -p lumelog-can --bin lumelog-can` 后，5 万条带枚举报文检查用时 249 ms，5 万互斥分支 95 ms，无问题。改成全与选择器重叠后 `--limit 1` 显示 1 项并统计 50000 项，返回 3。逐字段核对 JSONL 与 CSV 16 条，输出管道提前关闭返回 1。
+
 ## 2026-12-28 — 精确筛选浮点枚举代码并定位未定义读数
 
 **Files:** `crates/lumelog-can/src/{frame,decode,bin/lumelog-can}.rs`、`app/src-tauri/src/{dto,can_export}.rs`、`app/frontend/src/{ipc,canfields,canfilter,canpanel,main,dbc-browser,dbc-detail,dbc-model,can-trace-data,can-trace-export}.ts`、`{canfilter,canpanel,dbc-model,can-trace-export}.test.ts`、`README.md`、`docs/features.md`。
