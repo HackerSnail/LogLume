@@ -35,9 +35,15 @@ export class CanFilterBar {
     ]), this.more, clear);
     const signal = document.createElement("span");
     signal.className = "can-field-group";
-    signal.append(this.input("signalName", "信号名称", "信号名称"),
-      this.select("signalOp", "信号比较方式", [">", "<", ">=", "<=", "=="].map((s) => [s, s])),
+    const signalKind = this.select("signalKind", "信号条件", [
+      ["physical", "物理值"], ["raw", "原始值"], ["enum", "枚举"],
+      ["present", "有此信号"], ["missing", "缺少信号"],
+    ]);
+    signalKind.addEventListener("change", () => this.syncSignal());
+    signal.append(this.input("signalName", "信号名称", "信号名称"), signalKind,
+      this.select("signalOp", "信号比较方式", [">", "<", ">=", "<=", "==", "!="].map((s) => [s, s])),
       this.input("signalValue", "信号值", "值"));
+    this.syncSignal();
     const time = document.createElement("span");
     time.className = "can-field-group";
     time.append("时间 (ms)", this.input("timeFromMs", "起始时间（毫秒）", "起"), "–",
@@ -87,9 +93,32 @@ export class CanFilterBar {
     this.more.setAttribute("aria-expanded", String(visible));
   }
 
+  private syncSignal(): void {
+    const mode = this.fields.get("signalKind")!.value;
+    const op = this.fields.get("signalOp") as HTMLSelectElement;
+    const input = this.fields.get("signalValue") as HTMLInputElement;
+    const binary = mode === "enum";
+    const presence = mode === "present" || mode === "missing";
+    for (const option of op.options) {
+      option.disabled = option.hidden = binary && !["==", "!="].includes(option.value);
+    }
+    if (binary && !["==", "!="].includes(op.value)) op.value = "==";
+    op.hidden = input.hidden = presence;
+    input.placeholder = mode === "raw" ? "整数 / 0x" : binary ? "枚举文本" : "值";
+    input.title = mode === "raw" ? "精确原始整数，支持十进制和 0x 十六进制"
+      : binary ? "枚举文本完全匹配，区分大小写和空格" : "双精度物理值";
+    input.classList.toggle("can-wide-value", mode === "raw" || binary);
+  }
+
+  showSignal(): void {
+    this.showExtra(true);
+    this.fields.get("signalName")!.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }
+
   private updateState(): void {
     const active = Array.from(this.fields.values()).some((el) =>
-      this.extra.contains(el) && el.name !== "signalOp" && el.value.trim() !== "");
+      this.extra.contains(el) && !el.hidden && el.name !== "signalKind" &&
+      el.name !== "signalOp" && el.value.trim() !== "");
     this.more.classList.toggle("has-filter", active);
     this.more.textContent = active ? "更多筛选 · 已选" : "更多筛选";
     this.error.hidden = true;
@@ -119,12 +148,17 @@ export class CanFilterBar {
   restore(f: CanFilter = {}): void {
     for (const [key, el] of this.fields) {
       const value = f[key as keyof CanFilter];
-      if (key === "signalOp") el.value = f.signalOp ?? ">";
+      const presence = f.signalOp === "present" || f.signalOp === "missing";
+      if (key === "signalOp") el.value = presence ? ">" : f.signalOp ?? ">";
+      else if (key === "signalKind") el.value = presence ? f.signalOp! :
+        f.signalRaw !== undefined ? "raw" : f.signalEnum !== undefined ? "enum" : "physical";
+      else if (key === "signalValue") el.value = f.signalRaw ?? f.signalEnum ?? String(f.signalValue ?? "");
       else if (value === undefined) el.value = "";
       else if (key === "extended") el.value = value ? "extended" : "standard";
       else if (key === "idFrom" || key === "idTo") el.value = "0x" + Number(value).toString(16).toUpperCase();
       else el.value = String(value);
     }
+    this.syncSignal();
     this.updateState();
   }
 }

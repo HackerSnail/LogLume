@@ -253,6 +253,45 @@ pub fn export_can<W: Write>(
     export_frames(&mut *src, dbc, filter, writer, on_progress, cancel, wide)
 }
 
+fn matches_signal(frame: &FrameJson, f: &CanFilterJson) -> bool {
+    let (Some(name), Some(op)) = (&f.signal_name, f.signal_op) else {
+        return true;
+    };
+    let hit = frame.signals.iter().find(|s| &s.name == name);
+    let Some(signal) = hit else {
+        return op == SignalOp::Missing;
+    };
+    if matches!(op, SignalOp::Present | SignalOp::Missing) {
+        return op == SignalOp::Present;
+    }
+    if let Some(label) = &f.signal_enum {
+        return signal.enum_text.as_ref().is_some_and(|text| match op {
+            SignalOp::Eq => text == label,
+            SignalOp::Ne => text != label,
+            _ => false,
+        });
+    }
+    let (order, equal) = if let Some(raw) = f.signal_raw {
+        (signal.raw.cmp(&raw.0), signal.raw == raw.0)
+    } else if let Some(limit) = f.signal_value.filter(|_| signal.physical.is_finite()) {
+        let Some(order) = signal.physical.partial_cmp(&limit) else {
+            return false;
+        };
+        (order, signal.physical.to_bits() == limit.to_bits())
+    } else {
+        return false;
+    };
+    match op {
+        SignalOp::Gt => order.is_gt(),
+        SignalOp::Lt => order.is_lt(),
+        SignalOp::Ge => order.is_ge(),
+        SignalOp::Le => order.is_le(),
+        SignalOp::Eq => equal,
+        SignalOp::Ne => !equal,
+        SignalOp::Present | SignalOp::Missing => unreachable!(),
+    }
+}
+
 /// True iff `fj` satisfies every active axis of `f` (AND), matching
 /// `canfilter.ts`'s `applyCanFilter` exactly — including `Object.is` float
 /// equality for finite values. Non-finite measurements are null on the wire.
@@ -293,22 +332,8 @@ pub fn frame_matches(fj: &FrameJson, f: &CanFilterJson) -> bool {
             return false;
         }
     }
-    // Signal condition: active only when name + op + value are all present.
-    if let (Some(sig), Some(op), Some(val)) = (&f.signal_name, f.signal_op, f.signal_value) {
-        let physical = match fj.signals.iter().find(|s| &s.name == sig) {
-            Some(s) if s.physical.is_finite() => s.physical,
-            _ => return false, // missing or overflowed measurement
-        };
-        let ok = match op {
-            SignalOp::Gt => physical > val,
-            SignalOp::Lt => physical < val,
-            SignalOp::Ge => physical >= val,
-            SignalOp::Le => physical <= val,
-            SignalOp::Eq => physical.to_bits() == val.to_bits(),
-        };
-        if !ok {
-            return false;
-        }
+    if !matches_signal(fj, f) {
+        return false;
     }
     // Time window: if either bound is set, frames without a timestamp drop out.
     if f.time_from_ms.is_some() || f.time_to_ms.is_some() {
@@ -628,6 +653,93 @@ mod tests {
             assert_eq!(stats.scanned, 6);
             assert!(!body.contains("ADEADB"));
             assert!(body.contains("FFDEADAA"));
+        }
+    }
+
+    #[test]
+    fn raw_limits_round_trip_as_strings_and_reject_rounded_or_invalid_numbers() {
+        for value in ["-9223372036854775808", "0", "9007199254740993", "18446744073709551615"] {
+            let json = serde_json::json!({ "signalRaw": value });
+            let filter: CanFilterJson = serde_json::from_value(json.clone()).unwrap();
+            assert_eq!(serde_json::to_value(filter).unwrap(), json);
+        }
+        for input in [r#""18446744073709551616""#, r#""-9223372036854775809""#, r#""1.5""#, "100"] {
+            let json = format!(r#"{{"signalRaw":{input}}}"#);
+            assert!(serde_json::from_str::<CanFilterJson>(&json).is_err());
+        }
+    }
+
+    #[test]
+    fn signal_predicates_preserve_integer_order_and_require_decoded_values() {
+        let mut row = frame(1, Some("M"), None, vec![sig("X", f64::INFINITY)]);
+        let mut filter: CanFilterJson = serde_json::from_str(
+            r#"{"signalName":"X","signalRaw":"9007199254740993","signalOp":">="}"#,
+        ).unwrap();
+        for (op, matches) in [
+            (SignalOp::Eq, [false, true, false]),
+            (SignalOp::Ne, [true, false, true]),
+            (SignalOp::Le, [true, true, false]),
+            (SignalOp::Lt, [true, false, false]),
+            (SignalOp::Ge, [false, true, true]),
+            (SignalOp::Gt, [false, false, true]),
+        ] {
+            filter.signal_op = Some(op);
+            for (i, yes) in matches.into_iter().enumerate() {
+                row.signals[0].raw = (1_i128 << 53) + i as i128;
+                assert_eq!(frame_matches(&row, &filter), yes);
+            }
+        }
+        filter.signal_raw = None;
+        filter.signal_enum = Some("Ready".into());
+        filter.signal_op = Some(SignalOp::Ne);
+        assert!(!frame_matches(&row, &filter));
+        row.signals[0].enum_text = Some("READY".into());
+        assert!(frame_matches(&row, &filter));
+        filter.signal_op = Some(SignalOp::Missing);
+        assert!(!frame_matches(&row, &filter));
+        row.signals.clear();
+        assert!(frame_matches(&row, &filter));
+        filter.signal_op = Some(SignalOp::Present);
+        assert!(!frame_matches(&row, &filter));
+    }
+
+    #[test]
+    fn exact_raw_enum_and_presence_select_the_same_csv_and_jsonl_lines() {
+        let (_k, arc) = doc_arc(concat!(
+            "can0 123#0000000000002000\ncan0 123#0100000000002000\n",
+            "can0 123#FFFFFFFFFFFFFFFF\ncan0 123#00\ncan0 123#R8\n",
+        ));
+        let db = lumelog_can::dbc::parse(include_str!(
+            "../../../crates/lumelog-can/tests/data/integers.dbc"
+        )).unwrap();
+        for (clause, expected) in [
+            (r#""signalOp":"==","signalRaw":"9007199254740993""#, vec![2]),
+            (r#""signalOp":">=","signalRaw":"18446744073709551615""#, vec![3]),
+            (r#""signalOp":"==","signalEnum":"Maximum""#, vec![3]),
+            (r#""signalOp":"!=","signalEnum":"Maximum""#, vec![]),
+            (r#""signalOp":"present""#, vec![1, 2, 3]),
+            (r#""signalOp":"missing""#, vec![4, 5]),
+        ] {
+            let json = format!(r#"{{"signalName":"Full",{clause}}}"#);
+            let filter: CanFilterJson = serde_json::from_str(&json).unwrap();
+            for wide in [true, false] {
+                let mut out = Vec::new();
+                let stats = export_can(
+                    &mut disk(&arc), Some(&db), "candump", &None, &filter, &mut out,
+                    &mut |_| {}, &|| false, wide,
+                );
+                assert!(!stats.errored && !stats.cancelled);
+                assert_eq!(stats.scanned, 5);
+                let body = String::from_utf8(out).unwrap();
+                let lines: Vec<u64> = body.lines().skip(usize::from(wide)).map(|line| {
+                    if wide {
+                        line.split(',').next().unwrap().parse().unwrap()
+                    } else {
+                        serde_json::from_str::<serde_json::Value>(line).unwrap()["lineNumber"].as_u64().unwrap()
+                    }
+                }).collect();
+                assert_eq!(lines, expected, "{clause} csv={wide}");
+            }
         }
     }
 

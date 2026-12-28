@@ -134,6 +134,28 @@ describe("CAN frames and statistics", () => {
     panel.destroy();
   });
 
+  it("binds signal actions to their source and drops stale comparisons before replacing a filter", async () => {
+    const { panel, store, host, key, opts } = setup();
+    const signal = { name: "Counter", raw: 2 ** 64, rawExact: "18446744073709551615", physical: 1,
+      enumText: "RUN", unit: "" };
+    store.push([{ ...frame(8), signals: [signal] }]);
+    panel.setFilter({ signalName: "Counter", signalOp: "==", signalValue: 1, dataHex: "DE" });
+    await new Promise(requestAnimationFrame);
+    key(" ");
+    await new Promise(requestAnimationFrame);
+    const commands = panel.signalActions(host.querySelector<HTMLElement>(".can-signals td")!);
+    expect(commands.map(x => x.label)).toContain("同组 · 原始值相同");
+    commands.find(x => x.label.endsWith("原始值相同"))!.run();
+    expect(opts.onFilterChange).toHaveBeenLastCalledWith({
+      idFrom: 0x108, idTo: 0x108, frameKind: "classic", channel: 1, extended: false, dataHex: "DE",
+      signalName: "Counter", signalRaw: "18446744073709551615", signalOp: "==",
+    });
+    panel.attachStore(new FrameStore());
+    commands.find(x => x.label.endsWith("枚举相同"))!.run();
+    expect(opts.onFilterChange).toHaveBeenCalledTimes(1);
+    panel.destroy();
+  });
+
   it("copies all groups, drills down and restores the original filter", async () => {
     const { panel, host, button, opts } = setup();
     panel.setFilter({ dataHex: "DE" });
@@ -185,6 +207,36 @@ describe("CAN frames and statistics", () => {
     expect(host.querySelector(".can-row")!.getAttribute("data-line-number")).toBe("43");
     panel.destroy();
   });
+});
+
+it("restores raw, enum, presence and physical controls without leaking old values or operators", () => {
+  const apply = vi.fn();
+  const bar = new CanFilterBar(apply);
+  const get = (name: string) => bar.element.querySelector<HTMLInputElement>("[name=" + name + "]")!;
+  bar.restore({ signalName: "Mode", signalRaw: "18446744073709551615", signalOp: ">=" });
+  expect(get("signalKind").value).toBe("raw");
+  expect(get("signalValue").value).toBe("18446744073709551615");
+  expect(bar.commit()).toBe(true);
+  expect(apply).toHaveBeenLastCalledWith({ signalName: "Mode", signalRaw: "18446744073709551615", signalOp: ">=" });
+  get("signalValue").value = " RUN ";
+  get("signalKind").value = "enum";
+  get("signalKind").dispatchEvent(new Event("change", { bubbles: true }));
+  expect(get("signalOp").value).toBe("==");
+  expect(apply).toHaveBeenLastCalledWith({ signalName: "Mode", signalEnum: " RUN ", signalOp: "==" });
+  bar.restore({ signalName: "Mode", signalEnum: "RUN", signalOp: "!=" });
+  expect(get("signalOp").value).toBe("!=");
+  expect(get("signalKind").value).toBe("enum");
+  expect(get("signalValue").value).toBe("RUN");
+  bar.restore({ signalName: "Mode", signalOp: "missing" });
+  expect(get("signalValue").hidden && get("signalOp").hidden).toBe(true);
+  bar.commit();
+  expect(apply).toHaveBeenLastCalledWith({ signalName: "Mode", signalOp: "missing" });
+  bar.restore();
+  expect(get("signalKind").value).toBe("physical");
+  expect(get("signalOp").value).toBe(">");
+  expect(get("signalValue").hidden).toBe(false);
+  expect(get("signalValue").value).toBe("");
+  expect(bar.element.querySelector(".has-filter")).toBeNull();
 });
 
 it("blocks invalid export drafts, focuses their field and restores valid advanced conditions", () => {

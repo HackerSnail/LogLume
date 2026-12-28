@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { applyCanFilter, frameMatches, groupFilter, parseCanFilter, type CanFilter } from "./canfilter";
+import { applyCanFilter, frameMatches, groupFilter, parseCanFilter, signalInteger, type CanFilter } from "./canfilter";
 import type { FrameJson, SignalValueJson } from "./ipc";
 
 // Fixed frames covering the filter's axes: an in-range/EngineData frame with a
@@ -88,6 +88,60 @@ describe("applyCanFilter (spec §7.4 view filter)", () => {
     const f: CanFilter = { idFrom: 0x100, signalName: "Speed", signalOp: ">", signalValue: 0 };
     applyCanFilter(FRAMES, f);
     expect(FRAMES).toEqual(before);
+  });
+});
+
+describe("exact DBC signal comparisons", () => {
+  it("accepts signed decimal and signed hexadecimal within the union of i64 and u64", () => {
+    expect(signalInteger(" +00001 ")).toBe("1");
+    expect(signalInteger("-0x0")).toBe("0");
+    expect(signalInteger("0XFFFFFFFFFFFFFFFF")).toBe("18446744073709551615");
+    expect(signalInteger("-0x8000000000000000")).toBe("-9223372036854775808");
+    for (const invalid of ["-", "+", "0x", "1.2", "1e2", "1 2", "0x123junk", "0b01", "0x10000000000000000",
+      "-9223372036854775809", "18446744073709551616", "9".repeat(500)]) {
+      expect(signalInteger(invalid)).toBeUndefined();
+      expect(parseCanFilter({ signalName: "S", signalKind: "raw", signalValue: invalid }))
+        .toMatchObject({ field: "signalValue" });
+    }
+    expect(parseCanFilter({ signalName: "S", signalKind: "raw", signalValue: "-0x7F", signalOp: "<=" }))
+      .toEqual({ filter: { signalName: "S", signalRaw: "-127", signalOp: "<=" } });
+  });
+
+  it("orders raw integers exactly even for adjacent values that share the same physical double", () => {
+    const cases = [-(1n << 63n), -(1n << 53n) - 1n, -100n, -11n, -3n, 0n, 1n, 2n, 10n, 1n << 53n,
+      (1n << 53n) + 1n, (1n << 64n) - 1n];
+    for (const actual of cases) {
+      const signal = { name: "Counter", raw: Number(actual), unit: "", physical: null,
+        rawExact: Number.isSafeInteger(Number(actual)) ? undefined : String(actual) };
+      const row = frame({ signals: [signal] });
+      for (const limit of cases) {
+        const comparisons = { "==": actual === limit, "!=": actual !== limit, ">": actual > limit,
+          "<": actual < limit, ">=": actual >= limit, "<=": actual <= limit };
+        for (const op of Object.keys(comparisons) as (keyof typeof comparisons)[]) {
+          expect(frameMatches(row, { signalName: signal.name, signalRaw: String(limit), signalOp: op }))
+            .toBe(comparisons[op]);
+        }
+      }
+    }
+  });
+
+  it("preserves enum spaces, never counts an absent enum as unequal, and checks decoded presence", () => {
+    const row = frame({ signals: [{ ...sig("Motor", 0), enumText: " Ready " }, sig("V", 1)] });
+    expect(parseCanFilter({ signalName: "Motor", signalKind: "enum", signalValue: " Ready " }))
+      .toEqual({ filter: { signalName: "Motor", signalOp: "==", signalEnum: " Ready " } });
+    expect(parseCanFilter({ signalName: "Motor", signalKind: "enum", signalOp: ">", signalValue: "Ready" }))
+      .toMatchObject({ field: "signalOp" });
+    expect(frameMatches(row, { signalName: "Motor", signalEnum: " Ready ", signalOp: "==" })).toBe(true);
+    expect(frameMatches(row, { signalName: "Motor", signalEnum: "ready", signalOp: "!=" })).toBe(true);
+    expect(frameMatches(row, { signalName: "V", signalEnum: "Ready", signalOp: "!=" })).toBe(false);
+    expect(frameMatches(row, { signalName: "Absent", signalEnum: "Ready", signalOp: "!=" })).toBe(false);
+    expect(frameMatches(row, { signalName: "V", signalValue: 4, signalOp: "!=" })).toBe(true);
+    expect(frameMatches(row, { signalName: "V", signalOp: "present" })).toBe(true);
+    expect(frameMatches(row, { signalName: "V", signalOp: "missing" })).toBe(false);
+    expect(frameMatches(row, { signalName: "Absent", signalOp: "missing" })).toBe(true);
+    expect(parseCanFilter({ signalKind: "present" })).toMatchObject({ field: "signalName" });
+    expect(parseCanFilter({ signalKind: "missing", signalName: "Motor", signalValue: "stale" }))
+      .toEqual({ filter: { signalName: "Motor", signalOp: "missing" } });
   });
 });
 

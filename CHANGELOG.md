@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-28 — CAN 精确原始值、枚举与信号有无筛选，支持右键同组排查
+
+**Files:** `app/frontend/src/{canfields,canfilter,canfilter.test,canpanel,canpanel.test,main}.ts`、`app/frontend/src/styles.css`、`app/src-tauri/src/{can_export,dto}.rs`、`README.md`、`docs/features.md`。
+**Why:** 相邻 64 位计数值可能变成相同的双精度读数。新增十进制 / 十六进制原始整数精确比较、枚举相等 / 不等、信号有无和物理值不等筛选。按实际解码结果识别短载荷与未激活的复用分支，枚举缺失时不参与不等比较。右键可在同组内直接带入条件，保留时间窗和数据字节，拒绝使用过期菜单。导出时解析一次原始整数阈值。
+**验证:** `cargo test --locked --workspace` 757 项通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings`、`npm --prefix app/frontend run build` 通过。首次前端并发全测发现数值校验焦点回归和 3 项超时，修复后 `vitest run --maxWorkers=3 --minWorkers=1` 88 个文件、706 项通过。`canfilter` 对照 BigInt 测试六种比较，`can_export` 核对 CSV / JSONL 行号。隔离 Windows WebView2 实测 7 组条件，区分 9007199254740992 与 9007199254740993，右键、枚举、缺失、最小有符号值与最大无符号值均与桌面 JSONL 逐行一致。越界值阻止导出并保留上次结果，文件对话框使用测试路径。
+
 ## 2026-12-28 — CAN 无符号 64 位原始值、精确枚举和溢出筛选
 
 **Files:** `crates/lumelog-can/src/{bin/lumelog-can,dbc,dbc/parse,decode,frame}.rs`、`crates/lumelog-can/tests/{integers.rs,data/integers.dbc}`、`app/src-tauri/src/{can_export,dto}.rs`、`app/frontend/src/{canfilter,canfilter.test,canpanel,canpanel.test,ipc}.ts`、`README.md`、`docs/features.md`。

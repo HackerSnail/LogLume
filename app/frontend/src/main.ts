@@ -1127,7 +1127,8 @@ function openTableContextMenu(e: MouseEvent): void {
       run: () => copyText(rowText, "已复制整行"),
     },
   ];
-  if (!viewer) rows.push("sep", {
+  if (signalCell && canPanel) rows.push("sep", ...canPanel.signalActions(signalCell));
+  if (!viewer && !signalCell) rows.push("sep", {
     label: "在日志中定位",
     icon: "i-target",
     disabled: !row || summary || !Number.isInteger(lineNumber) || blfView !== null,
@@ -2563,6 +2564,7 @@ function ensurePanel(): void {
     onFilterChange: (filter) => {
       saveCanFilter(filter);
       restoreFilterInputs(filter);
+      if (filter.signalName) canFields?.showSignal();
     },
     onCopy: copyText,
     onError: (e) => toastMsg(e),

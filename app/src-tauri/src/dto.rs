@@ -314,6 +314,36 @@ pub enum SignalOp {
     Le,
     #[serde(rename = "==")]
     Eq,
+    #[serde(rename = "!=")]
+    Ne,
+    #[serde(rename = "present")]
+    Present,
+    #[serde(rename = "missing")]
+    Missing,
+}
+
+/// The UI sends a normalized decimal string. Parse once when receiving the
+/// export request, so threshold checks never convert a 64-bit value to f64.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct RawLimit(pub i128);
+
+impl TryFrom<String> for RawLimit {
+    type Error = &'static str;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        text.parse::<i128>()
+            .ok()
+            .filter(|v| (i64::MIN as i128..=u64::MAX as i128).contains(v))
+            .map(Self)
+            .ok_or("invalid 64-bit CAN raw limit")
+    }
+}
+
+impl From<RawLimit> for String {
+    fn from(limit: RawLimit) -> Self {
+        limit.0.to_string()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -365,6 +395,10 @@ pub struct CanFilterJson {
     pub signal_op: Option<SignalOp>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub signal_value: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub signal_raw: Option<RawLimit>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub signal_enum: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub time_from_ms: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -192,6 +192,8 @@ CSV 和 TSV 自动发现全文字段，使用正则、显式选列或导出 JSON
 
 `--tail` 按文件编码读取最后几行，保留实际空行。CAN 命令逐行读取 UTF-8 文件或标准输入，默认预览 20 帧。指定 `--out jsonl` 或 `--out csv` 后默认输出全部帧，也可以用 `--limit` 限制输出。设为 0 时只做统计，CSV 仍保留表头。统计始终覆盖整份输入，写在 JSONL 最后一行或 CSV 的标准错误流中。
 
+桌面报文面板的“更多筛选”可按物理值、原始整数（如 `0xFFFFFFFFFFFFFFFF`）、枚举文本或信号有无筛选。也可展开帧后右键信号，直接查看同组中原始值或枚举相同的帧。
+
 CAN JSONL 的 `raw` 保留完整 64 位整数。若用 JavaScript 读取，超出安全整数范围时请取命令行的 `raw_exact` 或桌面导出的 `rawExact`。命令行另给出命中的 `enum_text`。物理值按双精度计算，溢出时 JSON 为 `null`，桌面 CSV 对应单元格留空。
 
 ### 快捷键
@@ -430,6 +432,8 @@ By default the command prints JSON counts. `matched` counts direct hits and `sel
 Repeat `--where "column:operator:value"` to require all conditions. Use a one-based column or `*` for any cell. Operators include `contains`, `excludes`, `equals`, `regex`, `not-regex`, `empty`, `nonempty` and numeric `lt/le/gt/ge/eq`. Omit the value for empty checks. Sorting preserves long integer precision and original order for ties, with blanks last. Use `--text-sort` for lexical order. `--columns 3,1` selects and reorders fields. `--out` exports all matches as CSV or TSV by extension or `--format`. Output uses UTF-8 and CRLF. Add `--no-bom` to omit the BOM and `--overwrite` to replace an existing output. Each record can contain up to 4,096 fields and 16 MiB of source bytes. Sort keys are limited to 256 MiB.
 
 `--tail` preserves blank records and uses the file's encoding. The CAN decoder streams UTF-8 files or stdin and previews 20 frames by default. With `--out jsonl` or `--out csv`, it prints all frames unless you set `--limit`. A zero limit skips frame output and keeps the CSV header. Totals cover the entire input and appear on the final JSONL line or on stderr for CSV.
+
+In the desktop CAN panel, expand the filters to match physical measurements, exact integer values such as `0xFFFFFFFFFFFFFFFF`, enum labels or signal presence. Right-click a decoded signal to find matching frames on the same channel with the same ID, format and frame type.
 
 CAN JSONL preserves 64-bit integers in `raw`. When reading JSON in JavaScript, use the optional decimal string `raw_exact` (CLI) or `rawExact` (desktop) for values outside the safe integer range. The CLI also includes matching `enum_text` labels. Physical values use double precision. Overflow produces `null` in JSON and an empty field in desktop CSV.
 

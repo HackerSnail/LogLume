@@ -23,10 +23,13 @@ export interface CanFilter {
   idTo?: number;
   /** Exact message name (frames without a `msgName` are dropped when set). */
   msgName?: string;
-  /** Signal condition: only active together with `signalOp` + `signalValue`. */
+  /** Presence checks need just a name. Comparisons have exactly one operand. */
   signalName?: string;
-  signalOp?: ">" | "<" | ">=" | "<=" | "==";
+  signalOp?: ">" | "<" | ">=" | "<=" | "==" | "!=" | "present" | "missing";
   signalValue?: number;
+  /** Canonical decimal across the IPC boundary, including unsigned 64-bit values. */
+  signalRaw?: string;
+  signalEnum?: string;
   /** Inclusive time window on `timestampMs` (frames without one are dropped). */
   timeFromMs?: number;
   timeToMs?: number;
@@ -46,24 +49,53 @@ function matchesId(canId: number, f: CanFilter): boolean {
   return true;
 }
 
+/** Signed magnitude, including -0x80. Never round-trip a raw limit through Number. */
+export function signalInteger(text: string): string | undefined {
+  const m = /^([+-]?)(0x[0-9a-f]+|[0-9]+)$/i.exec(text.trim());
+  if (!m) return;
+  const hex = /^0x/i.test(m[2]);
+  const digits = m[2].slice(hex ? 2 : 0).replace(/^0+/, "") || "0";
+  if (digits.length > (hex ? 16 : 20)) return;
+  const n = BigInt(hex ? "0x" + digits : digits) * (m[1] === "-" ? -1n : 1n);
+  return n >= -(1n << 63n) && n < 1n << 64n ? String(n) : undefined;
+}
+
+/** Compare already-normalized decimal strings. Avoid a BigInt parse per frame. */
+function compareInteger(a: string, b: string): number {
+  if (a === b) return 0;
+  const negative = a.startsWith("-");
+  if (negative !== b.startsWith("-")) return negative ? -1 : 1;
+  return (negative ? -1 : 1) * ((a.length - b.length) || (a < b ? -1 : 1));
+}
+
 function matchesSignal(frame: FrameJson, f: CanFilter): boolean {
-  if (f.signalName === undefined || f.signalOp === undefined || f.signalValue === undefined) {
-    return true;
+  const { signalName, signalOp: op, signalRaw, signalEnum, signalValue } = f;
+  if (signalName === undefined || op === undefined) return true;
+  const hit = frame.signals.find(s => s.name === signalName);
+  if (op === "missing") return !hit;
+  if (!hit) return false;
+  if (op === "present") return true;
+  if (signalEnum !== undefined) {
+    if (hit.enumText === undefined) return false;
+    return op === "==" ? hit.enumText === signalEnum : op === "!=" && hit.enumText !== signalEnum;
   }
-  const hit = frame.signals.find((s) => s.name === f.signalName);
-  if (hit?.physical == null || !Number.isFinite(hit.physical)) return false;
-  switch (f.signalOp) {
-    case ">":
-      return hit.physical > f.signalValue;
-    case "<":
-      return hit.physical < f.signalValue;
-    case ">=":
-      return hit.physical >= f.signalValue;
-    case "<=":
-      return hit.physical <= f.signalValue;
-    case "==":
-      // Same bit-exact comparison as the exporter's SignalOp::Eq.
-      return Object.is(hit.physical, f.signalValue);
+  let order: number, equal: boolean;
+  if (signalRaw !== undefined) {
+    if (!hit.rawExact && !Number.isSafeInteger(hit.raw)) return false;
+    order = compareInteger(hit.rawExact ?? String(hit.raw), signalRaw);
+    equal = order === 0;
+  } else {
+    if (signalValue === undefined || hit.physical == null || !Number.isFinite(hit.physical)) return false;
+    order = hit.physical - signalValue;
+    equal = Object.is(hit.physical, signalValue);
+  }
+  switch (op) {
+    case ">": return order > 0;
+    case "<": return order < 0;
+    case ">=": return order >= 0;
+    case "<=": return order <= 0;
+    case "==": return equal;
+    case "!=": return !equal;
   }
 }
 
@@ -144,11 +176,11 @@ export function parseCanFilter(values: Record<string, string>): CanFilterResult 
     f.dataHex = bytes.join("").toUpperCase();
   }
   if (read("msgName")) f.msgName = read("msgName");
-  for (const field of ["signalValue", "timeFromMs", "timeToMs"] as const) {
+  for (const field of ["timeFromMs", "timeToMs"] as const) {
     if (!read(field)) continue;
     const n = Number(read(field));
     if (!Number.isFinite(n)) {
-      return { field, message: field === "signalValue" ? "信号值请填有效数字" : "时间请填毫秒数" };
+      return { field, message: "时间请填毫秒数" };
     }
     f[field] = n;
   }
@@ -156,16 +188,33 @@ export function parseCanFilter(values: Record<string, string>): CanFilterResult 
     return { field: "timeToMs", message: "结束时间不能早于起始时间" };
   }
   const name = read("signalName");
-  if (name || f.signalValue !== undefined) {
-    if (!name || f.signalValue === undefined) {
-      return { field: name ? "signalValue" : "signalName", message: "请同时填写信号名和比较值" };
-    }
-    f.signalName = name;
-    const op = read("signalOp") || ">";
-    if (op !== ">" && op !== "<" && op !== ">=" && op !== "<=" && op !== "==") {
-      return { field: "signalOp", message: "请选择信号比较方式" };
-    }
-    f.signalOp = op;
+  const mode = read("signalKind") || "physical";
+  const presence = mode === "present" || mode === "missing";
+  const value = mode === "enum" ? values.signalValue ?? "" : read("signalValue");
+  if (!name && !value && !presence) return { filter: f };
+  if (presence) {
+    if (!name) return { field: "signalName", message: "请填写信号名称" };
+    return { filter: { ...f, signalName: name, signalOp: mode } };
   }
+  if (!value) return { field: "signalValue", message: "请填写信号比较值" };
+  const op = read("signalOp") || (mode === "enum" ? "==" : ">");
+  if (op !== ">" && op !== "<" && op !== ">=" && op !== "<=" && op !== "==" && op !== "!=") {
+    return { field: "signalOp", message: "请选择信号比较方式" };
+  }
+  f.signalOp = op;
+  if (mode === "enum") {
+    if (op !== "==" && op !== "!=") return { field: "signalOp", message: "枚举仅支持相等或不等" };
+    f.signalEnum = value;
+  } else if (mode === "raw") {
+    const raw = signalInteger(value);
+    if (raw === undefined) return { field: "signalValue", message: "原始值请填 64 位整数，支持十进制或 0x 十六进制" };
+    f.signalRaw = raw;
+  } else {
+    const n = Number(value);
+    if (!Number.isFinite(n)) return { field: "signalValue", message: "信号值请填有效数字" };
+    f.signalValue = n;
+  }
+  if (!name) return { field: "signalName", message: "请填写信号名称" };
+  f.signalName = name;
   return { filter: f };
 }

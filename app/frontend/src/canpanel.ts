@@ -1,6 +1,7 @@
 // CAN frame and timing tables share a single virtual viewport. Source batches
 // are indexed once per filter, and scroll only rebuilds the visible slice.
-import type { FrameJson } from "./ipc";
+import type { FrameJson, SignalValueJson } from "./ipc";
+import type { CtxMenuItem } from "./contextmenu";
 import { VirtualScroll } from "./virtualscroll";
 import { groupFilter, sameCanFilter, type CanFilter } from "./canfilter";
 import {
@@ -97,6 +98,9 @@ export class CanPanel {
   private readonly spacer = div("can-spacer");
   private readonly rowsBox = div("can-rows");
   private readonly status = div("can-status");
+  private readonly signalRows = new WeakMap<Element, {
+    index: CanViewIndex; frame: FrameJson; signal: SignalValueJson;
+  }>();
   private readonly summaryButton: HTMLButtonElement;
   private readonly copyButton: HTMLButtonElement;
   private readonly timeButton: HTMLButtonElement;
@@ -181,6 +185,30 @@ export class CanPanel {
     this.changeFilter(groupFilter(this.filter, f));
     this.returnFilter = previous;
     this.resetViewport();
+  }
+
+  /** Bind menu commands to the actual decoded signal, even if a new batch
+   * redraws these virtual rows while the context menu is open. */
+  signalActions(cell: HTMLElement): CtxMenuItem[] {
+    const target = this.signalRows.get(cell.parentElement!);
+    if (!target) return [];
+    const { index, frame, signal } = target;
+    const choose = (condition: CanFilter) => () => {
+      if (index !== this.index || this.destroyed || this.store?.generation !== this.generation) return;
+      const filter = groupFilter(this.filter, frame);
+      delete filter.signalValue;
+      delete filter.signalRaw;
+      delete filter.signalEnum;
+      this.changeFilter({ ...filter, signalName: signal.name, ...condition });
+    };
+    return [
+      { label: "同组 · 原始值相同",
+        run: choose({ signalOp: "==", signalRaw: signal.rawExact ?? String(signal.raw) }) },
+      { label: "同组 · 枚举相同", disabled: !signal.enumText,
+        run: choose({ signalOp: "==", signalEnum: signal.enumText }) },
+      { label: "同组 · 有此信号", run: choose({ signalOp: "present" }) },
+      { label: "同组 · 缺少此信号", run: choose({ signalOp: "missing" }) },
+    ];
   }
 
   private resetViewport(): void {
@@ -392,6 +420,7 @@ export class CanPanel {
     const body = table.createTBody();
     for (const s of f.signals) {
       const row = body.insertRow();
+      this.signalRows.set(row, { index: this.index, frame: f, signal: s });
       for (const value of [s.name, s.rawExact ?? s.raw, s.physical ?? "—", s.enumText ?? "—", s.unit || "—"]) {
         row.insertCell().textContent = String(value);
       }

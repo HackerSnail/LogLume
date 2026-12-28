@@ -3732,7 +3732,8 @@ html[data-tauri-platform="mac"] .win-btns {
   font-family: var(--font-mono);
 }
 #can-dock input[name="channel"] { width: 48px; }
-#can-dock input[name="signalValue"] { width: 68px; }
+#can-dock input[name="signalValue"] { width: 90px; }
+#can-dock input.can-wide-value[name="signalValue"] { width: 23ch; }
 #can-dock input[name="dataHex"] { width: 108px; }
 #can-dock .can-extra { flex-wrap: wrap; }
 #can-dock .can-filter [aria-invalid] { border-color: var(--danger); }
