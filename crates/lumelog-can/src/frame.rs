@@ -28,6 +28,18 @@ pub struct Frame {
 }
 
 impl Frame {
+    /// Compact upper-case payload, with a single allocation for all bytes.
+    pub fn data_hex(&self) -> String {
+        const HEX: &[u8; 16] = b"0123456789ABCDEF";
+        let bytes = self.payload();
+        let mut s = String::with_capacity(bytes.len() * 2);
+        for &b in bytes {
+            s.push(HEX[usize::from(b >> 4)] as char);
+            s.push(HEX[usize::from(b & 15)] as char);
+        }
+        s
+    }
+
     /// RTR frames advertise a requested DLC, but contain no data bytes.
     /// Neither they nor error frames can be decoded as signal measurements.
     pub fn payload(&self) -> &[u8] {

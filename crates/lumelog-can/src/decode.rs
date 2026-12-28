@@ -102,18 +102,29 @@ fn signal_required_bytes(sig: &Signal) -> usize {
 /// A simple multiplexer selects by raw bits, before scaling or enum lookup.
 /// A missing, ambiguous or truncated selector cannot activate any branch.
 pub fn decode_signals(msg: &Message, data: &[u8]) -> Vec<SignalValue> {
+    indexed_signals(msg, data).map(|(_, value)| value).collect()
+}
+
+/// Keep each signal's position in the DBC through multiplexing and short
+/// payloads. Signal names alone cannot identify a column in a wide export.
+pub fn indexed_signals<'a>(
+    msg: &'a Message,
+    data: &'a [u8],
+) -> impl Iterator<Item = (usize, SignalValue)> + 'a {
     let mut selectors = msg.signals.iter().filter(|s| s.mux == Mux::Selector);
-    let active = selectors.next()
+    let active = selectors
+        .next()
         .filter(|s| selectors.next().is_none() && signal_required_bytes(s) <= data.len())
         .map(|s| extract_raw(data, s));
     msg.signals
         .iter()
-        .filter(|sig| match sig.mux {
+        .enumerate()
+        .filter(move |(_, sig)| match sig.mux {
             Mux::Indexed(n) => active == Some(u64::from(n)),
             Mux::Selector | Mux::NonMuxed => true,
         })
-        .filter(|sig| signal_required_bytes(sig) <= data.len())
-        .map(|sig| {
+        .filter(move |(_, sig)| signal_required_bytes(sig) <= data.len())
+        .map(move |(index, sig)| {
             let raw_u = extract_raw(data, sig);
             let raw_i = if sig.is_signed {
                 i128::from(raw_to_signed(raw_u, sig.length))
@@ -121,17 +132,22 @@ pub fn decode_signals(msg: &Message, data: &[u8]) -> Vec<SignalValue> {
                 i128::from(raw_u)
             };
             let physical = to_physical(raw_i, sig);
-            let enum_text =
-                sig.value_table.iter().find(|(v, _)| *v == raw_i).map(|(_, t)| t.clone());
-            SignalValue {
-                name: sig.name.clone(),
-                raw: raw_i,
-                physical,
-                enum_text,
-                unit: sig.unit.clone(),
-            }
+            let enum_text = sig
+                .value_table
+                .iter()
+                .find(|(v, _)| *v == raw_i)
+                .map(|(_, t)| t.clone());
+            (
+                index,
+                SignalValue {
+                    name: sig.name.clone(),
+                    raw: raw_i,
+                    physical,
+                    enum_text,
+                    unit: sig.unit.clone(),
+                },
+            )
         })
-        .collect()
 }
 
 #[cfg(test)]

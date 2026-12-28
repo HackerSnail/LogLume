@@ -215,6 +215,8 @@ CSV 和 TSV 自动发现全文字段，使用正则、显式选列或导出 JSON
 
 桌面报文面板的“更多筛选”可按物理值、原始整数（如 `0xFFFFFFFFFFFFFFFF`）、枚举文本或信号有无筛选。也可展开帧后右键信号，直接查看同组中原始值或枚举相同的帧。
 
+桌面 CAN 宽表 CSV 按 DBC 声明顺序输出物理值。`消息名.信号名` 重复时依次追加 `#2`、`#3`，未激活的复用信号和短帧中缺少的字段留空。细小的有效读数会保留六位小数以后的数字。需要原始位、帧标记或枚举时请选择 JSONL。
+
 CAN JSONL 的 `raw` 保留完整 64 位整数。若用 JavaScript 读取，超出安全整数范围时请取命令行的 `raw_exact` 或桌面导出的 `rawExact`。命令行另给出命中的 `enum_text`。物理值按双精度计算，溢出时 JSON 为 `null`，桌面 CSV 对应单元格留空。
 
 ### 快捷键
@@ -477,6 +479,8 @@ Use `kind` for `classic`, `fd`, `remote` (or `rtr`) and `error`. Flags `fd`, `br
 Use inclusive `--min-us` and `--max-us` bounds. Missing timestamps, reversals and out-of-range periods count as issues. `--events N` previews the first N issues and `--events all` prints all of them. Both scan the entire input. JSONL ends with group summaries and totals. `--out csv` prints group summaries by default, or just the events with `--events`. CSV totals go to stderr. `--check` exits with code 3 on any issue or if there are no measurable intervals in the selection. DLC changes and zero intervals are counted separately. A zero interval only fails a positive minimum.
 
 In the desktop CAN panel, expand the filters to match physical measurements, exact integer values such as `0xFFFFFFFFFFFFFFFF`, enum labels or signal presence. Right-click a decoded signal to find matching frames on the same channel with the same ID, format and frame type.
+
+Desktop CAN CSV exports use DBC declaration order for physical values. Duplicate `Message.Signal` headings gain `#2`, `#3` and so on. Inactive multiplexed signals and fields missing from a short frame stay empty. Small measurements can use more than six decimal places. Choose JSONL for raw values, frame flags and labels.
 
 CAN JSONL preserves 64-bit integers in `raw`. When reading JSON in JavaScript, use the optional decimal string `raw_exact` (CLI) or `rawExact` (desktop) for values outside the safe integer range. The CLI also includes matching `enum_text` labels. Physical values use double precision. Overflow produces `null` in JSON and an empty field in desktop CSV.
 

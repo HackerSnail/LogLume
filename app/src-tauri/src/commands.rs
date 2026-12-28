@@ -858,12 +858,14 @@ fn parse_frames(
     emit: &mut dyn FnMut(Vec<FrameJson>),
     cancelled: &dyn Fn() -> bool,
 ) -> (u64, u64) {
+    let messages = db.map(lumelog_can::dbc::Database::message_index);
     let mut batch: Vec<FrameJson> = Vec::new();
     while let Some(f) = src.next_frame() {
         if cancelled() {
             break;
         }
-        batch.push(frame_json(&f, db));
+        let msg = messages.as_ref().and_then(|index| index.lookup(&f)).map(|(_, m)| m);
+        batch.push(frame_json_with_message(&f, msg));
         if batch.len() >= PARSE_BATCH {
             emit(std::mem::take(&mut batch));
         }

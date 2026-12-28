@@ -291,6 +291,7 @@ fn write_frames(
     if csv {
         writeln!(writer, "line,ts,channel,id,dlc,data")?;
     }
+    let messages = dbc.filter(|_| !csv && limit != 0).map(Database::message_index);
     let mut printed = 0usize;
     while let Some(f) = src.next_frame() {
         if printed >= limit {
@@ -300,26 +301,23 @@ fn write_frames(
         if csv {
             writeln!(writer, "{}", frame_csv(&f))?;
         } else {
-            writeln!(writer, "{}", frame_json(&f, dbc.and_then(|db| db.message_for(&f))))?;
+            let msg = messages.as_ref().and_then(|index| index.lookup(&f)).map(|(_, m)| m);
+            writeln!(writer, "{}", frame_json(&f, msg))?;
         }
     }
     Ok(())
 }
 
-fn data_hex(f: &Frame) -> String {
-    f.payload().iter().map(|b| format!("{b:02X}")).collect()
-}
-
 fn frame_csv(f: &Frame) -> String {
     let ts = f.timestamp.map(|t| t.to_string()).unwrap_or_default();
-    format!("{},{},{},0x{:X},{},{}", f.line_number, ts, f.channel, f.can_id, f.dlc, data_hex(f))
+    format!("{},{},{},0x{:X},{},{}", f.line_number, ts, f.channel, f.can_id, f.dlc, f.data_hex())
 }
 
 fn frame_json(f: &Frame, msg: Option<&Message>) -> String {
     let ts = f.timestamp.map(|t| t.to_string()).unwrap_or_else(|| "null".to_string());
     let mut s = format!(
         "{{\"line\":{},\"ts\":{ts},\"channel\":{},\"id\":\"0x{:X}\",\"dlc\":{},\"data\":\"{}\"",
-        f.line_number, f.channel, f.can_id, f.dlc, data_hex(f)
+        f.line_number, f.channel, f.can_id, f.dlc, f.data_hex()
     );
     if let Some(m) = msg {
         let sigs: Vec<String> = decode_signals(m, f.payload())

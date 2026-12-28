@@ -1,4 +1,4 @@
-//! CAN view-filter predicate + (later) export text builders — spec §7.5 / §9,
+//! CAN view-filter predicate and streaming CSV / JSONL output — spec §7.5 / §9,
 //! M3 increment 3. `frame_matches` is a faithful port of the front-end
 //! `canfilter.ts` predicate and operates on the SAME `FrameJson` shape the panel
 //! renders, so backend export can never drift from what the user sees.
@@ -15,9 +15,9 @@ use lumelog_core::doc::DocFile;
 
 use crate::commands::build_frame_source;
 use crate::input::DocLines;
-use crate::dto::{frame_json, CanFilterJson, FrameJson, SignalOp};
+use crate::dto::{frame_json_with_message, CanFilterJson, FrameJson, SignalOp};
 
-/// Qualified signal-column header shared by the CSV builder and the column index.
+/// Keep the seven metadata columns ahead of DBC signals in declaration order.
 const CSV_META: [&str; 7] = [
     "lineNumber",
     "timestampMs",
@@ -28,106 +28,102 @@ const CSV_META: [&str; 7] = [
     "dataHex",
 ];
 
-/// Turn `(message, signals)` pairs into qualified `消息名.信号名` column names in
-/// order, de-duplicating exact repeats with a `#n` suffix. Pure + testable
-/// without constructing `Signal`s.
-pub(crate) fn qualified_columns(msgs: &[(String, Vec<String>)]) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for (msg, sigs) in msgs {
-        for s in sigs {
-            let mut name = format!("{msg}.{s}");
-            if out.contains(&name) {
-                let mut n = 2;
-                while out.contains(&format!("{name}#{n}")) {
-                    n += 1;
+/// A column is identified by its message position and original signal
+/// position, even if another message or mux branch uses the same label.
+struct WideCsv {
+    header: String,
+    starts: Vec<usize>,
+    /// A sparse row contains one comma before every signal cell. Empty runs
+    /// can be appended by slicing this string without materializing each cell.
+    commas: String,
+}
+
+impl WideCsv {
+    fn new(db: Option<&Database>) -> Self {
+        let mut header = CSV_META.join(",");
+        let mut starts = Vec::new();
+        let mut names = HashMap::<String, usize>::new();
+        let mut count = 0;
+        for m in db.into_iter().flat_map(|db| &db.messages) {
+            starts.push(count);
+            for sig in &m.signals {
+                let mut label = format!("{}.{}", m.name, sig.name);
+                lumelog_core::csv::spreadsheet_cell(&mut label);
+                // DBC identifiers cannot contain '#'. Count occurrences once
+                // so even a file with many repeated names takes linear time.
+                let n = names.entry(label.clone()).or_default();
+                *n += 1;
+                if *n > 1 {
+                    label.push_str(&format!("#{n}"));
                 }
-                name = format!("{name}#{n}");
+                header.push(',');
+                push_csv(&mut header, &label);
+                count += 1;
             }
-            out.push(name);
+        }
+        header.push_str("\r\n");
+        Self {
+            header,
+            starts,
+            commas: ",".repeat(count),
         }
     }
-    out
-}
 
-/// Signal column names from an optional DBC (empty when none imported).
-pub fn db_signal_columns(db: Option<&Database>) -> Vec<String> {
-    let pairs: Vec<(String, Vec<String>)> = db
-        .map(|d| {
-            d.messages
-                .iter()
-                .map(|m| (m.name.clone(), m.signals.iter().map(|s| s.name.clone()).collect()))
-                .collect()
-        })
-        .unwrap_or_default();
-    qualified_columns(&pairs)
-}
-
-/// Wrap a field in CSV quotes only when needed; double embedded quotes.
-fn csv_escape(field: &str) -> String {
-    if field.contains([',', '"', '\n', '\r']) {
-        format!("\"{}\"", field.replace('"', "\"\""))
-    } else {
-        field.to_string()
+    fn row(&self, fj: &FrameJson, message: Option<usize>, out: &mut String) {
+        use std::fmt::Write as _;
+        out.clear();
+        let ts = fj.timestamp_ms.map(fmt_physical).unwrap_or_default();
+        write!(
+            out,
+            "{},{ts},{},{},",
+            fj.line_number, fj.channel, fj.can_id_hex
+        )
+        .unwrap();
+        if let Some(name) = &fj.msg_name {
+            let mut text = name.clone();
+            lumelog_core::csv::spreadsheet_cell(&mut text);
+            push_csv(out, &text);
+        }
+        write!(out, ",{},", fj.dlc).unwrap();
+        push_csv(out, &fj.data_hex);
+        let mut written = 0;
+        if let Some(i) = message {
+            let start = self.starts[i];
+            for s in &fj.signals {
+                // indexed_signals yields only active, complete signals, in
+                // ascending declaration order. Gaps remain empty cells.
+                let next = start + s.dbc_index + 1;
+                out.push_str(&self.commas[written..next]);
+                out.push_str(&fmt_physical(s.physical));
+                written = next;
+            }
+        }
+        out.push_str(&self.commas[written..]);
+        out.push_str("\r\n");
     }
 }
 
-/// Stable ASCII float rendering for physical values: `{:.6}` then trailing zeros
-/// (and a lone trailing `.`) trimmed. Non-finite -> empty string.
+fn push_csv(out: &mut String, field: &str) {
+    if field.contains([',', '"', '\n', '\r']) {
+        out.push('"');
+        out.push_str(&field.replace('"', "\"\""));
+        out.push('"');
+    } else {
+        out.push_str(field);
+    }
+}
+
+/// Keep tidy six-place decimals when they differ only by a floating-point
+/// rounding step. Preserve finer measurements and tiny nonzero values.
 fn fmt_physical(v: f64) -> String {
     if !v.is_finite() {
         return String::new();
     }
-    let s = format!("{v:.6}");
-    let t = s.trim_end_matches('0').trim_end_matches('.');
-    t.to_string()
-}
-
-/// CSV header line: 7 meta columns + one per DBC signal, CRLF-terminated.
-pub fn csv_header(db: Option<&Database>) -> String {
-    let mut cells: Vec<String> = CSV_META.iter().map(|s| s.to_string()).collect();
-    cells.extend(db_signal_columns(db));
-    let line = cells
-        .iter()
-        .map(|c| csv_escape(c))
-        .collect::<Vec<_>>()
-        .join(",");
-    format!("{line}\r\n")
-}
-
-/// One CSV data row. `col_index` maps a qualified `消息名.信号名` to its column
-/// offset (0-based within the signal-column block); `ncols` is the total column
-/// count. Cells for signals the frame lacks stay empty. CRLF-terminated.
-pub fn csv_row(fj: &FrameJson, col_index: &HashMap<String, usize>, ncols: usize) -> String {
-    let mut cells = vec![String::new(); ncols];
-    cells[0] = fj.line_number.to_string();
-    cells[1] = fj.timestamp_ms.map(fmt_ts).unwrap_or_default();
-    cells[2] = fj.channel.to_string();
-    cells[3] = fj.can_id_hex.clone();
-    cells[4] = fj.msg_name.clone().unwrap_or_default();
-    cells[5] = fj.dlc.to_string();
-    cells[6] = fj.data_hex.clone();
-    if let Some(msg) = &fj.msg_name {
-        for s in &fj.signals {
-            let key = format!("{msg}.{}", s.name);
-            if let Some(&col) = col_index.get(&key) {
-                cells[col] = fmt_physical(s.physical);
-            }
-        }
-    }
-    let line = cells
-        .iter()
-        .map(|c| csv_escape(c))
-        .collect::<Vec<_>>()
-        .join(",");
-    format!("{line}\r\n")
-}
-
-/// Timestamp cell: whole ms as integer-ish, else the trimmed float (ms domain).
-fn fmt_ts(ms: f64) -> String {
-    if ms.is_finite() && (ms - ms.round()).abs() < 1e-9 {
-        format!("{}", ms.round() as i64)
+    let rounded = (v * 1e6).round() / 1e6;
+    if rounded != 0.0 && v.abs() < 1e9 && v.to_bits().abs_diff(rounded.to_bits()) <= 1 {
+        rounded.to_string()
     } else {
-        fmt_physical(ms)
+        v.to_string()
     }
 }
 
@@ -135,8 +131,9 @@ fn fmt_ts(ms: f64) -> String {
 pub fn jsonl_line(fj: &FrameJson) -> String {
     // FrameJson serializes to camelCase (matches the front-end shape), so a
     // failed to_string is unreachable; fall back to an empty object defensively.
-    let s = serde_json::to_string(fj).unwrap_or_else(|_| "{}".to_string());
-    format!("{s}\n")
+    let mut s = serde_json::to_string(fj).unwrap_or_else(|_| "{}".to_string());
+    s.push('\n');
+    s
 }
 
 /// Tally of one `export_can` run (mirrors the log `export_lines` shape).
@@ -165,14 +162,13 @@ pub fn export_frames<W: Write>(
     cancel: &dyn Fn() -> bool,
     wide: bool,
 ) -> CanExportStats {
-    let cols = db_signal_columns(dbc);
-    let col_index: HashMap<String, usize> = cols
-        .iter()
-        .enumerate()
-        .map(|(i, c)| (c.clone(), CSV_META.len() + i))
-        .collect();
-    let ncols = CSV_META.len() + cols.len();
-    if wide && writer.write_all(csv_header(dbc).as_bytes()).is_err() {
+    let messages = dbc.map(Database::message_index);
+    let layout = wide.then(|| WideCsv::new(dbc));
+    let mut row = String::new();
+    if layout
+        .as_ref()
+        .is_some_and(|csv| writer.write_all(csv.header.as_bytes()).is_err())
+    {
         return CanExportStats {
             written: 0,
             scanned: 0,
@@ -193,15 +189,16 @@ pub fn export_frames<W: Write>(
         }
         let Some(f) = src.next_frame() else { break };
         scanned += 1;
-        let fj = frame_json(&f, dbc);
+        let matched = messages.as_ref().and_then(|index| index.lookup(&f));
+        let fj = frame_json_with_message(&f, matched.map(|(_, m)| m));
         if !frame_matches(&fj, filter) {
             continue;
         }
-        let row = if wide {
-            csv_row(&fj, &col_index, ncols)
+        if let Some(csv) = &layout {
+            csv.row(&fj, matched.map(|(i, _)| i), &mut row);
         } else {
-            jsonl_line(&fj)
-        };
+            row = jsonl_line(&fj);
+        }
         if writer.write_all(row.as_bytes()).is_err() {
             return CanExportStats {
                 written,
@@ -362,6 +359,7 @@ mod tests {
 
     fn sig(name: &str, physical: f64) -> SignalValueJson {
         SignalValueJson {
+            dbc_index: 0,
             name: name.to_string(),
             raw: physical as i128,
             raw_exact: None,
@@ -531,57 +529,70 @@ mod tests {
 
     #[test]
     fn qualified_columns_basic_and_dedup() {
-        let cols = qualified_columns(&[("A".into(), vec!["S".into(), "S".into()])]);
-        assert_eq!(cols, vec!["A.S", "A.S#2"]);
+        let mut db = sample_db();
+        db.messages = vec![dbc_msg(1, "A", &["S", "S"]), dbc_msg(2, "A", &["S"])];
+        let csv = WideCsv::new(Some(&db));
+        assert!(csv.header.ends_with(",A.S,A.S#2,A.S#3\r\n"));
+        assert_eq!(csv.starts, [0, 2]);
     }
 
     #[test]
     fn db_signal_columns_qualified_order() {
-        assert_eq!(db_signal_columns(Some(&sample_db())), vec!["A.Speed", "A.Temp", "B.Speed"]);
-        assert!(db_signal_columns(None).is_empty());
+        let csv = WideCsv::new(Some(&sample_db()));
+        assert_eq!(csv.starts, [0, 2]);
+        assert_eq!(csv.commas, ",,,");
+        assert_eq!(WideCsv::new(None).commas, "");
     }
 
     #[test]
     fn csv_header_meta_only_without_db() {
         assert_eq!(
-            csv_header(None),
+            WideCsv::new(None).header,
             "lineNumber,timestampMs,channel,canIdHex,msgName,dlc,dataHex\r\n"
         );
     }
 
     #[test]
     fn csv_header_includes_signal_columns() {
-        let h = csv_header(Some(&sample_db()));
+        let h = WideCsv::new(Some(&sample_db())).header;
         assert!(h.ends_with(",A.Speed,A.Temp,B.Speed\r\n"), "{h}");
     }
 
     #[test]
     fn csv_row_places_signals_and_blanks_others() {
-        let sig_cols = db_signal_columns(Some(&sample_db()));
-        let mut index = HashMap::new();
-        for (i, name) in sig_cols.iter().enumerate() {
-            index.insert(name.clone(), CSV_META.len() + i);
-        }
-        let ncols = CSV_META.len() + sig_cols.len();
-        let fj = frame(1, Some("A"), Some(1000.0), vec![sig("Speed", 500.0), sig("Temp", 90.0)]);
-        assert_eq!(csv_row(&fj, &index, ncols), "1,1000,0,0x1,A,8,,500,90,\r\n");
+        let csv = WideCsv::new(Some(&sample_db()));
+        let mut temp = sig("Temp", 90.0);
+        temp.dbc_index = 1;
+        let fj = frame(1, Some("A"), Some(1000.0), vec![sig("Speed", 500.0), temp]);
+        let mut row = String::new();
+        csv.row(&fj, Some(0), &mut row);
+        assert_eq!(row, "1,1000,0,0x1,A,8,,500,90,\r\n");
+        csv.row(
+            &frame(2, Some("B"), None, vec![sig("Speed", 11.0)]),
+            Some(1),
+            &mut row,
+        );
+        assert_eq!(row, "1,,0,0x2,B,8,,,,11\r\n");
     }
 
     #[test]
     fn csv_row_escapes_and_handles_no_msg() {
-        let index = HashMap::new();
-        let ncols = CSV_META.len();
+        let csv = WideCsv::new(None);
+        let mut row = String::new();
         let mut fj = frame(3, None, None, vec![]);
-        fj.data_hex = "a,b".into(); // comma triggers quoting
-        // `frame()` helper pins lineNumber=1, channel=0, dlc=8; canIdHex=0x3, msgName empty.
-        assert_eq!(csv_row(&fj, &index, ncols), "1,,0,0x3,,8,\"a,b\"\r\n");
+        fj.data_hex = "a,b".into();
+        csv.row(&fj, None, &mut row);
+        assert_eq!(row, "1,,0,0x3,,8,\"a,b\"\r\n");
     }
 
     #[test]
     fn fmt_physical_stable_and_nonfinite() {
         assert_eq!(fmt_physical(512.0), "512");
         assert_eq!(fmt_physical(50.25), "50.25");
-        assert_eq!(fmt_physical(0.1 + 0.2), "0.3"); // {:.6} then trim
+        assert_eq!(fmt_physical(0.1 + 0.2), "0.3");
+        for v in [1e-9, -1e-10, 1.123456789, f64::MIN_POSITIVE, 1e22, f64::MAX] {
+            assert_eq!(fmt_physical(v).parse::<f64>(), Ok(v));
+        }
         assert_eq!(fmt_physical(f64::NAN), "");
         assert_eq!(fmt_physical(f64::INFINITY), "");
     }
@@ -771,6 +782,51 @@ mod tests {
         let text = String::from_utf8(out).unwrap();
         assert!(text.starts_with("lineNumber,timestampMs,channel,canIdHex,msgName,dlc,dataHex,A.Speed,A.Temp,B.Speed\r\n"), "{text}");
         assert_eq!(s.written, 1);
+    }
+
+    #[test]
+    fn duplicate_labels_use_message_and_signal_positions_after_mux_and_short_payloads() {
+        let text = "can0 123#01\ncan0 124#02\ncan0 00000123#03\ncan0 125#0003\ncan0 125#0104\ncan0 125#01\ncan0 126#01\ncan0 127#11\n";
+        let (_k, arc) = doc_arc(text);
+        let db = lumelog_can::dbc::parse(concat!(
+            "BO_ 291 Status: 1 ECU\n SG_ Speed : 0|8@1+ (1,0) [0|255] \"\" ECU\n",
+            "BO_ 292 Status: 1 ECU\n SG_ Speed : 0|8@1+ (2,0) [0|510] \"\" ECU\n",
+            "BO_ 2147483939 Status: 1 ECU\n SG_ Speed : 0|8@1+ (3,0) [0|765] \"\" ECU\n",
+            "BO_ 293 Dual: 2 ECU\n SG_ State M : 0|8@1+ (1,0) [0|255] \"\" ECU\n",
+            " SG_ Speed m0 : 8|8@1+ (1,0) [0|255] \"\" ECU\n",
+            " SG_ Speed m1 : 8|8@1+ (2,0) [0|510] \"\" ECU\n",
+            "BO_ 294 Meter: 1 ECU\n SG_ Voltage : 0|8@1+ (1e-9,0) [0|1] \"V\" ECU\n",
+        ))
+        .unwrap();
+        let mut out = Vec::new();
+        let stats = export_can(
+            &mut disk(&arc),
+            Some(&db),
+            "candump",
+            &None,
+            &f(),
+            &mut out,
+            &mut |_| {},
+            &|| false,
+            true,
+        );
+        assert_eq!(stats.written, 8);
+        let text = String::from_utf8(out).unwrap();
+        let body: Vec<_> = text
+            .lines()
+            .map(|s| s.split(',').skip(7).collect::<Vec<_>>().join(","))
+            .collect();
+        assert_eq!(body, [
+            "Status.Speed,Status.Speed#2,Status.Speed#3,Dual.State,Dual.Speed,Dual.Speed#2,Meter.Voltage",
+            "1,,,,,,",
+            ",4,,,,,",
+            ",,9,,,,",
+            ",,,0,3,,",
+            ",,,1,,8,",
+            ",,,1,,,",
+            ",,,,,,0.000000001",
+            ",,,,,,",
+        ]);
     }
 
     #[test]

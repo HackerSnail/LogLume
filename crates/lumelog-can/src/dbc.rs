@@ -79,7 +79,8 @@ impl Database {
         }
         let mut fallback = None;
         for m in self.messages.iter().filter(|m| m.id == frame.can_id) {
-            if (m.is_extended || m.id > 0x7ff) == (frame.flags.is_extended || frame.can_id > 0x7ff) {
+            if (m.is_extended || m.id > 0x7ff) == (frame.flags.is_extended || frame.can_id > 0x7ff)
+            {
                 return Some(m);
             }
             if !frame.flags.is_extended && fallback.is_none() {
@@ -87,5 +88,87 @@ impl Database {
             }
         }
         fallback
+    }
+}
+
+/// Reusable lookup for a stream. Each key stores the original position in
+/// the DBC, including the first definition when the input repeats an ID.
+#[derive(Debug)]
+pub struct MessageIndex<'a> {
+    db: &'a Database,
+    keys: std::collections::HashMap<(u32, bool), usize>,
+}
+
+impl Database {
+    pub fn message_index(&self) -> MessageIndex<'_> {
+        let mut keys = std::collections::HashMap::with_capacity(self.messages.len());
+        for (i, msg) in self.messages.iter().enumerate() {
+            keys.entry((msg.id, msg.is_extended || msg.id > 0x7ff))
+                .or_insert(i);
+        }
+        MessageIndex { db: self, keys }
+    }
+}
+
+impl<'a> MessageIndex<'a> {
+    /// Same ID and low-ID extended fallback as Database::message_for.
+    pub fn lookup(&self, frame: &crate::frame::Frame) -> Option<(usize, &'a Message)> {
+        if frame.flags.is_error_frame {
+            return None;
+        }
+        let id = frame.can_id;
+        let extended = frame.flags.is_extended || id > 0x7ff;
+        let &i = self.keys.get(&(id, extended)).or_else(|| {
+            if extended {
+                None
+            } else {
+                self.keys.get(&(id, true))
+            }
+        })?;
+        Some((i, &self.db.messages[i]))
+    }
+}
+
+#[cfg(test)]
+mod lookup_tests {
+    use super::*;
+    use crate::frame::{Frame, FrameFlags};
+
+    #[test]
+    fn lookup_agrees_with_first_matching_definition_and_extended_fallback() {
+        let mut db = parse("BO_ 2147483939 Ext: 8 ECU\nBO_ 291 Std: 8 ECU\nBO_ 291 Other: 8 ECU\nBO_ 2147483940 Fallback: 8 ECU\nBO_ 293 OnlyStd: 8 ECU\n").unwrap();
+        db.messages.push(Message {
+            id: 0x1000,
+            ..db.messages[1].clone()
+        });
+        let index = db.message_index();
+        let mut count = 0;
+        for id in [0, 291, 292, 293, 0x1000, 0x1fff_ffff] {
+            for flags in 0..8 {
+                let frame = Frame {
+                    line_number: 1,
+                    timestamp: None,
+                    channel: 0,
+                    can_id: id,
+                    dlc: 0,
+                    data: [0; 64],
+                    flags: FrameFlags {
+                        is_extended: flags & 1 != 0,
+                        is_remote: flags & 2 != 0,
+                        is_error_frame: flags & 4 != 0,
+                        ..Default::default()
+                    },
+                };
+                let expected = db.message_for(&frame);
+                let found = index.lookup(&frame);
+                assert_eq!(found.map(|(_, msg)| msg), expected);
+                if let Some((i, msg)) = found {
+                    assert!(std::ptr::eq(msg, &db.messages[i]));
+                    assert!(std::ptr::eq(msg, expected.unwrap()));
+                    count += 1;
+                }
+            }
+        }
+        assert_eq!(count, 14);
     }
 }

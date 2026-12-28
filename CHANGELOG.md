@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-28 — 修正同名和复用信号 CSV 串列，保留微小物理值并加快宽表导出
+
+**Files:** `app/src-tauri/src/{can_export,commands,dto}.rs`、`crates/lumelog-can/src/{dbc,decode,frame,bin/lumelog-can}.rs`、`README.md`、`docs/features.md`。
+**Why:** 同名表头已加序号，但写数据时按原名查找，异 ID、低 ID 扩展帧及同名复用分支均会写进首列。按 DBC 中的报文及信号序号填列，保留未激活和短帧空位。复用分隔符与行缓冲，JSONL 跳过宽表计算。流式解码按 ID 和格式建索引，保留旧的低 ID 回退规则。仅在误差不超过相邻浮点数一步时使用短小数，避免 1 nV 变为 0。
+**验证:** `cargo test --locked --workspace` 788 通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings` 通过。Windows WebView2 先复现再回归 6 帧，三列值 1、4、9 和复用 3、8 均在各自定义位置，1 nV 写为 0.000000001，逐行核对 JSONL。另用 3500 条定义、5500 帧常规样本比较同机调试版单次导出，CSV 4.67→0.30 秒、JSONL 0.36→0.22 秒，19,505,344 和 1,357,393 字节各自与改前完全一致。
+
 ## 2026-12-28 — CAN 正则本机试跑、逐行诊断和命名规则
 
 **Files:** `crates/lumelog-can/src/source/regex_source.rs`、`app/src-tauri/src/{can_preview,lib,menu}.rs`、`app/frontend/src/{can-regex-dialog,can-regex-dialog.test,can-timing,can-timing-form,pattern-dialog,pattern-rules,main,ipc,keymap}.ts`、`{can-timing,pattern-dialog}.css`、`README.md`、`docs/features.md`。

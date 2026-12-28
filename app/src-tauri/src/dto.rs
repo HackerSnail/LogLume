@@ -3,8 +3,8 @@
 //! in-line coordinate mapping returns with the Plan 3 search UI). `IpcError`
 //! carries a stable machine `code` plus a human `message` and optional `detail`.
 
-use lumelog_can::dbc::Database;
-use lumelog_can::decode::decode_signals;
+use lumelog_can::dbc::{Database, Message};
+use lumelog_can::decode::indexed_signals;
 use lumelog_can::error::CanError;
 use lumelog_can::frame::{Frame, SignalValue};
 use lumelog_core::error::{CoreError, OpenReject};
@@ -226,6 +226,9 @@ impl IpcError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SignalValueJson {
+    /// Original index within the matched DBC message for sparse CSV output.
+    #[serde(skip)]
+    pub dbc_index: usize,
     pub name: String,
     pub raw: i128,
     /// Exact decimal text when the numeric field is outside JS's safe range.
@@ -618,8 +621,9 @@ impl From<CoreExportStats> for ExportStatsJson {
     }
 }
 
-fn signal_value_json(s: SignalValue) -> SignalValueJson {
+fn signal_value_json((dbc_index, s): (usize, SignalValue)) -> SignalValueJson {
     SignalValueJson {
+        dbc_index,
         raw_exact: s.raw_exact(),
         name: s.name,
         raw: s.raw,
@@ -633,18 +637,15 @@ fn signal_value_json(s: SignalValue) -> SignalValueJson {
 /// a DBC message matches by id — its decoded signals. Never panics; a frame with
 /// no matching message just carries its raw hex (`signals: []`, `msg_name: None`).
 pub fn frame_json(f: &Frame, db: Option<&Database>) -> FrameJson {
-    let data_hex = f.payload()
-        .iter()
-        .map(|b| format!("{b:02X}"))
-        .collect::<String>();
-    let matched = db.and_then(|d| d.message_for(f));
+    frame_json_with_message(f, db.and_then(|d| d.message_for(f)))
+}
+
+pub fn frame_json_with_message(f: &Frame, matched: Option<&Message>) -> FrameJson {
+    let data_hex = f.data_hex();
     let (msg_name, signals) = match matched {
         Some(m) => (
             Some(m.name.clone()),
-            decode_signals(m, f.payload())
-                .into_iter()
-                .map(signal_value_json)
-                .collect(),
+            indexed_signals(m, f.payload()).map(signal_value_json).collect(),
         ),
         None => (None, Vec::new()),
     };
