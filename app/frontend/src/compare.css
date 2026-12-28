@@ -1,0 +1,134 @@
+.cmp-dialog {
+  --cmp-muted: color-mix(in srgb, var(--fg) 36%, var(--muted));
+  --cmp-del: color-mix(in srgb, var(--danger) 10%, var(--bg));
+  --cmp-add: color-mix(in srgb, var(--success) 10%, var(--bg));
+  --cmp-gutter: 86px;
+  width: min(1350px, 96vw);
+  height: min(920px, 92vh);
+  max-width: calc(100vw - 14px);
+  max-height: calc(100vh - 14px);
+  color: var(--fg);
+  font: 13px/1.45 var(--font-ui);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  padding: 0;
+  margin: auto;
+  box-shadow: var(--shadow-3);
+  overflow: auto;
+}
+.cmp-dialog[open] { display: flex; flex-direction: column; }
+.cmp-dialog::backdrop { background: var(--overlay); }
+.cmp-dialog [hidden] { display: none !important; }
+.cmp-dialog :is(header, footer, label, .cmp-tools, .cmp-nav, .cmp-source, .cmp-totals) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+.cmp-dialog :is(header, footer, .cmp-sources, .cmp-tools, .cmp-status) { padding: 9px 15px; }
+.cmp-dialog header { border-bottom: 1px solid var(--border); }
+.cmp-dialog header strong { font-size: 15px; }
+.cmp-totals { font-size: 12px; margin-inline: 6px auto; font-variant-numeric: tabular-nums; }
+.cmp-totals span { padding: 2px 9px; border-radius: var(--r-sm); }
+.cmp-totals span:first-child { background: var(--cmp-add); }
+.cmp-totals span:nth-child(2) { background: var(--cmp-del); }
+.cmp-totals span:last-child { background: var(--accent-soft); }
+.cmp-dialog :is(button, select, input:not([type=checkbox])) {
+  font: inherit;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  height: 30px;
+  min-width: 0;
+  padding: 0 9px;
+}
+.cmp-dialog :is(button, select, input[type=checkbox]) { cursor: pointer; }
+.cmp-dialog :is(button, select, input):focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.cmp-list:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+.cmp-list:focus-visible[aria-activedescendant] { outline: none; }
+.cmp-dialog :disabled { cursor: default; opacity: .45; }
+.cmp-dialog button:hover:enabled { background: var(--hover); }
+.cmp-dialog button[data-act=close] { border: 0; padding: 0; font-size: 20px; width: 28px; }
+.cmp-dialog label { white-space: nowrap; gap: 5px; }
+.cmp-dialog input[type=checkbox] { margin: 0; accent-color: var(--accent); width: 14px; height: 14px; }
+.cmp-sources { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 10px; flex: none; }
+.cmp-source label:first-child { flex: 1; min-width: 0; }
+.cmp-source select { flex: 1; text-overflow: ellipsis; }
+.cmp-range input { width: 126px; }
+.cmp-dialog [data-act=swap] { color: var(--accent); border-color: transparent; font-size: 18px; }
+.cmp-dialog .cmp-tools { flex-wrap: wrap; padding-top: 0; column-gap: 15px; }
+.cmp-dialog button.cmp-primary { background: var(--accent); border-color: var(--accent); color: var(--bg); font-weight: 600; min-width: 66px; }
+.cmp-dialog button.cmp-primary:hover:enabled { background: color-mix(in srgb, var(--accent) 90%, var(--fg)); }
+.cmp-nav { margin-left: auto; }
+.cmp-dialog :is([name=block], [name=context]) { width: 65px; text-align: center; padding-inline: 4px; }
+.cmp-count { font-size: 12px; }
+.cmp-body { border-block: 1px solid var(--border); flex: 1 0 90px; position: relative; min-height: 0; }
+.cmp-list, .cmp-empty { position: absolute; inset: 0; }
+.cmp-list { overflow: auto; }
+.cmp-empty { display: grid; place-items: center; color: var(--cmp-muted); pointer-events: none; }
+.cmp-list [role=option], .cmp-detail { display: grid; grid-template-columns: repeat(2,minmax(0, 1fr)); }
+.cmp-list [role=option] {
+  font: 13px/var(--cmp-row) var(--font-mono);
+  height: var(--cmp-row);
+  cursor: pointer;
+  user-select: none;
+  tab-size: 4;
+}
+.cmp-list [data-side] { display: grid; grid-template-columns: var(--cmp-gutter) minmax(0, 1fr); min-width: 0; }
+.cmp-list [data-side=right], .cmp-detail code + code { border-left: 1px solid var(--border); }
+.cmp-list [data-side] > span {
+  font: 12px/var(--cmp-row) var(--font-mono);
+  text-align: right;
+  padding-right: 9px;
+  white-space: pre;
+  color: var(--cmp-muted);
+  background: var(--bg-panel);
+}
+.cmp-list code { padding-inline: 10px; font: inherit; white-space: pre; text-overflow: ellipsis; overflow: hidden; }
+.cmp-list .changed [data-side=left]:not(.gap) { background: var(--cmp-del); }
+.cmp-list .changed [data-side=right]:not(.gap) { background: var(--cmp-add); }
+.cmp-list .changed [data-side=left] > span { color: var(--danger); }
+.cmp-list .changed [data-side=right] > span { color: var(--success); }
+.cmp-list .gap { background: repeating-linear-gradient(135deg, var(--bg-panel), var(--bg-panel) 5px, var(--bg) 5px, var(--bg) 7px); }
+.cmp-list .boundary [data-side] { box-shadow: inset 0 1px var(--border); }
+.cmp-dialog code mark { color: inherit; background: var(--highlight-pink); padding-block: 2px; }
+.cmp-dialog [data-side=right] mark, .cmp-detail code + code mark { background: var(--highlight-green); }
+.cmp-list .ignored mark { background: var(--hover); }
+.cmp-dialog mark:empty { border-left: 2px solid var(--accent); }
+.cmp-dialog code small { font: 11px var(--font-ui); color: var(--cmp-muted); }
+.cmp-list [role=option]:hover { background: var(--hover); }
+.cmp-list [aria-selected=true] [data-side] { outline: 1px solid var(--accent); outline-offset: -1px; position: relative; }
+.cmp-list [aria-selected=true] [data-side].picked > span { box-shadow: inset 4px 0 var(--accent); }
+.cmp-detail { max-height: 105px; overflow: auto; background: var(--bg-panel); flex: none; user-select: text; }
+.cmp-detail code { white-space: pre-wrap; overflow-wrap: anywhere; padding: 8px 14px; font: 13px/1.6 var(--font-mono); tab-size: 4; }
+.cmp-dialog .cmp-status { font-size: 12px; color: var(--cmp-muted); overflow-wrap: anywhere; padding-bottom: 0; }
+.cmp-status.error { color: var(--danger); }
+.cmp-dialog footer { flex-wrap: wrap; }
+.cmp-dialog footer label { margin-left: auto; }
+@media (max-width: 1000px) {
+  .cmp-sources { grid-template-columns: minmax(0, 1fr) 34px; gap: 6px; }
+  .cmp-sources [data-act=swap] { grid-column: 2; grid-row: 1 / 3; align-self: center; }
+  .cmp-dialog { --cmp-gutter: 74px; }
+  .cmp-list [data-side] > span { font-size: 11px; padding-right: 5px; }
+}
+@media (max-width: 790px), (max-height: 540px) {
+  .cmp-dialog { width: calc(100vw - 16px); height: calc(100vh - 16px); font-size: 12px; }
+  .cmp-dialog :is(header, footer, .cmp-sources, .cmp-status) { padding: 5px 8px; }
+  .cmp-dialog .cmp-tools { padding: 0 8px 5px; gap: 6px; }
+  .cmp-dialog :is(button, select, input:not([type=checkbox])) { height: 26px; padding-inline: 5px; }
+  .cmp-dialog :is(.cmp-nav, .cmp-source, .cmp-totals, footer) { gap: 5px; }
+  .cmp-totals span { padding-inline: 4px; }
+  .cmp-detail { max-height: 70px; }
+  .cmp-dialog footer label { margin-left: 0; }
+}
+@media (max-width: 540px) {
+  .cmp-dialog { --cmp-gutter: 65px; }
+  .cmp-range input { width: 89px; }
+  .cmp-dialog label { gap: 3px; }
+  .cmp-dialog .cmp-nav { margin: 0 auto; }
+  .cmp-list [data-side] > span { font-size: 10px; padding-right: 3px; }
+  .cmp-list code, .cmp-detail code { font-size: 12px; padding-inline: 5px; }
+  .cmp-dialog .cmp-totals { flex: 1; margin: 0; flex-wrap: wrap; }
+}

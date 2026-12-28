@@ -1,7 +1,9 @@
 //! Tab-owned, immutable table snapshots. Retain record offsets in Rust and
 //! return only requested rows and columns to the WebView.
 use crate::dto::IpcError;
-use crate::export_file::{reject_open_target, ExportFile};
+#[cfg(test)]
+use crate::export_file::MAX_TEXT;
+use crate::export_file::{reject_open_target, Clipboard, ExportFile};
 use crate::state::AppDocs;
 use lumelog_core::csv::{
     self, Comparison, Condition, Data, Options, Order, Output, SortMode, Table,
@@ -15,7 +17,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{ipc::Channel, AppHandle, Manager};
 
-const MAX_TEXT: usize = 16 * 1024 * 1024;
 const MAX_CELL_PREVIEW: usize = 512;
 
 fn invalid(message: impl Into<String>) -> IpcError {
@@ -371,22 +372,6 @@ pub struct Selection {
 pub struct Extracted {
     written: usize,
     text: Option<String>,
-}
-
-#[derive(Default)]
-struct Clipboard(Vec<u8>);
-
-impl Write for Clipboard {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        if buf.len() > MAX_TEXT - self.0.len() {
-            return Err(io::ErrorKind::FileTooLarge.into());
-        }
-        self.0.extend_from_slice(buf);
-        Ok(buf.len())
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
 }
 
 impl Session {

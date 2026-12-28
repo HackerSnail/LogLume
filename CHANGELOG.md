@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-28 — 桌面并排文件对比、差异定位及导出
+
+**Files:** `app/src-tauri/src/{compare,compare/rows,compare/tests,commands,export_file,lib,menu,table}.rs`、`app/frontend/src/{compare-model,compare-list,compare-view,compare.test,ipc,keymap,keymap.test,main}.ts`、`compare.css`、`crates/lumelog-core/src/compare/{align,tests}.rs`、`README.md`、`docs/features.md`。
+**Why:** 从 `Ctrl+Alt+D`、右键或命令面板比较文件、已保存版本、草稿或指定行段。后台可停止，对齐后只传可见行，支持切换差异、紧凑视图、长行首次变化定位和原文回跳。末行换行变化与其前的增删分开对齐。复制或带上下文原子导出统一差异，检查源版本、已打开文档和配置路径。切换条件或源更新后旧任务不能恢复失效结果。
+**验证:** `cargo test --locked --workspace` 723 通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings`、`npm --prefix app/frontend run build` 通过，`npm --prefix app/frontend test` 602 通过。Windows 独立 WebView2 用 UTF-8 / UTF-16 文件验证 F3、末行换行、选区、草稿与已保存版本、复制导出一致、阻止覆盖、外部重载失效和重新对比。两份只读大文件各比较 100 万行，停止后重跑用时约 4 秒，首中末三处均可达，紧凑视图只挂载 3 行，440×590 下回跳右侧第 500001 行。对齐修订后重跑 75 组补丁回放通过。未测其他系统的原生菜单和文件选择框。
+
 ## 2026-12-28 — 两份日志逐行对比、差异检查及统一差异导出
 
 **Files:** `crates/lumelog-core/{src/lib.rs,src/compare.rs,src/compare/{align,unified,tests}.rs,src/bin/lumelog.rs,src/bin/lumelog/{diff,output}.rs,tests/cli_diff.rs}`、`README.md`、`docs/features.md`。

@@ -2266,6 +2266,89 @@ export function tableClose(sessionId: number): Promise<void> {
   return call("table_close", { sessionId });
 }
 
+// ---- Side-by-side text comparison ---------------------------------------------
+
+export interface CompareSide {
+  docId: number;
+  input: LineInput;
+  name: string;
+  first: number;
+  last: number | null;
+}
+
+export interface CompareRequest {
+  left: CompareSide;
+  right: CompareSide;
+  ignoreCase: boolean;
+  ignoreSpace: boolean;
+}
+
+export interface CompareProgress {
+  requestId: number;
+  stage: "left" | "right" | "align" | "output";
+  lines: number;
+}
+
+export interface CompareInfo {
+  sessionId: number;
+  leftLines: number;
+  rightLines: number;
+  blocks: number;
+  rows: number;
+  changedRows: number;
+  inserted: number;
+  deleted: number;
+  modified: number;
+  unchanged: number;
+  ignored: number;
+  coarse: boolean;
+}
+
+export interface CompareCell {
+  line: number;
+  text: string;
+  newline: boolean;
+  clippedStart: boolean;
+  clippedEnd: boolean;
+  mark: [number, number] | null;
+  column: number;
+}
+export interface CompareRow {
+  left: CompareCell | null;
+  right: CompareCell | null;
+  block: number | null;
+  before: number;
+  first: boolean;
+  ignored: boolean;
+}
+export interface CompareWindow {
+  sessionId: number;
+  start: number;
+  count: number;
+  compact: boolean;
+  block: number | null;
+}
+
+export interface ComparePage { start: number; anchor: number | null; rows: CompareRow[] }
+
+export function compareOpen(request: CompareRequest, progress: (p: CompareProgress) => void,
+  signal?: AbortSignal): Promise<CompareInfo> {
+  return runWithProgress("compare_open", { request }, progress, signal);
+}
+
+export function compareRows(page: CompareWindow): Promise<ComparePage> {
+  return call("compare_rows", { page });
+}
+
+export function compareOutput(sessionId: number, targetPath: string | null, context: number,
+  progress: (p: CompareProgress) => void, signal?: AbortSignal): Promise<string | null> {
+  return runWithProgress("compare_output", { sessionId, targetPath, context }, progress, signal);
+}
+
+export function compareClose(sessionId: number): Promise<void> {
+  return call("compare_close", { sessionId });
+}
+
 // ---- AI assist (OpenAI-compatible, opt-in) ------------------------------------
 
 /**

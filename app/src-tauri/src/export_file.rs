@@ -9,6 +9,24 @@ use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use tempfile::NamedTempFile;
 
+pub(crate) const MAX_TEXT: usize = 16 * 1024 * 1024;
+
+#[derive(Default)]
+pub(crate) struct Clipboard(pub Vec<u8>);
+
+impl Write for Clipboard {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if buf.len() > MAX_TEXT - self.0.len() {
+            return Err(io::ErrorKind::FileTooLarge.into());
+        }
+        self.0.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
     a == b
         || same_file::is_same_file(a, b).unwrap_or_else(
@@ -138,7 +156,7 @@ pub(crate) fn save_text(
     target: &Path,
     text: &str,
 ) -> Result<(), IpcError> {
-    if text.len() > 16 * 1024 * 1024 {
+    if text.len() > MAX_TEXT {
         return Err(IpcError::new(
             "invalid_argument",
             "生成的文本超过 16 MiB，请缩小范围",

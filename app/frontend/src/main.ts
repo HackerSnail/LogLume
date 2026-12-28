@@ -923,6 +923,7 @@ function openEditorContextMenu(e: MouseEvent, handle: EditorHandle): void {
     "sep",
     { label: "查找 / 替换…", hint: "Ctrl+F", icon: "i-search", run: () => handle.openSearch() },
     { label: "替换预览…", hint: keymapState.bindings["replace-preview"], run: () => void openReplacePreview() },
+    { label: "文件对比…", hint: keymapState.bindings.compare, run: () => void openCompare() },
     { label: hasSel ? "用选中文字查询整行" : "打开行查询", icon: "i-search", run: () => {
       const { from, to } = view.state.selection.main;
       openQueryPanel(to - from <= 32_768 ? singleLineSelection(view.state.sliceDoc(from, to)) : undefined);
@@ -1157,6 +1158,8 @@ function openTabContextMenu(e: MouseEvent, side = false): void {
   rows.push(
     { label: "保存", disabled: !editors.has(docId), run: () => void saveDocument(docId) },
     { label: "另存为…", disabled: !editors.has(docId), run: () => void saveDocument(docId, true) },
+    { label: tabs.active()?.info.docId === docId ? "文件对比…" : "与当前文档对比…",
+      hint: keymapState.bindings.compare, run: () => void openCompare(docId) },
     { label: "从磁盘重新加载", disabled: !path, run: () => {
       tabs.activate(docId);
       reloadActive();
@@ -1669,6 +1672,7 @@ function invalidateDocumentTools(id: number, afterEdit = false): void {
   scriptModal?.invalidateSource(id);
   if (bookmarkDialog?.id === id) bookmarkDialog.invalidate();
   if (replaceDialog?.id === id) replaceDialog.invalidate();
+  compareDialog?.invalidate(id);
   pendingSourceLines.delete(id);
   invalidateCan(id);
   logFindBars.get(id)?.invalidate();
@@ -3390,6 +3394,65 @@ async function revealFileMatch(hit: FifHit): Promise<boolean> {
   return true;
 }
 
+let compareDialog: import("./compare-view").CompareDialog | undefined;
+
+function compareSources(): import("./compare-model").CompareSource[] {
+  const sources: import("./compare-model").CompareSource[] = [];
+  for (const { docId: id } of tabs.list()) {
+    const state = docStates.get(id);
+    if (!state) continue;
+    const { path, revision, encoding } = state;
+    const name = basenameOf(path);
+    const editor = editors.get(id);
+    const draft = isDraft(path);
+    const dirty = editor?.isDirty();
+    const doc = editor && (draft || dirty || editor.normalizedLines()) ? editor.view.state.doc : undefined;
+    const selection = editor?.view.state.selection.main;
+    let selected: string | undefined;
+    if (editor && selection && !selection.empty) {
+      const text = editor.view.state.doc;
+      selected = `${text.lineAt(selection.from).number}:${text.lineAt(selection.to - 1).number}`;
+    } else if (!editor) {
+      const ranges = lists.get(id)?.selectionRanges(1)?.ranges;
+      if (ranges?.length === 1) selected = `${ranges[0][0] + 1}:${ranges[0][1] + 1}`;
+    }
+    const context = tabs.context(id);
+    const label = name + (context ? " · " + context : "");
+    const large = state.size > 64 * 1024 * 1024 || state.totalLines > 1_000_000;
+    const source = { id, name, path: documentTitle(path), revision, encoding, selected };
+    sources.push({ ...source, key: String(id), large, saved: false, doc,
+      label: label + (dirty || draft ? "（未保存）" : !editor ? "（只读）" : "") });
+    if (dirty && !draft) {
+      sources.push({ ...source, key: `saved-${id}`, large, saved: true, selected: undefined,
+        label: label + "（已保存）" });
+    }
+  }
+  return sources;
+}
+
+async function openCompare(other?: number): Promise<void> {
+  const active = tabs.active()?.info.docId;
+  if (compareDialog || document.querySelector("dialog[open]")) return;
+  try {
+    const { CompareDialog } = await import("./compare-view");
+    if (compareDialog || document.querySelector("dialog[open]")) return;
+    compareDialog = new CompareDialog({
+      active, other, sources: compareSources,
+      open: async () => {
+        const path = await open({ multiple: false, filters: [{ name: "日志/文本", extensions: ["*"] }] });
+        if (typeof path !== "string") return;
+        if (!await openPath(path, { quiet: true })) throw new Error("无法打开所选文件，请检查路径和访问权限");
+        return tabs.active()?.info.docId;
+      },
+      reveal: (id, line, column, length) => {
+        tabs.activate(id);
+        locateRecord(id, line, { column, length });
+      },
+      closed: () => { compareDialog = undefined; },
+    });
+  } catch (e) { reportError(e); }
+}
+
 let replaceDialog: import("./replace-view").ReplaceDialog | undefined;
 
 async function openReplacePreview(seed?: import("./replacetools").ReplaceOptions): Promise<void> {
@@ -4548,6 +4611,7 @@ function removeDocument(docId: number): void {
   invalidateCan(docId);
   tabs.remove(docId);
   docStates.delete(docId);
+  compareDialog?.invalidate(docId);
   editors.delete(docId);
   lists.delete(docId);
   indexed.delete(docId);
@@ -4938,6 +5002,7 @@ const ACTION_DEFS: ActionDef[] = [
   { id: "save-all", title: "全部保存", run: () => void saveAll() },
   { id: "query", title: "行过滤 / 高亮命中…", run: () => openQueryPanel() },
   { id: "replace-preview", title: "查找并替换（预览）…", run: () => void openReplacePreview() },
+  { id: "compare", title: "文件对比：并排查看差异…", run: () => void openCompare() },
   { id: "fif", title: "在文件中查找…", run: () => openFindInFiles() },
   { id: "fif-next", title: "下一处目录查找结果", run: () => stepDirectoryResult(1) },
   { id: "fif-prev", title: "上一处目录查找结果", run: () => stepDirectoryResult(-1) },
@@ -5553,6 +5618,7 @@ function registerShortcuts(): void {
     if (action === "jump") openJumpPrompt();
     else if (action === "query") openQueryPanel();
     else if (action === "replace-preview") void openReplacePreview();
+    else if (action === "compare") void openCompare();
     else if (action === "quick-open") void quickOpen();
     else if (action === "reopen") void reopenTab();
     else if (action?.startsWith("tab-") || action?.startsWith("bookmark-")) {

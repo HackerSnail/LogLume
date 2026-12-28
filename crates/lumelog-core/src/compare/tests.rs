@@ -122,6 +122,19 @@ fn aligns_a_middle_insertion_and_preserves_final_terminators() {
 }
 
 #[test]
+fn adjacent_deletion_and_final_newline_keep_the_same_last_line_paired() {
+    for (a, b) in [("old\nend", "end\n"), ("end\n", "old\nend")] {
+        let d = compare(a, b);
+        verify(&d);
+        assert_eq!(d.changes().len(), 2);
+        let row = d.row(1).unwrap();
+        assert_eq!(d.left().line(row.left.unwrap()).trim_end(), "end");
+        assert_eq!(d.right().line(row.right.unwrap()).trim_end(), "end");
+        assert_eq!(patch(&d, 0).matches("@@ -").count(), 1);
+    }
+}
+
+#[test]
 fn context_hunks_merge_only_when_touching() {
     let d = compare("a\n1\n2\nb\n3\n4\n5\nc\n", "A\n1\n2\nB\n3\n4\n5\nC\n");
     assert_eq!(patch(&d,1),"--- a/old.txt\n+++ b/new.txt\n@@ -1,5 +1,5 @@\n-a\n+A\n 1\n 2\n-b\n+B\n 3\n@@ -7,2 +7,2 @@\n 5\n-c\n+C\n");

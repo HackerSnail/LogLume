@@ -112,6 +112,32 @@ pub(super) fn changes(
             plan.gap(&a, &b, (start, start), Some(distinct), running)?;
         }
     }
+    // A removed line just before a newly terminated EOF would otherwise
+    // appear paired with the last line and leave its counterpart orphaned.
+    // Retain the newline edit in the patch, with its own aligned row.
+    if let Some(last) = plan.edits.last_mut() {
+        if last.old != last.new
+            && last.old.min(last.new) > 0
+            && last.left + last.old == left.len()
+            && last.right + last.new == right.len()
+        {
+            let x = left.len() - 1;
+            let y = right.len() - 1;
+            let a = left.line(x);
+            let b = right.line(y);
+            if a.ends_with('\n') != b.ends_with('\n') && key(a, options).0 == key(b, options).0 {
+                last.old -= 1;
+                last.new -= 1;
+                plan.edits.push(Change {
+                    left: x,
+                    right: y,
+                    old: 1,
+                    new: 1,
+                    row: 0,
+                });
+            }
+        }
+    }
     Ok((plan.edits, plan.coarse))
 }
 

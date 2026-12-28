@@ -6,6 +6,7 @@
 mod ai;
 mod can_export;
 mod commands;
+mod compare;
 mod config;
 mod dto;
 mod export_file;
@@ -77,6 +78,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(state::AppDocs::default())
         .manage(logfind::Sessions::default())
+        .manage(compare::Sessions::default())
         .manage(table::Sessions::default())
         .manage(parser_export::Session::default())
         .manage(mf4::Mf4Sessions::default())
@@ -205,6 +207,10 @@ pub fn run() {
             commands::git_conflicts,
             commands::git_resolve_conflict,
             fif::fif_run,
+            compare::compare_open,
+            compare::compare_rows,
+            compare::compare_output,
+            compare::compare_close,
             table::table_open,
             table::table_rows,
             table::table_output,
