@@ -105,6 +105,7 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         .item(&mi(app, "menu:nav-forward", "前进到下一个位置", None)?)
         .item(&mi(app, "menu:nav-edit", "回到上次编辑位置", None)?)
         .item(&mi(app, "menu:nav-list", "跳转历史…", None)?)
+        .item(&mi(app, "menu:symbol-list", "函数列表…", None)?)
         .separator()
         // WebView handles the configurable F2 bindings.
         .item(&mi(app, "menu:bookmark-list", "书签列表…", None)?)

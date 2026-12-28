@@ -344,15 +344,19 @@ describe("EditorHandle tools (Plan 29)", () => {
     const handle = await openEditable({ parent, info: info(), ext: "py", onInvalid }, { text, invalidCount: 3 });
     expect(onInvalid).toHaveBeenCalledWith(3);
     expect(handle.getText()).toBe(text);
+    const { extractSymbols } = await import("./symbols");
+    const outline = () => extractSymbols(
+      text.split("\n").map((text, i) => ({ n: i + 1, text })), handle.currentMode(),
+    );
     const expected = [
       { name: "Motor", line: 1, kind: "class" },
       { name: "stop", line: 2, kind: "function" },
     ];
-    expect(handle.listSymbols()).toEqual(expected);
+    expect(outline()).toEqual(expected);
     handle.setMode(null);
-    expect(handle.listSymbols()).toEqual([]);
+    expect(outline()).toEqual([]);
     handle.setMode("python");
-    expect(handle.listSymbols()).toEqual(expected);
+    expect(outline()).toEqual(expected);
     handle.destroy();
   });
 });

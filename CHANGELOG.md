@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-28 — Ctrl+Shift+O 搜索当前文档的函数、类型和配置章节
+
+**Files:** `app/frontend/src/{editor,editor.test,editortools,keymap,keymap.test,main,palette-view,symbols,symbol-search,symbol-search.test}.ts`、`app/src-tauri/src/menu.rs`、`README.md`、`docs/features.md`。
+**Why:** 以前打开函数列表先逐行创建整个文档的对象数组，再为每个符号创建命令。现在先判断语法，按需加载搜索，用不可变文档迭代器分批扫描，输入变化或 Esc 停止旧任务。可查名称、类型、#原行号，快捷键可改。增加 C++ 限定方法、Unicode、Go、Verilog、Shell、INI/TOML 等规则，Markdown 跳过代码围栏。每行检查前 4,096 个 UTF-16 码元，单行启发式规则仍可能漏判。单次最多前 30 万个命中，继续筛选可查到后面的符号。
+**验证:** `npm --prefix app/frontend run build`、`vitest run --maxWorkers=3 --minWorkers=1` 91 文件 734 项通过。`cargo test --locked --workspace` 775 项通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings` 通过。隔离 Windows WebView2 打开 300,009 个 Python 声明，Esc 取消，重开本机约 0.30 秒，末页渲染 12 行。搜索 6 个同名中文函数，跳第 300,000 行后退回第 1 行，按 #300009 定位展示上限外的声明。未保存新函数可搜索，撤销后不再命中。macOS 原生菜单未在真机验证。
+
 ## 2026-12-28 — 命令面板按快捷键和最近路径搜索，结果列表按窗口分页绘制
 
 **Files:** `app/frontend/src/{main,palette,palette-view,palette-view.test}.ts`、`app/frontend/src/styles.css`、`README.md`、`docs/features.md`。

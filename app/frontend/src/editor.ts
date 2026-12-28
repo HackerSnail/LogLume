@@ -81,7 +81,6 @@ import {
 import {
   classifyMove,
   extractMacroOps,
-  extractSymbols,
   lineAtY,
   overviewBuckets,
   MACRO_MAX_OPS,
@@ -89,7 +88,6 @@ import {
   OVERVIEW_MAX_LINES,
   type MacroOp,
   type MoveBy,
-  type SymbolItem,
   type CursorSpot,
   type RelativeEdit,
 } from "./editortools";
@@ -330,8 +328,8 @@ export interface EditorHandle extends EditorNavigation {
   /** Toggle the overview strip; returns the new state. */
   setMinimap(on: boolean): boolean;
   isMinimap(): boolean;
-  /** Symbols of the CURRENT mode (empty when the mode has no rules). */
-  listSymbols(): SymbolItem[];
+  /** Actual resolved mode, including the one picked on first open. */
+  currentMode(): ModeId | null;
   destroy(): void;
 }
 
@@ -767,16 +765,7 @@ export async function openEditable(
       }
       return runs;
     },
-    listSymbols: () =>
-      extractSymbols(
-        Array.from({ length: view.state.doc.lines }, (_, i) => {
-          const line = view.state.doc.line(i + 1);
-          return { n: i + 1, text: line.text };
-        }),
-        typeof currentMode === "string" && !currentMode.startsWith("plugin:")
-          ? currentMode
-          : null,
-      ),
+    currentMode: () => currentMode,
     destroy: () => {
       destroyed = true; // a language still in flight must not touch a dead view
       view.destroy();

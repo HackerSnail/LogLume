@@ -233,6 +233,7 @@ macOS 上 `Ctrl` 对应 `⌘`（`app/frontend/src/keymap.ts` 里 Ctrl 同时匹�
 | `Ctrl+F2` / `F2` / `Shift+F2` | 切换书签 / 下一个 / 上一个 |
 | `Ctrl+Shift+F2` | 查看书签、批量标记查询命中、提取或导出 |
 | `Ctrl+G` | 跳到原行号、`+20` / `-5`、`50%` 或 `末行`，也可用 `行:列` 精确定位 |
+| `Ctrl+Shift+O` | 搜索当前文档的函数、类型、标题和配置章节。输入 `#42` 查找第 42 行的符号，`Esc` 停止并关闭 |
 | `Ctrl+Shift+P` | 按命令、快捷键或最近文件路径搜索。`Page Up/Down` 翻页，`Ctrl+Home/End` 跳首尾 |
 
 ### 技术栈
@@ -485,6 +486,7 @@ On macOS `Ctrl` means `⌘` (`app/frontend/src/keymap.ts` matches Ctrl to Cmd). 
 | `Ctrl+F2` / `F2` / `Shift+F2` | Toggle a bookmark / next / previous |
 | `Ctrl+Shift+F2` | Browse bookmarks, mark query hits, extract or export rows |
 | `Ctrl+G` | Jump to an original line number, `+20` / `-5`, `50%` or `end`. Use `line:column` in editable or read-only files. |
+| `Ctrl+Shift+O` | Find a function, type, heading or configuration section. Enter `#42` for the declaration on line 42. `Esc` cancels the scan. |
 | `Ctrl+Shift+P` | Find a command by name, shortcut or recent path. Use `Page Up/Down` to browse and `Ctrl+Home/End` for the first or last item. |
 
 ### Tech Stack

@@ -5,7 +5,22 @@ import { VirtualScroll } from "./virtualscroll";
 const ROW_HEIGHT = 32;
 const PAGE_ROWS = 10;
 
+export interface CommandResults {
+  length: number;
+  get(index: number): Command | undefined;
+  note?: string;
+}
+
+/** Compute a large result set cooperatively. Only visible choices need
+ * command objects, hints or callbacks. */
+export type CommandSearch = (
+  query: string, signal: AbortSignal, report: (text: string) => void,
+) => Promise<CommandResults>;
+
+const empty: CommandResults = { length: 0, get: () => undefined };
+
 interface ListOptions {
+  search?: CommandSearch;
   onFreeText?: (text: string) => void;
 }
 
@@ -54,7 +69,8 @@ export function openCommandList(
     input.setAttribute("aria-controls", list.id);
   }
 
-  let view = commands;
+  let view = empty;
+  let search: AbortController | undefined;
   let selected = 0;
   let first = -1;
   let last = -1;
@@ -71,7 +87,7 @@ export function openCommandList(
   const optionId = (i: number) => domId + "-option-" + i;
 
   function option(i: number): HTMLElement {
-    const item = view[i];
+    const item = view.get(i)!;
     const row = document.createElement("div");
     row.className = "palette-row";
     row.id = optionId(i);
@@ -114,15 +130,15 @@ export function openCommandList(
     }
     if (view.length) input.setAttribute("aria-activedescendant", optionId(selected));
     else input.removeAttribute("aria-activedescendant");
-    const active = view[selected];
-    const detail = active?.detail ?? help;
+    const active = view.get(selected);
+    const detail = view.note ?? active?.detail ?? help;
     guide.textContent = detail;
     guide.title = detail;
     count.textContent = prompt ? "" : active ? `${selected + 1} / ${view.length}` : "无匹配结果";
   }
 
-  function reset(): void {
-    view = filterCommands(input.value, commands);
+  function show(results: CommandResults): void {
+    view = results;
     first = last = -1;
     selected = 0;
     list.hidden = !view.length;
@@ -134,9 +150,36 @@ export function openCommandList(
     paint();
   }
 
+  function reset(): void {
+    if (!opts?.search) {
+      const items = filterCommands(input.value, commands);
+      show({ length: items.length, get: i => items[i] });
+      return;
+    }
+    search?.abort();
+    const { signal } = search = new AbortController();
+    show(empty);
+    input.setAttribute("aria-busy", "true");
+    const report = (text: string) => {
+      if (!signal.aborted) count.textContent = text;
+    };
+    report("正在搜索…");
+    void opts.search(input.value, signal, report).then(results => {
+      if (signal.aborted) return;
+      input.removeAttribute("aria-busy");
+      show(results);
+    }, error => {
+      if (signal.aborted) return;
+      input.removeAttribute("aria-busy");
+      count.textContent = "搜索失败";
+      guide.textContent = guide.title = error instanceof Error ? error.message : String(error);
+    });
+  }
+
   function close(): void {
     if (closed) return;
     closed = true;
+    search?.abort();
     scroll.destroy();
     if (dialog.open) dialog.close?.();
     dialog.remove();
@@ -146,7 +189,7 @@ export function openCommandList(
   }
 
   function run(i: number): void {
-    const command = view[i];
+    const command = view.get(i);
     if (closed || !command) return;
     close();
     command.run();

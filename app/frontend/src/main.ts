@@ -3790,6 +3790,22 @@ function rememberBookmarks(path: string, lines: number[]): void {
   }
 }
 
+async function openSymbols(): Promise<void> {
+  const editor = activeEditor();
+  if (!editor) { toastMsg("请先打开可编辑的源文件或文档"); return; }
+  const { doc } = editor.view.state;
+  const mode = editor.currentMode();
+  const current = () => activeEditor() === editor && editor.view.state.doc === doc && editor.currentMode() === mode;
+  const { symbolSearch } = await import("./symbol-search");
+  if (!current() || document.querySelector("dialog[open]")) return;
+  const search = symbolSearch(doc, mode, item => {
+    if (!current()) { toastMsg("文档或语法已变化，请重新打开函数列表"); return; }
+    editor.revealLine(item.line);
+  });
+  if (!search) { toastMsg("当前语法没有符号规则，可在状态栏切换语法"); return; }
+  openCommandList("搜索函数、类型、章节或 #行号…", [], "symbols", { search });
+}
+
 function openNavigationList(): void {
   const commands = navigation.commands();
   if (!commands.length) { toastMsg("还没有跳转记录"); return; }
@@ -3799,7 +3815,7 @@ function openNavigationList(): void {
 function navigationMenu(): CtxRow {
   return {
     label: "位置导航",
-    items: (["nav-back", "nav-forward", "nav-edit", "nav-list", "jump"] as const).map(id => ({
+    items: (["nav-back", "nav-forward", "nav-edit", "nav-list", "jump", "symbol-list"] as const).map(id => ({
       label: actionTitle(id), hint: keymapState.bindings[id],
       run: () => ACTION_DEFS.find(d => d.id === id)?.run(),
     })),
@@ -5267,6 +5283,7 @@ const ACTION_DEFS: ActionDef[] = [
   { id: "nav-forward", title: "前进到下一个位置", run: () => navigation.go("forward") },
   { id: "nav-edit", title: "回到上次编辑位置", run: () => navigation.lastEdit() },
   { id: "nav-list", title: "跳转历史…", run: () => openNavigationList() },
+  { id: "symbol-list", title: "函数列表…", run: () => void openSymbols().catch(reportError) },
   { id: "bookmark-list", title: "书签列表：查找、复制与提取…", run: () => void openBookmarkList() },
   { id: "bookmark-toggle", title: "书签：切换当前行", run: () => activeBookmarkView()?.toggleBookmark() },
   { id: "bookmark-next", title: "书签：下一条", run: () => stepBookmark(false) },
@@ -5702,29 +5719,6 @@ function buildCommands(): Command[] {
         if (h) toastMsg(h.setMinimap(!h.isMinimap()) ? "概览条：开" : "概览条：关");
       },
     },
-    {
-      id: "symbol-list",
-      title: "函数列表…",
-      run: () => {
-        const h = activeEditor();
-        if (!h) return;
-        const symbols = h.listSymbols();
-        if (symbols.length === 0) {
-          toastMsg("当前语法没有符号规则");
-          return;
-        }
-        openCommandList(
-          "过滤符号…",
-          symbols.map((s) => ({
-            id: `sym-${s.line}-${s.name}`,
-            title: s.name,
-            hint: `行 ${s.line} · ${s.kind}`,
-            run: () => h.revealLine(s.line),
-          })),
-          "symbols",
-        );
-      },
-    },
     { id: "mf4", title: "测量数据…", run: () => void openMf4File() },
     { id: "theme-light", title: "主题：浅色", run: () => theme.set("light") },
     { id: "theme-dark", title: "主题：暗黑", run: () => theme.set("dark") },
@@ -5781,6 +5775,7 @@ function registerShortcuts(): void {
       return;
     }
     if (action === "jump") openJumpPrompt();
+    else if (action === "symbol-list") void openSymbols().catch(reportError);
     else if (action === "query") openQueryPanel();
     else if (action === "replace-preview") void openReplacePreview();
     else if (action === "compare") void openCompare();
