@@ -101,6 +101,8 @@ import { AiPanel, type AiScenario } from "./aipanel";
 import type { ScriptModal } from "./script-ui";
 import { Mf4View, type Mf4Query } from "./mf4-ui";
 import type { EditorHandle, EditorSnapshot } from "./editor";
+import type { LineTask } from "./line-edit";
+import { LineBar } from "./line-view";
 import {
   MACRO_STORE_MAX,
   parseMacros,
@@ -284,7 +286,7 @@ const tabs = new TabStrip(tabsEl, {
   onActivate: (id) => {
     aiPanel?.cancelPreparation("切换了文档，取样已取消，未发送");
     if (bookmarkDialog && bookmarkDialog.id !== id) bookmarkDialog.close();
-    if (formatBar && formatBar.id !== id) formatBar.close();
+    if (editBar && editBar.id !== id) editBar.close();
     if (replaceDialog && replaceDialog.id !== id) replaceDialog.close();
     document.getElementById("jump-panel")?.remove();
     if (extBarDocId !== null) hideExtBar(extBarDocId);
@@ -1705,7 +1707,7 @@ let issues: import("./issueview").IssueWorkspace | undefined;
 const pendingSourceLines = new Map<number, { line: number; point?: RecordPoint; restore?: boolean; current?: () => boolean; record?: boolean }>();
 
 function invalidateDocumentTools(id: number, afterEdit = false): void {
-  if (formatBar?.id === id) formatBar.close();
+  if (editBar?.id === id) editBar.close();
   aiPanel?.cancelPreparation("文档已变化，未发送", id);
   scriptModal?.invalidateSource(id);
   if (bookmarkDialog?.id === id) bookmarkDialog.invalidate();
@@ -3236,6 +3238,9 @@ async function openImageOcr(): Promise<void> {
 }
 
 async function newDraft(text = "", name?: string, restore?: RecoveryEntry): Promise<boolean> {
+  // Cancel before waiting for IPC. Otherwise a completed worker can still
+  // write to the old tab while the new tab is being constructed.
+  if (editBar instanceof LineBar) editBar.close();
   while (busy) await new Promise<void>((resolve) => idleWaiters.add(resolve));
   const key = restore && isDraft(restore.path)
     ? restore.path
@@ -3289,6 +3294,7 @@ interface OpenOptions {
 }
 
 async function openPath(path: string, opts?: OpenOptions): Promise<boolean> {
+  if (editBar instanceof LineBar) editBar.close();
   while (busy) await new Promise<void>((resolve) => idleWaiters.add(resolve));
   const existing = tabs.list().find((t) => t.path === path);
   if (existing) {
@@ -3338,24 +3344,39 @@ async function openPath(path: string, opts?: OpenOptions): Promise<boolean> {
   }
 }
 
-let formatBar: import("./format-view").FormatBar | undefined;
-let formatRequest = 0;
+let editBar: import("./format-view").FormatBar | LineBar | undefined;
+let editRequest = 0;
+
+function startLineTask(h: EditorHandle, task: LineTask): void {
+  if (activeEditor() !== h || !task.current()) return;
+  editBar?.close();
+  h.focus();
+  const request = ++editRequest;
+  const bar = editBar = new LineBar(h.docId, task, {
+    active: () => request === editRequest && activeEditor() === h &&
+      !document.querySelector("dialog[open], .palette-overlay, .modal-3way"),
+    focus: h.focus, notify: toastMsg,
+    closed: () => { if (editBar === bar) editBar = undefined; },
+  });
+  tabsEl.querySelector(".tabbar")!.after(bar.root);
+  void bar.run();
+}
 
 function applyFormatter(kind: FormatCommand): void {
   const h = activeEditor();
   if (!h) { toastMsg("请先打开可编辑的文档"); return; }
-  formatBar?.close();
+  editBar?.close();
   h.focus();
-  const request = ++formatRequest;
+  const request = ++editRequest;
   const { doc, selection } = h.view.state;
-  const current = () => request === formatRequest && activeEditor() === h && h.view.state.doc === doc &&
+  const current = () => request === editRequest && activeEditor() === h && h.view.state.doc === doc &&
     !document.querySelector("dialog[open], .palette-overlay, .modal-3way");
   void import("./format-view").then(({ FormatBar }) => {
     if (!current() || !h.view.state.selection.eq(selection)) return;
-    const bar = formatBar = new FormatBar(h.docId, {
+    const bar = editBar = new FormatBar(h.docId, {
       view: h.view, current, notify: toastMsg,
       anchors: () => [...h.anchors(), ...navigation.anchors(h.docId)],
-      closed: () => { if (formatBar === bar) formatBar = undefined; },
+      closed: () => { if (editBar === bar) editBar = undefined; },
     });
     tabsEl.querySelector(".tabbar")!.after(bar.root);
     return bar.run(kind);
@@ -4541,8 +4562,10 @@ async function mountDoc(info: DocInfo, path: string): Promise<void> {
       if (editorRef.isDirty()) scheduleRecovery(info.docId);
       else cancelRecovery(info.docId);
     },
+    onLineTask: task => { if (editorRef) startLineTask(editorRef, task); },
     // Includes programmatic jumps, selection changes and edits.
     onCursors: () => {
+      if (editBar instanceof LineBar && editBar.id === info.docId) editBar.selectionChanged();
       if (editorRef && info.docId === tabs.active()?.info.docId) updatePos(editorRef);
     },
     onLanguageError: (error) => {
@@ -4946,6 +4969,7 @@ async function requestCloseDocuments(ids: number[], exiting = false): Promise<bo
     toastMsg("文件操作正在进行，请稍后再关闭");
     return false;
   }
+  if (editBar instanceof LineBar && ids.includes(editBar.id)) editBar.close();
   closePending = true;
   try {
     const pending = new Map<number, { h: EditorHandle; before: EditorSnapshot; path: string }>();
@@ -5015,7 +5039,7 @@ function registerCloseGuard(): void {
 }
 
 function removeDocument(docId: number): void {
-  if (formatBar?.id === docId) formatBar.close();
+  if (editBar?.id === docId) editBar.close();
   const where = locationOf(docId);
   if (where) closedFiles.remember(where, tabs.list().findIndex(t => t.docId === docId));
   cancelRecovery(docId);
@@ -5799,6 +5823,7 @@ function buildCommands(): Command[] {
       run: () => {
         const h = activeEditor();
         if (!h) return;
+        if (editBar instanceof LineBar) editBar.close();
         toastMsg(h.startRecording() ? "开始录制宏" : "已在录制中");
       },
     },

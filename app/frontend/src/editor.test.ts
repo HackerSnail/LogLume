@@ -139,6 +139,64 @@ describe("EditorHandle parity commands (Plan 27)", () => {
     h.destroy();
   });
 
+  it("runs large interactive changes on a snapshot while preserving marks and one-step undo", async () => {
+    let pending!: import("./line-edit").LineTask;
+    const before = "z\na\n".repeat(30_000);
+    const h = await openEditable({ parent: document.createElement("div"), info: info(), ext: "txt",
+      onLineTask: task => { pending = task; } }, { text: before, invalidCount: 0 });
+    h.loadBookmarkLines([1, 3, 6, 60_001]);
+    h.lineOp("dedupe");
+    expect(h.getText()).toEqual(before);
+    expect(pending.rows).toBe(60_000);
+    const { transformSlices } = await import("./line-plan");
+    const results = transformSlices(pending.inputs.map(({ doc, from, to }) => ({
+      from, text: doc.sliceString(from, to),
+    })), pending.op);
+    expect(pending.apply(results)).toBe(true);
+    expect(h.getText()).toEqual("z\na\n");
+    expect(h.bookmarkLines()).toEqual([1, 2, 3]);
+    expect(pending.apply(results)).toBe(false);
+    expect(undo(h.view)).toBe(true);
+    expect(h.getText()).toBe(before);
+    expect(h.bookmarkLines()).toEqual([1, 3, 6, 60_001]);
+    expect(redo(h.view)).toBe(true);
+    expect(h.bookmarkLines()).toEqual([1, 2, 3]);
+    h.destroy();
+  });
+
+  it("rejects a delayed write after the selection, text or view changes", async () => {
+    let pending!: import("./line-edit").LineTask;
+    const h = await openEditable({ parent: document.createElement("div"), info: info(), ext: "txt",
+      onLineTask: task => { pending = task; } }, { text: "b\na\n".repeat(10_000), invalidCount: 0 });
+    h.lineOp("sort-asc");
+    h.view.dispatch({ selection: { anchor: 1 } });
+    expect(pending.current()).toBe(false);
+    h.lineOp("sort-asc");
+    expect(pending.current()).toBe(true);
+    h.view.dispatch({ changes: { from: 10, insert: "ok" } });
+    expect(pending.current()).toBe(false);
+    h.lineOp("sort-asc");
+    h.destroy();
+    expect(pending.current()).toBe(false);
+    expect(pending.apply([])).toBe(false);
+  });
+
+  it("keeps large recorded commands synchronous and replays on the next document in order", async () => {
+    const onLineTask = vi.fn();
+    const h = await openEditable({ parent: document.createElement("div"), info: info(), ext: "txt", onLineTask },
+      { text: "b\na\n".repeat(30_000), invalidCount: 0 });
+    h.startRecording();
+    h.lineOp("dedupe");
+    h.lineOp("reverse");
+    expect(h.stopRecording()).toBe(2);
+    expect(h.getText()).toBe("a\nb\n");
+    h.replaceText("2\n1\n".repeat(30_000));
+    h.playMacro();
+    expect(h.getText()).toBe("1\n2\n");
+    expect(onLineTask).not.toHaveBeenCalled();
+    h.destroy();
+  });
+
   it("lineOp sorts the whole document when nothing is selected", async () => {
     const handle = await mount("txt");
     handle.lineOp("sort-asc");

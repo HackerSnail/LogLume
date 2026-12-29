@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-29 — 让大范围行操作可在后台停止，取消时不写回过期结果
+
+**Files:** `app/frontend/src/{editor,editor.test,line-edit,line-plan,line-plan.test,line.worker,line-view,line-view.test,main}.ts`、`README.md`、`docs/features.md`。
+**Why:** 大日志排序曾长时间阻塞交互。基于不可变选区分块发送，排序与过滤只回传行号映射，复用原有文本、书签与一次撤销逻辑。进度条提供 Esc 和停止按钮，编辑、改变选区、切换或关闭时取消，写回前再次检查状态。宏保持同步顺序。
+**验证:** `npm --prefix app/frontend test -- src/line-plan.test.ts src/line-view.test.ts src/line-edit.test.ts src/editor.test.ts src/editorops.test.ts src/editortools.test.ts src/text-job.test.ts src/format-view.test.ts` 103 通过，`vitest run --maxWorkers=3 --minWorkers=1` 829 通过，`npm --prefix app/frontend run build` 通过。Windows WebView2 50 万行打散排序一次测得命令返回约 6 ms、总耗时约 1.42 s，期间渲染 77 帧。验证撤销、按 Esc、点击停止、修改、切换、新建取消，以及 6.3 万行分离选区去重、大小写和无变更撤销。
+
 ## 2026-12-29 — 让文档概览条填满编辑区高度，滚动复用密度图，超大文件保留视口框
 
 **Files:** `app/frontend/src/{editor,editortools,overview,overview.test}.ts`、`styles.css`、`README.md`、`docs/features.md`。

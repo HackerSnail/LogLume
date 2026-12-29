@@ -80,7 +80,9 @@ import {
   type LineOp,
 } from "./editorops";
 import { mountOverview } from "./overview";
-import { inverseRows, lineEdit, mapRowPosition, type RowMove } from "./line-edit";
+import {
+  inverseRows, largeLineEdit, lineEdit, lineScope, mapRowPosition, workerLineEdit, type LineTask, type RowMove,
+} from "./line-edit";
 import {
   classifyMove,
   extractMacroOps,
@@ -380,6 +382,8 @@ export interface OpenEditableOpts {
   onDirty?: () => void;
   /** Fires on EVERY edit (drives the 2s crash-recovery idle timer). */
   onEdit?: () => void;
+  /** Run expensive interactive line transforms on a cancellable worker. */
+  onLineTask?: (task: LineTask) => void;
   /** Decoded U+FFFD replacement count from the full load (spec §5). */
   onInvalid?: (count: number) => void;
   /** A missing optional grammar must not prevent editing the text. */
@@ -649,8 +653,21 @@ export async function openEditable(
     },
     isWrap: () => wrapOn,
     lineOp: (op: LineOp) => {
+      const state = view.state;
+      if (state.readOnly || !state.facet(EditorView.editable)) return;
+      const scope = lineScope(state);
+      // Recording and playback must preserve the order of commands.
+      if (macro === null && opts.onLineTask && largeLineEdit(scope, op)) {
+        const current = () => !destroyed && macro === null && view.state.doc === state.doc &&
+          view.state.selection.eq(state.selection) && !view.state.readOnly && view.state.facet(EditorView.editable);
+        opts.onLineTask({
+          op, inputs: scope.inputs, rows: scope.rows, current,
+          apply: results => current() && dispatchLineEdit(view, workerLineEdit(scope, results)),
+        });
+        return;
+      }
       if (macro !== null && macro.length < MACRO_MAX_OPS) macro.push({ kind: "line", op });
-      applyLineOpToView(view, op);
+      dispatchLineEdit(view, lineEdit(state, op, scope));
     },
     zoomFont: (delta: number) => {
       zoom.size = clampFontSize(zoom.size + delta);
@@ -747,7 +764,7 @@ function replayOps(view: EditorView, ops: readonly MacroOp[], times: number): vo
       } else if (op.kind === "multi-edit") {
         applyMultiEdit(view, op.edits);
       } else {
-        applyLineOpToView(view, op.op);
+        if (!view.state.readOnly && view.state.facet(EditorView.editable)) dispatchLineEdit(view, lineEdit(view.state, op.op));
       }
     }
   }
@@ -828,15 +845,14 @@ function applyMultiEdit(view: EditorView, edits: readonly RelativeEdit[]): void 
 }
 
 /** One named line operation over the selection's line range (Plan 27 semantics). */
-function applyLineOpToView(view: EditorView, op: LineOp): void {
-  if (view.state.readOnly) return;
-  const plan = lineEdit(view.state, op);
-  if (!plan) return;
+function dispatchLineEdit(view: EditorView, plan: ReturnType<typeof lineEdit>): boolean {
+  if (!plan) return false;
   view.dispatch({
     changes: plan.changes, selection: plan.selection,
     effects: moveBookmarks.of({ moves: plan.moves }),
     userEvent: "input.lines", annotations: isolateHistory.of("full"),
   });
+  return true;
 }
 
 /** Replay one recorded cursor move (Plan 30/32); plain steps ride CM commands. */
