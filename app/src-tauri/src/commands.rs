@@ -153,11 +153,12 @@ pub async fn ocr_image(
 }
 
 /// Open a document: pre-validate (spec §9 codes), then hand the path to the core.
-/// Readonly docs (>200 MiB) index in a background thread (Plan 37): `doc_open`
+/// Readonly docs (>200 MiB or a requested monitor) index in a background thread. `doc_open`
 /// returns immediately with a line estimate and `total_lines: null`; the thread
 /// streams `IndexProgress` ticks (one per 8 MiB chunk) and the front end grows
 /// the virtual list as offsets appear. Edit docs index inline (fast at ≤200 MB).
 #[tauri::command]
+#[allow(clippy::too_many_arguments)] // flat IPC options used by session restore
 pub async fn doc_open(
     window: tauri::WebviewWindow,
     workspace: u64,
@@ -166,14 +167,17 @@ pub async fn doc_open(
     open_docs: Option<Vec<u64>>,
     restoring: Option<bool>,
     encoding: Option<String>,
+    monitor: Option<bool>,
 ) -> Result<DocInfo, IpcError> {
     let owner = Owner::new(&window, workspace)?;
     let app = window.app_handle().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        open_document(
-            &app, &owner, path, on_progress, open_docs.as_deref().unwrap_or_default(),
-            restoring.unwrap_or(false), encoding.as_deref(),
-        )
+        let options = OpenOptions {
+            restoring: restoring.unwrap_or(false),
+            encoding: encoding.as_deref(),
+            monitor: monitor.unwrap_or(false),
+        };
+        open_document(&app, &owner, path, on_progress, open_docs.as_deref().unwrap_or_default(), options)
     }).await.map_err(|e| IpcError::new("io", format!("打开文件失败：{e}")))?
 }
 
@@ -200,6 +204,7 @@ fn document_info(doc_id: u64, doc: &DocFile) -> DocInfo {
         encoding: doc.encoding().as_str().to_string(),
         eol: eol_str(doc.eol_style()),
         mode: mode_str(size),
+        can_edit: size <= EDIT_THRESHOLD,
         line_count_estimate: if doc.index_done() { lines } else { lines.max(size / 32).min(u32::MAX as u64) },
         total_lines: doc.index_done().then_some(lines),
     }
@@ -218,21 +223,36 @@ fn open_for_index(path: &Path, encoding: Option<&str>) -> Result<DocFile, IpcErr
     Ok(doc)
 }
 
+struct OpenOptions<'a> {
+    restoring: bool,
+    encoding: Option<&'a str>,
+    monitor: bool,
+}
+
+// Monitoring is read-only from the first byte, even for an empty log. Avoid
+// an editable load and its full copy into the webview just to follow a file.
+fn open_info(doc: &DocFile, monitor: bool) -> DocInfo {
+    let mut info = document_info(0, doc);
+    if monitor {
+        info.mode = "readonly".into();
+    }
+    info
+}
+
 fn open_document(
     app: &AppHandle,
     owner: &Owner,
     path: String,
     on_progress: Channel<IndexProgress>,
     open_docs: &[u64],
-    restoring: bool,
-    encoding: Option<&str>,
+    options: OpenOptions<'_>,
 ) -> Result<DocInfo, IpcError> {
     let state = app.state::<AppDocs>();
     let p = Path::new(&path);
     // Restoring a saved workspace is not an explicit open. In particular,
     // it must not repopulate history after the user cleared it.
     let record_open = || {
-        if !restoring {
+        if !options.restoring {
             if let Ok(store) = crate::recent::recent_path(app) {
                 let _ = crate::recent::record_recent(&store, &path);
             }
@@ -241,13 +261,10 @@ fn open_document(
     if let Some(info) = mounted_document(&state, p, open_docs) {
         return Ok(info);
     }
-    let mut doc = open_for_index(p, encoding)?;
-
+    let mut doc = open_for_index(p, options.encoding)?;
     let size = doc.size();
-    let readonly = size > EDIT_THRESHOLD;
-
-    if readonly {
-        let mut info = document_info(0, &doc);
+    if options.monitor || size > EDIT_THRESHOLD {
+        let mut info = open_info(&doc, options.monitor);
         let doc_id = owner.document(app, doc)?;
         info.doc_id = doc_id;
         record_open();
@@ -392,8 +409,15 @@ fn tail_append(state: &AppDocs, doc_id: u64) -> Result<TailAppendJson, IpcError>
     let mut doc = arc
         .lock()
         .map_err(|_| IpcError::new("io", "document mutex poisoned"))?;
-    let result = doc.try_append().map_err(IpcError::from_core)?;
+    // Empty files have no encoding sample. Once the first bytes arrive,
+    // reopen to detect a BOM and the correct line boundaries before following.
+    let result = if doc.size() == 0 && std::fs::metadata(doc.path()).is_ok_and(|m| m.len() > 0) {
+        AppendOutcome::Rotated
+    } else {
+        doc.try_append().map_err(IpcError::from_core)?
+    };
     Ok(TailAppendJson {
+        can_edit: doc.size() <= EDIT_THRESHOLD,
         revision: doc.revision(),
         rotated: result == AppendOutcome::Rotated,
         lines_added: match result {
@@ -1792,6 +1816,41 @@ mod tail_tests {
     use super::*;
 
     #[test]
+    fn small_monitor_starts_without_an_editor_or_a_complete_index() {
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        file.write_all(b"line1\nline2").unwrap();
+        let mut doc = open_for_index(file.path(), Some("GBK")).unwrap();
+        assert_eq!(open_info(&doc, false).mode, "edit");
+        let monitor = open_info(&doc, true);
+        assert_eq!(monitor.mode, "readonly");
+        assert!(monitor.can_edit);
+        assert_eq!(monitor.encoding, "GBK");
+        assert_eq!(monitor.total_lines, None);
+        assert_eq!(doc.indexed_bytes(), 0);
+        while !doc.index_step(2).unwrap().done {}
+        assert_eq!(open_info(&doc, true).total_lines, Some(2));
+    }
+
+    #[test]
+    fn empty_monitor_reopens_first_bytes_to_detect_the_real_encoding() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let doc = open_for_index(file.path(), None).unwrap();
+        let monitor = open_info(&doc, true);
+        assert_eq!(monitor.mode, "readonly");
+        assert_eq!(monitor.total_lines, Some(1));
+        let docs = AppDocs::default();
+        let id = docs.insert(doc);
+        assert!(!tail_append(&docs, id).unwrap().rotated);
+        std::fs::write(file.path(), b"\xff\xfeA\0\n\0B\0").unwrap();
+        assert!(tail_append(&docs, id).unwrap().rotated);
+        let info = reload_doc(&docs, id, None).unwrap();
+        assert_eq!(info.encoding, EncodingLabel::Utf16Le.as_str());
+        assert_eq!(info.total_lines, Some(2));
+        assert!(docs.finish_reload(id, info.revision, true));
+        assert_eq!(docs.get(id).unwrap().lock().unwrap().text_at(1, 1).unwrap().text, "B");
+    }
+
+    #[test]
     fn tail_append_grows_then_no_change() {
         let mut f = tempfile::NamedTempFile::new().unwrap();
         f.write_all(b"a\n").unwrap();
@@ -1808,6 +1867,7 @@ mod tail_tests {
         let r = tail_append(&state, id).unwrap();
         assert_eq!(r.revision, state.get(id).unwrap().lock().unwrap().revision());
         assert!(!r.rotated);
+        assert!(r.can_edit);
         assert_eq!(r.lines_added, 1);
         assert_eq!(r.total_lines, 3);
         assert_eq!(r.size, std::fs::metadata(&path).unwrap().len());

@@ -17,6 +17,8 @@ export interface DocInfo {
   eol: string;
   /** Which view to mount: `"edit"` (≤200MB) or `"readonly"` (virtual list). */
   mode: string;
+  /** The shell may open an otherwise editable file in a read-only monitor. */
+  canEdit?: boolean;
   lineCountEstimate: number;
   totalLines: number | null;
 }
@@ -609,10 +611,11 @@ export async function docOpen(
   openDocs: number[] = [],
   restoring = false,
   encoding?: string,
+  monitor = false,
 ): Promise<DocInfo> {
   const ch = new Channel<IndexProgress>();
   ch.onmessage = onProgress;
-  return call<DocInfo>("doc_open", { path, workspace: await workspaceBegin(), onProgress: ch, openDocs, restoring, encoding });
+  return call<DocInfo>("doc_open", { path, workspace: await workspaceBegin(), onProgress: ch, openDocs, restoring, encoding, monitor });
 }
 
 export function docChunk(
@@ -1888,6 +1891,7 @@ export function keymapReset(): Promise<void> {
 
 /** Result of a tail poll; `rotated` means reopen with `docReload`. */
 export interface TailAppend {
+  canEdit: boolean;
   revision: number;
   rotated: boolean;
   linesAdded: number;

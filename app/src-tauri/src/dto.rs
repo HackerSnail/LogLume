@@ -33,6 +33,8 @@ pub struct DocInfo {
     /// or `"readonly"` (virtual list, >200MB). Single source for the §4.3/A1
     /// threshold so the shell and front end cannot drift apart.
     pub mode: String,
+    /// Whether leaving explicit monitoring can open an editor at this size.
+    pub can_edit: bool,
     pub line_count_estimate: u64,
     pub total_lines: Option<u64>,
 }
@@ -470,6 +472,7 @@ impl From<CanExportStats> for CanExportStatsJson {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TailAppendJson {
+    pub can_edit: bool,
     pub revision: u64,
     /// The file was truncated/replaced: the caller must `doc_reload`.
     pub rotated: bool,

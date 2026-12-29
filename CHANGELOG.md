@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-29 — 任意大小的日志可多选开启实时监控，支持暂停、轮转和返回编辑
+
+**Files:** `crates/lumelog-core/src/doc/file.rs`、`app/src-tauri/src/{commands,dto,menu}.rs`、`app/frontend/src/{monitor,monitor.test,editor,inspector-details,inspector-details.test,ipc,ipc-doc.test,keymap,keymap.test,main,reload-flow,reload-flow.test,session,statusbar,statusbar.test}.ts`、`app/frontend/src/styles.css`、`README.md`、`docs/features.md`。
+**Why:** 小日志和空文件以前只能整份载入编辑器，无法持续跟随。工控工具、命令面板和标签右键现可将日志直接送入只读列表，后台索引并增量跟随。支持上滚暂停、回到底部、轮转、重开和会话恢复，结束时按当前大小返回编辑或保留只读。保护脏文档，清空撤销历史前提示，空文件首次写入重新识别编码，小文件同大小同时间改写核对完整内容。
+**验证:** `cargo test --locked -p lumelog-app --lib tail_tests::` 4 通过，`cargo test --locked -p lumelog-core --lib try_append` 7 通过。`npm --prefix app/frontend test -- src/monitor.test.ts src/session.test.ts src/reload-flow.test.ts src/statusbar.test.ts src/listview.test.ts src/keymap.test.ts src/tabs.test.ts src/ipc-doc.test.ts src/editor.test.ts src/inspector-details.test.ts src/menu-contract.test.ts` 161 通过，`vitest run --maxWorkers=3 --minWorkers=1` 1004 通过，`npm --prefix app/frontend run build` 通过。`cargo test --locked --workspace` 934 通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings` 通过。Windows WebView2 隔离窗口多选空文件和 800 行日志，验证 UTF-16 LE 首次写入、两种编码追加、末行补齐、上滚暂停后刷新、恢复跟随、改名轮转、同时间同大小中段改写、Ctrl+Shift+T 重开、回到编辑恢复 JSON 语法及未保存输入保护。436 像素宽窗口无横向溢出。272 MiB 日志跟随至第 8,388,609 行，结束后保留只读及位置。
+
 ## 2026-12-29 — 重载被新输入或分块错误打断时恢复原文档版本，保留磁盘冲突检查
 
 **Files:** `app/src-tauri/src/{state,commands,lib}.rs`、`app/frontend/src/{main,ipc,reload-flow,reload-flow.test}.ts`、`docs/features.md`。

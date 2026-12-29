@@ -38,6 +38,8 @@ import {
   deleteGroupForward,
   history,
   historyKeymap,
+  undoDepth,
+  redoDepth,
   invertedEffects,
   isolateHistory,
   indentWithTab,
@@ -306,6 +308,7 @@ export interface EditorHandle extends EditorNavigation {
   getText(): string;
   isDirty(): boolean;
   snapshot(): EditorSnapshot;
+  hasHistory(): boolean;
   unchanged(snapshot: EditorSnapshot): boolean;
   /** Mark exactly the version written to disk, preserving edits made during IO. */
   markSaved(snapshot?: EditorSnapshot, appliedEol?: string, diskText?: string): void;
@@ -605,6 +608,7 @@ export async function openEditable(
     getText: () => view.state.doc.toString(),
     isDirty: () => dirty,
     snapshot,
+    hasHistory: () => undoDepth(view.state) > 0 || redoDepth(view.state) > 0,
     unchanged: (before) => before.doc === view.state.doc && before.eol === eol,
     normalizedLines: () => normalized,
     markSaved: (before = snapshot(), appliedEol = before.eol, diskText = "") => {

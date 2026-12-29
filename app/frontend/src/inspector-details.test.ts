@@ -51,6 +51,18 @@ describe("document inspector", () => {
     expect(summary).not.toContain("do not copy");
   });
 
+  it("distinguishes a monitored small log from a large read-only file in the inspector and copy", () => {
+    const { details, field, button, copy } = setup();
+    details.show({ ...file, monitor: true });
+    expect(field("模式")?.textContent).toBe("只读（日志监控）");
+    button().click();
+    expect(copy.mock.calls[0][0]).toContain("只读（日志监控）");
+    details.show(file);
+    expect(field("模式")?.textContent).toBe("只读（大文件）");
+    details.show({ ...file, buffer });
+    expect(field("模式")?.textContent).toBe("编辑（可修改）");
+  });
+
   it("keeps a focused tag input through indexing, tail metadata and a partial read", () => {
     const { details, field, input, tags } = setup();
     details.show({ ...file, indexing: true, totalLines: 100 });

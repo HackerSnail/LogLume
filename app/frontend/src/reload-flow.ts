@@ -4,6 +4,7 @@ interface Reload {
   docId: number;
   encoding?: string;
   editable: boolean;
+  monitor?: boolean;
   current(): boolean;
   accept(info: DocInfo, content: Awaited<ReturnType<typeof loadAllText>> | null): void | Promise<void>;
 }
@@ -13,7 +14,8 @@ interface Reload {
  * made while waiting for the disk, the decoder, or the last IPC block. */
 export async function receiveReload(job: Reload): Promise<boolean> {
   if (!job.current()) return false;
-  const info = await docReload(job.docId, () => {}, job.encoding);
+  const disk = await docReload(job.docId, () => {}, job.encoding);
+  const info = job.monitor ? { ...disk, mode: "readonly" } : disk;
   let applied = false;
   try {
     if (!job.current()) return false;

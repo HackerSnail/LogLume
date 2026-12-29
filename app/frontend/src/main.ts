@@ -151,7 +151,8 @@ import type { FormatCommand } from "./format-plan";
 import { macroForAccel, parseMacroBindings, serializeMacroBindings, type MacroBindings } from "./macrokeys";
 import { LaunchInbox } from "./launch";
 import { receiveReload } from "./reload-flow";
-import { ClosedFiles, historyKey, parseSession, serializeSession, StartupPlan, type FileLocation } from "./session";
+import { ClosedFiles, historyKey, parseSession, serializeSession, StartupPlan, type FileLocation, type MonitorMode } from "./session";
+import { monitorMode, monitorTitle, tailState, type TailState } from "./monitor";
 import {
   addTag,
   parseTagStore,
@@ -175,6 +176,8 @@ interface DocState {
   eol: string;
   totalLines: number;
   mode: "edit" | "readonly";
+  monitor?: boolean;
+  canEdit?: boolean;
   /** Unmappable bytes in the last decoded window (spec §5.4 persistent ⚠). */
   invalid: number;
   partialIndex?: boolean;
@@ -221,7 +224,7 @@ const externalEvents = new DocumentEvents({
 let extBarEl: HTMLElement | null = null;
 let extBarDocId: number | null = null;
 // Tail follow (Roadmap): per-doc on/paused state + one owner-bound "back to bottom" chip.
-const followStates = new Map<number, { on: boolean; paused: boolean }>();
+const followStates = new Map<number, TailState>();
 let followResumeEl: HTMLButtonElement | null = null;
 let followResumeOwner: number | null = null;
 const tailToast = new Map<number, { pending: number; at: number }>();
@@ -363,6 +366,7 @@ const status = new Statusbar(statusEl, {
     if (a) applyMode(a.info.docId, mode);
   },
   onFollow: (on) => setFollow(on),
+  onStopMonitor: () => void toggleMonitor(),
 });
 
 // Status bar: right-click copies the current document's shell-visible state.
@@ -685,6 +689,8 @@ function industrialRows(): MenuRow[] {
     { label: "导出报文 JSONL…", run: () => void onCanExport("jsonl") },
     "sep",
     { label: "打开 MF4 测量文件…", run: () => void openMf4File() },
+    { label: "打开并监控日志…", hint: "实时跟随", run: () => void openFile(true) },
+    { label: monitorTitle(monitoring()), run: () => void toggleMonitor() },
     "sep",
     { label: "分隔符表格…", hint: "CSV / TSV", run: () => void openTable() },
     { label: "离线错误汇总…", hint: "告警 / 错误", run: () => void openIssues() },
@@ -1161,6 +1167,7 @@ function openListContextMenu(e: MouseEvent, list: ListView, docId: number): void
       checked: followOn,
       run: () => setFollow(!followOn),
     },
+    { label: monitorTitle(monitoring(docId)), run: () => void toggleMonitor(docId) },
   ];
   showContextMenu(e.clientX, e.clientY, rows);
 }
@@ -1248,6 +1255,10 @@ function openTabContextMenu(e: MouseEvent, side = false): void {
     { label: "另存为…", disabled: !editors.has(docId), run: () => void saveDocument(docId, true) },
     { label: tabs.active()?.info.docId === docId ? "文件对比…" : "与当前文档对比…",
       hint: keymapState.bindings.compare, run: () => void openCompare(docId) },
+    { label: monitorTitle(monitoring(docId)), disabled: !path, icon: "i-follow", run: () => {
+      tabs.activate(docId);
+      void toggleMonitor(docId);
+    } },
     { label: "从磁盘重新加载", disabled: !path, run: () => {
       tabs.activate(docId);
       reloadActive();
@@ -1368,7 +1379,7 @@ function updateInspector(docId: number | null, refreshGit = false): void {
   inspectorDetails?.show({
     id: docId, path, size: ds.size, mtime: ds.mtime, encoding: ds.encoding, invalid: ds.invalid,
     eol: ds.eol, totalLines: ds.totalLines, indexed: indexed.get(docId) ?? ds.totalLines,
-    indexing: indexing.has(docId), incomplete: ds.partialIndex,
+    indexing: indexing.has(docId), incomplete: ds.partialIndex, monitor: ds.monitor,
     buffer: handle ? bufferInfo(handle) : undefined,
   });
 }
@@ -3239,13 +3250,14 @@ async function decodeSelection(): Promise<void> {
   }
 }
 
-async function openFile(): Promise<void> {
+async function openFile(monitor = false): Promise<void> {
   const picked = await open({
+    title: monitor ? "打开并监控日志" : undefined,
     multiple: true,
     filters: [{ name: "日志/文本", extensions: ["*"] }],
   });
-  if (typeof picked === "string") await openPath(picked);
-  else if (Array.isArray(picked)) await openPaths(picked);
+  const paths = typeof picked === "string" ? [picked] : picked;
+  if (Array.isArray(paths)) await openPaths(paths, monitor);
 }
 
 /** The review loads on demand. Recognition never blocks regular file I/O. */
@@ -3328,15 +3340,16 @@ async function newDraft(text = "", name?: string, restore?: RecoveryEntry): Prom
   }
 }
 
-async function openPaths(paths: string[]): Promise<void> {
+async function openPaths(paths: string[], monitor = false): Promise<void> {
   let failed = 0;
   for (const path of paths) {
-    if (!(await openPath(path))) failed++;
+    if (!(await openPath(path, monitor ? { monitor: "follow" } : undefined))) failed++;
   }
   if (paths.length > 1 && failed) toastMsg(`已处理 ${paths.length} 个文件，${failed} 个无法打开`);
 }
 
 interface OpenOptions {
+  monitor?: MonitorMode;
   quiet?: boolean;
   restoring?: boolean;
   startup?: StartupPlan;
@@ -3365,6 +3378,7 @@ async function openPath(path: string, opts?: OpenOptions): Promise<boolean> {
   if (existing) {
     closedFiles.forget(path);
     if (!tabPlacement(path, opts).background) tabs.activate(existing.docId);
+    if (opts?.monitor) await changeMonitor(existing.docId, true);
     return true;
   }
   openingStartupFile = !!opts?.startup;
@@ -3378,15 +3392,17 @@ async function openPath(path: string, opts?: OpenOptions): Promise<boolean> {
     const info = await docOpen(path, (progress) => {
       if (mounted) onIndexProgress(progress);
       else early = progress;
-    }, tabs.list().map(({ docId }) => docId), opts?.restoring, opts?.location?.encoding);
+    }, tabs.list().map(({ docId }) => docId), opts?.restoring, opts?.location?.encoding,
+      !!(opts?.monitor || opts?.location?.monitor));
     if (tabs.get(info.docId)) {
       closedFiles.forget(path);
       if (!tabPlacement(path, opts).background) tabs.activate(info.docId);
+      if (opts?.monitor) await changeMonitor(info.docId, true);
       return true;
     }
     opened = info.docId;
     mountingDocs.add(opened);
-    // The shell owns the ≤200MB split (spec §4.3/A1) via `DocInfo.mode`.
+    // The shell also sends small logs directly to the list when monitoring.
     if (info.mode === "readonly") mountList(info, path, opts);
     else await mountDoc(info, path, opts);
     mounted = true;
@@ -3961,6 +3977,8 @@ function locationOf(id: number): FileLocation | undefined {
   if (!ds || isDraft(ds.path)) return;
   const place: FileLocation = { path: ds.path, line: 1, column: 1 };
   if (ds.explicitEncoding) place.encoding = ds.explicitEncoding;
+  const monitor = monitorMode(ds.monitor, followStates.get(id));
+  if (monitor) place.monitor = monitor;
   if (ds.syntax && ds.syntax !== "auto") place.syntax = ds.syntax;
   const handle = editors.get(id);
   if (handle) {
@@ -3989,7 +4007,7 @@ function restoreLocation(id: number, place: FileLocation): void {
     const line = doc.line(Math.min(doc.lines, place.line));
     const at = line.from + columnOffset(line.text, place.column);
     h.view.dispatch({ selection: { anchor: at }, scrollIntoView: true });
-  } else if (place.line > 1) {
+  } else if (place.line > 1 && place.monitor !== "follow") {
     pendingSourceLines.set(id, { line: place.line, restore: true });
     resumeSourceLine(id);
   }
@@ -4532,7 +4550,9 @@ async function reloadDirtyFromDisk(docId: number, path: string): Promise<void> {
 
 /** Reload only the version that was clean, or the exact edit snapshot the
  * user explicitly agreed to discard. Check again after all text has arrived. */
-async function reloadDocFromDisk(docId: number, path: string, discard?: EditorSnapshot): Promise<void> {
+async function reloadDocFromDisk(
+  docId: number, path: string, discard?: EditorSnapshot, monitoring?: boolean,
+): Promise<void> {
   const ds = docStates.get(docId);
   if (!ds || ds.path !== path || !tabs.get(docId)) return;
   if (watchReloading.has(docId) || switchingEncoding.has(docId)) {
@@ -4542,11 +4562,12 @@ async function reloadDocFromDisk(docId: number, path: string, discard?: EditorSn
   const handle = editors.get(docId);
   const list = lists.get(docId);
   const before = discard ?? handle?.snapshot();
+  const monitor = monitoring ?? ds.monitor;
   const sameTab = () => docStates.get(docId) === ds && ds.path === path && !!tabs.get(docId);
   watchReloading.add(docId);
   try {
     const applied = await receiveReload({
-      docId, encoding: ds.explicitEncoding, editable: !!handle,
+      docId, encoding: ds.explicitEncoding, editable: !!handle, monitor,
       current: () => sameTab() && (!handle || (!!before && handle.unchanged(before) && (!!discard || !handle.isDirty()))),
       accept: async (info, content) => {
         const total = info.totalLines ?? info.lineCountEstimate;
@@ -4556,16 +4577,23 @@ async function reloadDocFromDisk(docId: number, path: string, discard?: EditorSn
           if (info.mode === "readonly") {
             dropEditorFind(docId);
             editors.delete(docId);
-            mountList(info, path);
+            mountList(info, path, { monitor: monitor ? "follow" : undefined });
           } else {
+            const line = list?.findStartLine() ?? 1;
             dropLogFind(docId);
             await mountDoc(info, path);
             lists.delete(docId);
+            restoreLocation(docId, { path, line, column: 1, syntax: ds.syntax });
           }
           const current = docStates.get(docId);
-          if (current) current.explicitEncoding = ds.explicitEncoding;
+          if (current) {
+            current.explicitEncoding = ds.explicitEncoding;
+            if (current.mode === "readonly") current.syntax = ds.syntax;
+          }
         } else {
           ds.revision = info.revision;
+          ds.monitor = monitor;
+          ds.canEdit = info.canEdit;
           ds.encoding = info.encoding;
           ds.eol = info.eol;
           ds.totalLines = total;
@@ -4586,13 +4614,17 @@ async function reloadDocFromDisk(docId: number, path: string, discard?: EditorSn
             tabs.refreshDirty(docId);
           } else if (list) {
             const scroll = list.scrollTop();
+            const follow = monitoring === false ? tailState() : followStates.get(docId);
+            const pinned = follow?.on && !follow.paused;
+            if (monitoring === false && follow) followStates.set(docId, follow);
             list.loadBookmarkLines((bookmarkStore[path] ?? []).filter(n => n <= total));
             list.invalidate(false);
             list.setView(null, false, false);
             list.clearSelection();
-            const follow = followStates.get(docId);
-            if (follow?.on && !follow.paused) list.scrollToBottom();
-            else list.setScrollTop(scroll);
+            if (pinned && follow) {
+              follow.paused = false;
+              list.scrollToBottom();
+            } else list.setScrollTop(scroll);
           }
         }
       },
@@ -4619,7 +4651,10 @@ async function reloadDocFromDisk(docId: number, path: string, discard?: EditorSn
     if (tabs.active()?.info.docId === docId) {
       refreshPanels(true);
     } else refreshSidebar();
-    toastMsg(`已重新加载：${basenameOf(path)}`);
+    if (monitoring !== undefined) saveSession();
+    toastMsg(monitoring === true ? "已开启只读监控，上滚可暂停跟随"
+      : monitoring === false ? (current.mode === "edit" ? "已结束监控，返回编辑" : "已结束监控，大文件保持只读")
+      : `已重新加载：${basenameOf(path)}`);
   } catch (err) {
     if (docStates.get(docId) !== ds) return;
     tabs.setExternalFlag(docId, true);
@@ -4727,6 +4762,7 @@ async function mountDoc(info: DocInfo, path: string, opts?: OpenOptions): Promis
 
 /** Mount the read-only virtual list (spec §4.3). No full load — windows on demand. */
 function mountList(info: DocInfo, path: string, opts?: OpenOptions): void {
+  const monitor = opts?.monitor ?? opts?.location?.monitor;
   const total = info.totalLines ?? info.lineCountEstimate;
   // Deferred open (Plan 37): totalLines is null until the done tick — start
   // with nothing indexed so rows render as 待索引 while offsets stream in.
@@ -4738,6 +4774,9 @@ function mountList(info: DocInfo, path: string, opts?: OpenOptions): void {
     eol: info.eol || "LF",
     totalLines: total,
     mode: "readonly",
+    monitor: !!monitor,
+    canEdit: info.canEdit,
+    syntax: opts?.location?.syntax,
     invalid: 0,
     size: info.size,
     mtime: info.mtimeMillis,
@@ -4779,7 +4818,7 @@ function mountList(info: DocInfo, path: string, opts?: OpenOptions): void {
       return !!state?.on && !state.paused;
     },
   });
-  followStates.set(info.docId, { on: false, paused: false });
+  followStates.set(info.docId, tailState(monitor));
   if (info.totalLines === null) indexing.add(info.docId);
   list.loadBookmarkLines((bookmarkStore[path] ?? []).filter(n => info.totalLines === null || n <= total));
   lists.set(info.docId, list);
@@ -5233,7 +5272,7 @@ function syncStatus(docId: number): void {
     return;
   }
   const st = followStates.get(docId);
-  status.setFollowAvailable(true);
+  status.setFollowAvailable(true, ds.monitor, ds.canEdit);
   status.setFollow(st?.on ?? false);
   if (st?.on && st.paused) {
     showFollowResume(docId);
@@ -5245,17 +5284,56 @@ function syncStatus(docId: number): void {
 
 // ---- tail follow (Roadmap: 监控 tail 与滚动截断) ---------------------------
 
-function setFollow(on: boolean): void {
-  const a = tabs.active();
-  if (!a) return;
-  const docId = a.info.docId;
-  const st = followStates.get(docId) ?? { on: false, paused: false };
-  st.on = on;
-  st.paused = false;
+function monitoring(id = tabs.active()?.info.docId): boolean {
+  return id !== undefined && !!docStates.get(id)?.monitor;
+}
+
+async function toggleMonitor(id = tabs.active()?.info.docId): Promise<void> {
+  if (id === undefined) return openFile(true);
+  if (busy || closePending || savingAll) return toastMsg("请等待当前文件操作完成");
+  await changeMonitor(id, !monitoring(id));
+}
+
+async function changeMonitor(docId: number, start: boolean): Promise<void> {
+  const ds = docStates.get(docId);
+  if (!ds || isDraft(ds.path)) return toastMsg("请先保存文档，再开启日志监控");
+  if (watchReloading.has(docId) || switchingEncoding.has(docId) || writingDocs.has(docId)) {
+    return toastMsg("请等待当前文件操作完成");
+  }
+  const handle = editors.get(docId);
+  if (handle?.isDirty()) return toastMsg("当前文档有未保存的修改，请先保存再监控");
+  if (start && lists.has(docId)) {
+    setFollow(true, docId);
+    return;
+  }
+  if (!start && !ds.canEdit) {
+    ds.monitor = false;
+    setFollow(false, docId);
+    toastMsg("已结束监控，大文件保持只读");
+    return;
+  }
+  if (start && handle?.hasHistory()) {
+    const snapshot = handle.snapshot();
+    const accepted = await ask("切换到只读监控会重新读取磁盘，并清空当前标签的撤销记录。是否继续？", {
+      title: "监控日志", kind: "warning", okLabel: "开始监控", cancelLabel: "取消",
+    });
+    if (!accepted || docStates.get(docId) !== ds || editors.get(docId) !== handle ||
+        !handle.unchanged(snapshot) || watchReloading.has(docId) || switchingEncoding.has(docId) ||
+        writingDocs.has(docId)) return;
+  }
+  await reloadDocFromDisk(docId, ds.path, undefined, start);
+}
+
+function setFollow(on: boolean, docId = tabs.active()?.info.docId): void {
+  if (docId === undefined || !lists.has(docId)) return;
+  const st = tailState(on ? "follow" : "browse");
   followStates.set(docId, st);
-  status.setFollow(on);
-  if (on) lists.get(docId)?.scrollToBottom();
-  else hideFollowResume();
+  const ds = docStates.get(docId);
+  // Keep a followed log in the list if rotation replaces it with a small file.
+  if (ds && on) ds.monitor = true;
+  syncStatus(docId);
+  if (tabs.active()?.info.docId === docId) updateInspector(docId);
+  saveSession();
 }
 
 function onListScroll(docId: number, top: number, maxScroll: number): void {
@@ -5318,6 +5396,7 @@ async function handleReadonlyAppend(docId: number, path: string): Promise<void> 
     if (r.size <= ds.size) return;
     const previous = ds.totalLines;
     ds.size = r.size;
+    ds.canEdit = r.canEdit;
     ds.revision = r.revision;
     ds.mtime = r.mtimeMillis;
     ds.eol = r.eol;
@@ -5329,6 +5408,7 @@ async function handleReadonlyAppend(docId: number, path: string): Promise<void> 
     if (st?.on && !st.paused) list.scrollToBottom();
     if (docId === tabs.active()?.info.docId) {
       status.setEol(r.eol);
+      status.setFollowAvailable(true, ds.monitor, ds.canEdit);
       updateInspector(docId);
     }
     if (!r.linesAdded) return;
@@ -5670,6 +5750,8 @@ const ACTION_DEFS: ActionDef[] = [
   { id: "inspector", title: "显示 / 隐藏文档信息栏", run: () => toggleInspector() },
   { id: "can-regex", title: "CAN 正则试跑与规则…", run: () => void editCanPattern() },
   { id: "open-blf", title: "打开 BLF…", run: () => void openBlfFile() },
+  { id: "open-monitor", title: "打开并监控日志…", run: () => void openFile(true) },
+  { id: "toggle-monitor", title: "切换当前日志监控", run: () => void toggleMonitor() },
   { id: "open-mf4", title: "打开 MF4 测量数据…", run: () => void openMf4File() },
   { id: "viewer", title: "查看文档（XLSX / XLSM / DOCX / PDF / PPTX）…", run: () => void openViewerFile() },
   { id: "can-trace", title: "CAN 趋势图（选中报文或首个可见组）…", run: openCurrentTrace },
@@ -5898,7 +5980,7 @@ function openScriptManager(): void {
 function buildCommands(): Command[] {
   const bound: Command[] = ACTION_DEFS.map((d) => ({
     id: d.id,
-    title: d.title,
+    title: d.id === "toggle-monitor" ? monitorTitle(monitoring()) : d.title,
     hint: keymapState.bindings[d.id],
     run: d.run,
   }));

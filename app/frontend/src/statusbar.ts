@@ -45,6 +45,7 @@ export interface StatusbarCallbacks {
   onMode?: (mode: string) => void;
   /** Tail follow toggle (read-only docs only). */
   onFollow?: (on: boolean) => void;
+  onStopMonitor?: () => void;
 }
 
 /** One entry of the syntax dropdown: display text + the id sent back on change. */
@@ -69,6 +70,7 @@ export class Statusbar {
   private readonly invalidEl: HTMLElement;
   private readonly watchEl: HTMLElement;
   private readonly followBtn: HTMLButtonElement;
+  private readonly stopMonitor: HTMLButtonElement;
 
   constructor(root: HTMLElement, cb: StatusbarCallbacks = {}) {
     this.root = root;
@@ -121,16 +123,25 @@ export class Statusbar {
       cb.onFollow?.(on);
     });
 
+    this.stopMonitor = document.createElement("button");
+    this.stopMonitor.type = "button";
+    this.stopMonitor.className = "status-monitor-stop";
+    this.stopMonitor.textContent = "结束监控";
+    this.stopMonitor.hidden = true;
+    this.stopMonitor.addEventListener("click", () => cb.onStopMonitor?.());
+
     root.append(
       labeled("编码", this.encSel), this.invalidEl,
       labeled("行尾", this.eolSel),
       labeled("语法", this.modeSel),
-      this.followBtn, this.watchEl, this.dirtyEl, this.posEl,
+      this.followBtn, this.stopMonitor, this.watchEl, this.dirtyEl, this.posEl,
     );
   }
 
   /** Show/hide the tail-follow toggle (read-only docs only). */
-  setFollowAvailable(on: boolean): void {
+  setFollowAvailable(on: boolean, monitoring = false, canEdit = false): void {
+    this.stopMonitor.hidden = !on || !monitoring;
+    this.stopMonitor.title = canEdit ? "结束监控，从磁盘重新载入编辑器" : "结束监控，保留大文件只读视图";
     this.followBtn.style.display = on ? "" : "none";
     if (!on) this.setFollow(false);
   }

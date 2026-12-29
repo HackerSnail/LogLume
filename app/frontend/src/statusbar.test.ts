@@ -120,6 +120,24 @@ describe("Statusbar tail follow (Roadmap)", () => {
     expect(btn.classList.contains("active")).toBe(false);
   });
 
+  it("only offers to end an explicit monitor and reflects whether editing is available", () => {
+    const root = document.createElement("div");
+    let stops = 0;
+    const bar = new Statusbar(root, { onStopMonitor: () => { stops++; } });
+    const end = root.querySelector<HTMLButtonElement>(".status-monitor-stop")!;
+    bar.setFollowAvailable(true);
+    expect(end.hidden).toBe(true);
+    bar.setFollowAvailable(true, true, true);
+    expect(end.hidden).toBe(false);
+    expect(end.title).toContain("编辑器");
+    end.click();
+    expect(stops).toBe(1);
+    bar.setFollowAvailable(true, true, false);
+    expect(end.title).toContain("大文件");
+    bar.clear();
+    expect(end.hidden).toBe(true);
+  });
+
   it("reports toggle changes with onFollow", () => {
     const root = document.createElement("div");
     document.body.append(root);

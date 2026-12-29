@@ -13,12 +13,15 @@ export const SESSION_DOCS_MAX = 50;
 
 /** Coordinates refer to the source document, never a filtered row ordinal.
  * A saved location is metadata only. No selection text or unsaved buffer. */
+export type MonitorMode = "follow" | "paused" | "browse";
+
 export interface FileLocation {
   path: string;
   line: number;
   column: number;
   encoding?: string;
   syntax?: string;
+  monitor?: MonitorMode;
 }
 
 export interface SavedSession {
@@ -58,6 +61,9 @@ export function normalizeSession(raw: SavedSession): SavedSession {
     if (loc.encoding && ENCODING_LABELS.includes(loc.encoding)) safe.encoding = loc.encoding;
     if (typeof loc.syntax === "string" && loc.syntax.length <= 256 && loc.syntax !== "auto" && loc.syntax) {
       safe.syntax = loc.syntax;
+    }
+    if (loc.monitor === "follow" || loc.monitor === "paused" || loc.monitor === "browse") {
+      safe.monitor = loc.monitor;
     }
     locations.set(loc.path, safe);
   }

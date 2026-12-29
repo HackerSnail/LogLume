@@ -58,6 +58,7 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
             "快速打开…",
             Some("CmdOrCtrl+P"),
         )?)
+        .item(&mi(app, "menu:open-monitor", "打开并监控日志…", None)?)
         .item(&mi(app, "menu:open-mf4", "打开 MF4 测量数据…", None)?)
         .item(&mi(app, "menu:open-blf", "打开 BLF 报文记录…", None)?)
         .item(&mi(app, "menu:viewer", "打开文档查看器…", None)?)
@@ -163,6 +164,7 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
 
     // 数据: CAN dock / DBC / CAN export / parser dock / scripts.
     let data = SubmenuBuilder::new(app, "数据")
+        .item(&mi(app, "menu:toggle-monitor", "切换当前日志监控", None)?)
         .item(&mi(app, "menu:can-panel", "报文面板：显示 / 隐藏", None)?)
         .item(&mi(app, "menu:can-trace", "CAN 趋势图…", None)?)
         .item(&mi(app, "menu:can-timing", "CAN 周期检查…", None)?)

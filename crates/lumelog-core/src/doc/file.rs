@@ -279,7 +279,17 @@ impl DocFile {
             return Ok(AppendOutcome::Rotated);
         }
         if new_size == self.size {
-            return Ok(if changed != self.mtime { AppendOutcome::Rotated } else { AppendOutcome::NoChange });
+            if changed != self.mtime {
+                return Ok(AppendOutcome::Rotated);
+            }
+            // A small log in a read-only monitor also receives watch events
+            // for rewrites with restored timestamps and unchanged edges.
+            if let Some(digest) = self.indexed_digest() {
+                if file_digest(&probe, self.size)? != digest {
+                    return Ok(AppendOutcome::Rotated);
+                }
+            }
+            return Ok(AppendOutcome::NoChange);
         }
         let tail_sig = sample_tail(&mut probe, new_size)?;
         let before = self.line_count();
@@ -829,6 +839,23 @@ mod append_tests {
         assert_eq!(doc.chunk_at(2, 1).unwrap().text, "c");
         assert_eq!(doc.disk_meta().0, fs::metadata(&p).unwrap().len());
         fs::remove_dir_all(p.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn try_append_checks_middle_rewrites_even_when_times_and_edges_match() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("monitor.log");
+        let mut bytes = vec![b'x'; 4096];
+        std::fs::write(&path, &bytes).unwrap();
+        let mut doc = DocFile::open(&path, 10_000).unwrap();
+        let old_time = doc.mtime();
+        assert_eq!(doc.try_append().unwrap(), AppendOutcome::NoChange);
+        bytes[2048] = b'\n';
+        std::fs::write(&path, &bytes).unwrap();
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(old_time).unwrap();
+        assert_eq!(doc.try_append().unwrap(), AppendOutcome::Rotated);
+        assert_eq!(doc.line_count(), 1);
+        assert_eq!(DocFile::open(&path, 10_000).unwrap().line_count(), 2);
     }
 
     #[test]

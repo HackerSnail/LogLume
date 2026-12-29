@@ -19,6 +19,7 @@ interface FileInfo {
   indexed: number;
   indexing: boolean;
   incomplete?: boolean;
+  monitor?: boolean;
   buffer?: BufferInfo;
 }
 
@@ -98,7 +99,7 @@ export class InspectorDetails {
     this.file = file;
     if (!file) return;
     if (file.buffer) this.set("模式", this.editMode(file.buffer));
-    else this.set("模式", "只读（大文件）");
+    else this.set("模式", file.monitor ? "只读（日志监控）" : "只读（大文件）");
     this.set("磁盘大小", file.path ? humanSize(file.size) : "未保存", false, file.path ? file.size + " B" : "");
     this.set("修改时间", file.path ? formatSavedAt(file.mtime) : "—");
     this.set("编码", file.encoding);

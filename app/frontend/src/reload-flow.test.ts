@@ -76,6 +76,15 @@ describe("reload acceptance", () => {
     },
   );
 
+  it("keeps a rotated monitor in the list when the replacement would normally be editable", async () => {
+    const job = { ...make(), monitor: true };
+    ipc.docReload.mockResolvedValue({ ...info, canEdit: true });
+    expect(await receiveReload(job)).toBe(true);
+    expect(job.accept).toHaveBeenCalledWith({ ...info, mode: "readonly", canEdit: true }, null);
+    expect(ipc.loadAllText).not.toHaveBeenCalled();
+    expect(ipc.docReloadFinish.mock.calls).toEqual([[9, 70, true]]);
+  });
+
   it("reports a superseded confirmation without retrying it against a later revision", async () => {
     ipc.docReloadFinish.mockRejectedValue(new Error("superseded"));
     await expect(receiveReload(make())).rejects.toThrow("superseded");

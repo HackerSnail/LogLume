@@ -39,6 +39,8 @@ export const ACTION_IDS = [
   "can-panel",
   "open-blf",
   "open-mf4",
+  "open-monitor",
+  "toggle-monitor",
   "viewer",
   "can-trace",
   "can-export-csv",

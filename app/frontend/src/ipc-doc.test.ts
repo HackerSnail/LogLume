@@ -17,10 +17,10 @@ describe("recent files and session restores", () => {
   it("only suppresses history on restore and keeps path operations distinct", async () => {
     ipc.invoke.mockResolvedValueOnce(12).mockResolvedValue(undefined);
     await docOpen("a", vi.fn(), [1]);
-    await docOpen("b", vi.fn(), [1], true, "UTF-16 BE");
+    await docOpen("b", vi.fn(), [1], true, "UTF-16 BE", true);
     expect(ipc.invoke.mock.calls[0]).toEqual(["workspace_begin", {}]);
-    expect(ipc.invoke.mock.calls[1][1]).toMatchObject({ workspace: 12, path: "a", restoring: false });
-    expect(ipc.invoke.mock.calls[2][1]).toMatchObject({ workspace: 12, path: "b", restoring: true, encoding: "UTF-16 BE" });
+    expect(ipc.invoke.mock.calls[1][1]).toMatchObject({ workspace: 12, path: "a", restoring: false, monitor: false });
+    expect(ipc.invoke.mock.calls[2][1]).toMatchObject({ workspace: 12, path: "b", restoring: true, encoding: "UTF-16 BE", monitor: true });
     await recentCatalog();
     await recentPin("a", true);
     await recentRemove("a");

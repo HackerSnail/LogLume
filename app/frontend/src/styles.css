@@ -794,7 +794,8 @@ html[data-tauri-platform="mac"] .win-btns {
 .status-watch {
   color: var(--warn);
 }
-.status-follow {
+.status-follow,
+.status-monitor-stop {
   height: var(--h-control-sm);
   padding: 0 10px;
   border: 1px solid transparent;
@@ -805,7 +806,8 @@ html[data-tauri-platform="mac"] .win-btns {
   white-space: nowrap;
   cursor: pointer;
 }
-.status-follow:hover {
+.status-follow:hover,
+.status-monitor-stop:hover {
   background: var(--hover);
 }
 .status-follow.active {
@@ -3261,7 +3263,7 @@ html[data-tauri-platform="mac"] .win-btns {
   #status .status-label { display: none; }
   #status .mode { max-width: 108px; }
   #status select { padding-inline: 1px; }
-  #status .status-follow { padding-inline: 4px; }
+  #status .status-follow, #status .status-monitor-stop { padding-inline: 4px; }
 }
 @media (max-width: 460px) {
   #status .mode { max-width: 90px; }
