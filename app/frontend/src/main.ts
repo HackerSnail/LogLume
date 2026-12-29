@@ -156,6 +156,7 @@ import type { FormatCommand } from "./format-plan";
 import { macroForAccel, parseMacroBindings, serializeMacroBindings, type MacroBindings } from "./macrokeys";
 import { LaunchInbox } from "./launch";
 import { receiveReload } from "./reload-flow";
+import { ALERT_PRESET_KEY } from "./alert-id";
 import { ClosedFiles, historyKey, parseSession, serializeSession, StartupPlan, type FileLocation, type MonitorMode } from "./session";
 import { MonitorPoll, monitorNotice, type MonitorProblem } from "./monitor-poll";
 import { FollowActions, monitorMode, monitorTitle, resumeTail, tailState, trackAppend, type TailState } from "./monitor";
@@ -184,6 +185,7 @@ interface DocState {
   mode: "edit" | "readonly";
   monitor?: boolean;
   monitorProblem?: MonitorProblem;
+  alertPreset?: string;
   canEdit?: boolean;
   /** Unmappable bytes in the last decoded window (spec §5.4 persistent ⚠). */
   invalid: number;
@@ -3444,6 +3446,11 @@ async function openPath(path: string, opts?: OpenOptions): Promise<boolean> {
     closedFiles.forget(path);
     if (opts?.location) restoreLocation(info.docId, opts.location);
     if (early) onIndexProgress(early);
+    // Install the baseline before releasing appends queued during mount.
+    if (docStates.get(info.docId)?.alertPreset) {
+      try { await ensureAlertPanel(info.docId, true); }
+      catch (error) { reportError(error); }
+    }
     void refreshWatchStatus(); // a new directory may have failed to watch
     if (!opts?.restoring) void refreshRecent();
     saveSession();
@@ -4015,7 +4022,10 @@ function locationOf(id: number): FileLocation | undefined {
   const place: FileLocation = { path: ds.path, line: 1, column: 1 };
   if (ds.explicitEncoding) place.encoding = ds.explicitEncoding;
   const monitor = monitorMode(ds.monitor, followStates.get(id));
-  if (monitor) place.monitor = monitor;
+  if (monitor) {
+    place.monitor = monitor;
+    if (ds.alertPreset) place.alertPreset = ds.alertPreset;
+  }
   if (ds.syntax && ds.syntax !== "auto") place.syntax = ds.syntax;
   const handle = editors.get(id);
   if (handle) {
@@ -4058,9 +4068,9 @@ function scheduleSession(): void {
 
 /** Structural changes and app exit flush immediately. Scrolling and caret
  * movement are coalesced. Skip interim writes while rebuilding the session. */
-function saveSession(): void {
+function saveSession(): boolean {
   window.clearTimeout(savingSessionTimer);
-  if (restoringSession) return;
+  if (restoringSession) return true; // deferred until the full tab list is ready
   try {
     const opened = tabs.list();
     const locations: FileLocation[] = [];
@@ -4073,8 +4083,9 @@ function saveSession(): void {
       active: tabs.active()?.info.path ?? null,
       locations,
     }));
+    return true;
   } catch {
-    /* storage unavailable: no session restore */
+    return false;
   }
 }
 
@@ -4838,6 +4849,7 @@ function mountList(info: DocInfo, path: string, opts?: OpenOptions): void {
     totalLines: total,
     mode: "readonly",
     monitor: !!monitor,
+    alertPreset: monitor ? opts?.location?.alertPreset : undefined,
     canEdit: info.canEdit,
     syntax: opts?.location?.syntax,
     invalid: 0,
@@ -5547,11 +5559,14 @@ function syncAlerts(id: number): void {
   const tracker = panel?.tracker;
   const count = tracker?.enabled ? tracker.history.matched : 0;
   const failed = !!tracker?.error;
-  tabs.setAlerts(id, count, failed);
-  if (tabs.active()?.info.docId === id) status.setAlerts(!!tracker?.enabled, count, !!panel?.open, failed);
+  const warning = panel?.bindingError;
+  tabs.setAlerts(id, count, failed, warning);
+  if (tabs.active()?.info.docId === id) status.setAlerts(!!tracker?.enabled, count, !!panel?.open, failed, warning);
 }
 
 function dropAlerts(id: number): void {
+  const ds = docStates.get(id);
+  if (ds) delete ds.alertPreset;
   alertPanels.get(id)?.destroy();
   alertPanels.delete(id);
   tabs.setAlerts(id, 0);
@@ -5590,6 +5605,49 @@ function toggleAlertPanel(): void {
   else void openAlerts();
 }
 
+function refreshAlertPresets(): void {
+  for (const panel of alertPanels.values()) panel.presetsChanged();
+}
+
+window.addEventListener("storage", event => {
+  if (event.key === ALERT_PRESET_KEY || event.key === null) refreshAlertPresets();
+});
+
+async function ensureAlertPanel(docId: number, restoring = false): Promise<import("./alert-view").AlertPanel | undefined> {
+  const ds = docStates.get(docId);
+  const { AlertPanel } = await import("./alert-view");
+  const active = tabs.active()?.info.docId === docId;
+  if (!ds?.monitor || docStates.get(docId) !== ds || !lists.has(docId) || (!restoring && !active)) return;
+  const existing = alertPanels.get(docId);
+  if (existing) return existing;
+  const panel = new AlertPanel(docId, {
+    source: () => {
+      if (docStates.get(docId) !== ds || !ds.monitor || ds.partialIndex || indexing.has(docId)) return;
+      return { revision: ds.revision, encoding: ds.encoding, totalLines: ds.totalLines };
+    },
+    remember: id => {
+      if (docStates.get(docId) !== ds || !ds.monitor) return false;
+      ds.alertPreset = id;
+      if (saveSession()) return true;
+      delete ds.alertPreset;
+      return false;
+    },
+    changed: () => syncAlerts(docId),
+    presetsChanged: refreshAlertPresets,
+    validate: monitorAlertValidate,
+    scan: monitorAlertScan,
+    copy: text => copyText(text, "已复制提醒预览"),
+    export: text => void exportAlerts(ds.path, text),
+    jump: (hit, point) => jumpToAlert(docId, hit, point),
+    clearPoint: point => lists.get(docId)?.clearPoint(point),
+    focusLog: () => lists.get(docId)?.root.focus(),
+  });
+  alertPanels.set(docId, panel);
+  tabsEl.querySelector(".tabbar")!.after(panel.root);
+  if (ds.alertPreset) panel.restore(ds.alertPreset, active);
+  return panel;
+}
+
 async function openAlerts(seed?: string): Promise<void> {
   try {
     if (busy || closePending || savingAll) return toastMsg("请等待当前文件操作完成");
@@ -5602,31 +5660,8 @@ async function openAlerts(seed?: string): Promise<void> {
       await changeMonitor(id, true);
     }
     if (!monitoring(id) || tabs.active()?.info.docId !== id) return;
-    const docId = id;
-    const { AlertPanel } = await import("./alert-view");
-    if (!monitoring(docId) || tabs.active()?.info.docId !== docId) return;
-    const ds = docStates.get(docId);
-    if (!ds || !lists.has(docId)) return;
-    let panel = alertPanels.get(docId);
-    if (!panel) {
-      panel = new AlertPanel(docId, {
-        source: () => {
-          const d = docStates.get(docId);
-          if (!d?.monitor || d.partialIndex || indexing.has(docId)) return;
-          return { revision: d.revision, encoding: d.encoding, totalLines: d.totalLines };
-        },
-        changed: () => syncAlerts(docId),
-        validate: monitorAlertValidate,
-        scan: monitorAlertScan,
-        copy: text => copyText(text, "已复制提醒预览"),
-        export: text => void exportAlerts(ds.path, text),
-        jump: (hit, point) => jumpToAlert(docId, hit, point),
-        clearPoint: point => lists.get(docId)?.clearPoint(point),
-        focusLog: () => lists.get(docId)?.root.focus(),
-      });
-      alertPanels.set(docId, panel);
-      tabsEl.querySelector(".tabbar")!.after(panel.root);
-    }
+    const panel = await ensureAlertPanel(id);
+    if (!panel || tabs.active()?.info.docId !== id || alertPanels.get(id) !== panel) return;
     panel.show(seed);
   } catch (error) { reportError(error); }
 }

@@ -18,8 +18,9 @@ function setup() {
   const validate = vi.fn(async () => {});
   const copy = vi.fn(), jump = vi.fn(), focusLog = vi.fn(), send = vi.fn(), changed = vi.fn();
   const clearPoint = vi.fn();
+  const remember = vi.fn((_id?: string) => true);
   const panel = new AlertPanel(0, {
-    clearPoint,
+    clearPoint, remember, presetsChanged: () => panel.presetsChanged(),
     source: () => ({ ...source }), validate, scan, copy, jump, focusLog, export: send, changed,
   });
   const el = panel.root;
@@ -31,7 +32,7 @@ function setup() {
   const list = el.querySelector<HTMLElement>(".alert-rows")!;
   const key = (target: HTMLElement, key: string, ctrlKey = false) =>
     target.dispatchEvent(new KeyboardEvent("keydown", { key, ctrlKey, bubbles: true, cancelable: true }));
-  return { source, scan, validate, clearPoint, panel, el, btn, scope, mode, pattern, list, copy, jump, focusLog, send, key };
+  return { source, scan, validate, clearPoint, remember, panel, el, btn, scope, mode, pattern, list, copy, jump, focusLog, send, key };
 }
 
 afterEach(() => { document.body.textContent = ""; localStorage.clear(); });
@@ -372,5 +373,128 @@ describe("preset dialog", () => {
     expect(pattern.value).toContain("总线离线");
     expect(scope.value).toBe("recent");
     expect(localStorage.getItem(ALERT_PRESET_KEY)).toBe("broken");
+  });
+});
+
+describe("per-monitor session restore", () => {
+  const saveRule = () => new AlertPresets(localStorage).add("已保存", {
+    rule: { mode: "regex", pattern: "ERROR|超时", caseSensitive: true, word: false }, scope: "all",
+  });
+
+  it("restores a named condition without opening the panel, stealing focus or persisting any matches", async () => {
+    const item = saveRule();
+    const { btn, panel, el, source, scan, validate, remember } = setup();
+    const other = document.createElement("button");
+    document.body.append(other);
+    other.focus();
+    panel.restore(item.id, false);
+    await vi.waitFor(() => expect(panel.tracker.history.matched).toBe(2));
+    expect(validate).toHaveBeenCalledWith(item.rule);
+    expect(el.hidden).toBe(true);
+    expect(panel.open).toBe(false);
+    expect(document.activeElement).toBe(other);
+    source.totalLines = 5;
+    source.revision++;
+    scan.mockResolvedValueOnce(batch(5, 2, [3]));
+    panel.tracker.append();
+    await vi.waitFor(() => expect(panel.tracker.history.matched).toBe(3));
+    panel.activate(true);
+    expect(el.hidden).toBe(true);
+    panel.show();
+    expect(btn("remember").getAttribute("aria-pressed")).toBe("true");
+    expect(btn("remember").title).toContain(item.name);
+    expect(remember).not.toHaveBeenCalled();
+    btn("clear").click();
+    expect(remember).not.toHaveBeenCalled();
+    btn("stop").click();
+    expect(remember).toHaveBeenCalledWith(undefined);
+    expect(btn("remember").hidden).toBe(true);
+  });
+
+  it("requires opt-in, protects a valid binding on a bad edit and removes it on a real change", async () => {
+    const preset = saveRule();
+    const { panel, btn, pattern, scope, validate, remember } = setup();
+    await panel.tracker.start(preset.rule, preset.scope);
+    expect(btn("remember").hidden).toBe(false);
+    expect(btn("remember").getAttribute("aria-pressed")).toBe("false");
+    expect(remember).not.toHaveBeenCalled();
+    btn("remember").click();
+    expect(remember).toHaveBeenLastCalledWith(preset.id);
+    validate.mockRejectedValueOnce(new Error("bad regex"));
+    await panel.tracker.start({ ...preset.rule, pattern: "[" }, "new");
+    expect(remember).toHaveBeenCalledOnce();
+    expect(btn("remember").getAttribute("aria-pressed")).toBe("true");
+    pattern.value = "new";
+    scope.value = "new";
+    await panel.tracker.start({ ...preset.rule, pattern: "new" }, "new");
+    expect(remember).toHaveBeenLastCalledWith(undefined);
+    expect(btn("remember").hidden).toBe(true);
+    expect(panel.tracker.enabled).toBe(true);
+  });
+
+  it("preserves a renamed binding and never silently switches to a replacement with the same name", async () => {
+    const preset = saveRule();
+    const { panel, btn, el, remember } = setup();
+    panel.restore(preset.id, true);
+    await vi.waitFor(() => expect(panel.tracker.history.matched).toBe(2));
+    panel.show();
+    const book = new AlertPresets(localStorage);
+    book.rename(preset.id, "新名称");
+    panel.presetsChanged();
+    expect(btn("remember").title).toContain("新名称");
+    expect(remember).not.toHaveBeenCalled();
+    book.replace(preset.id, { ...preset, scope: "new" });
+    panel.presetsChanged();
+    expect(remember).toHaveBeenCalledWith(undefined);
+    expect(el.textContent).toContain("本次提醒继续");
+    expect(panel.tracker.scope).toBe("all");
+    expect(panel.tracker.history.matched).toBe(2);
+  });
+
+  it("shows unavailable preset or failed rule validation and drops the reference without scanning", async () => {
+    const one = setup(), two = setup();
+    const item = saveRule();
+    two.validate.mockRejectedValueOnce(new Error("invalid"));
+    two.panel.restore(item.id, true);
+    await vi.waitFor(() => expect(two.panel.bindingError).toContain("校验失败"));
+    new AlertPresets(localStorage).remove(item.id);
+    one.panel.restore(item.id, true);
+    expect(one.panel.bindingError).toContain("预设已更新或删除");
+    for (const ui of [one, two]) {
+      expect(ui.remember).toHaveBeenLastCalledWith(undefined);
+      expect(ui.scan).not.toHaveBeenCalled();
+      expect(ui.el.hidden).toBe(true);
+      ui.panel.show();
+      expect(ui.el.textContent).toContain(ui.panel.bindingError);
+    }
+  });
+
+  it("does not report success after a session write fails or the selected preset disappears", async () => {
+    const item = saveRule();
+    const { panel, btn, remember } = setup();
+    await panel.tracker.start(item.rule, item.scope);
+    remember.mockReturnValueOnce(false);
+    btn("remember").click();
+    expect(panel.bindingError).toContain("写入失败");
+    expect(btn("remember").getAttribute("aria-pressed")).toBe("false");
+    const book = new AlertPresets(localStorage);
+    book.remove(item.id);
+    btn("remember").click();
+    expect(panel.bindingError).toContain("预设已变化");
+    expect(remember).toHaveBeenCalledOnce();
+    expect(panel.tracker.enabled).toBe(true);
+  });
+
+  it("lets the user detach an example without stopping its matching rule", async () => {
+    const { panel, btn, remember } = setup();
+    panel.restore("sample-bus", true);
+    await vi.waitFor(() => expect(panel.tracker.enabled).toBe(true));
+    panel.show();
+    expect(btn("remember").title).toContain("CAN 总线");
+    btn("remember").click();
+    expect(remember).toHaveBeenCalledWith(undefined);
+    expect(panel.tracker.enabled).toBe(true);
+    btn("remember").click();
+    expect(remember).toHaveBeenLastCalledWith("sample-bus");
   });
 });

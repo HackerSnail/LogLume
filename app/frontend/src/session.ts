@@ -2,6 +2,7 @@
 //! the active one, restored on startup. Pure rules; storage I/O in `main.ts`.
 
 import { isDraft } from "./drafts";
+import { alertId } from "./alert-id";
 import { ENCODING_LABELS } from "./encoding-menu";
 
 /** Windows also accepts a forward slash from command line arguments. */
@@ -22,6 +23,7 @@ export interface FileLocation {
   encoding?: string;
   syntax?: string;
   monitor?: MonitorMode;
+  alertPreset?: string;
 }
 
 export interface SavedSession {
@@ -64,6 +66,7 @@ export function normalizeSession(raw: SavedSession): SavedSession {
     }
     if (loc.monitor === "follow" || loc.monitor === "paused" || loc.monitor === "browse") {
       safe.monitor = loc.monitor;
+      if (alertId(loc.alertPreset)) safe.alertPreset = loc.alertPreset;
     }
     locations.set(loc.path, safe);
   }

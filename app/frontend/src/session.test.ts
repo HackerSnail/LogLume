@@ -150,3 +150,27 @@ describe("startup order", () => {
     expect(loc.path).toBe(path);
   });
 });
+
+describe("monitor alert references", () => {
+  it("retains only recognized preset identifiers on valid monitored locations", () => {
+    const id = "df6a6829-fc94-4978-8faa-3cfe7c0b5e8f";
+    const locations = [
+      { monitor: "follow", alertPreset: id }, { monitor: "paused", alertPreset: "sample-bus" },
+      { monitor: "browse", alertPreset: "sample-timeout" }, { alertPreset: id },
+      { monitor: "invalid", alertPreset: id }, { monitor: "follow", alertPreset: "raw pattern" },
+      { monitor: "follow", alertPreset: { id, pattern: "raw pattern" } },
+      { monitor: "follow", alertPreset: "sample-other" },
+    ].map((extra, i) => ({ path: "f" + i, line: 8, column: 3, rule: "raw pattern", ...extra }));
+    const data = parseSession(JSON.stringify({ paths: locations.map(l => l.path), active: "f2", locations }));
+    expect(data.locations?.map(l => l.alertPreset)).toEqual([
+      id, "sample-bus", "sample-timeout", undefined, undefined, undefined, undefined, undefined,
+    ]);
+    expect(serializeSession(data)).not.toContain("raw pattern");
+    const plan = new StartupPlan(data, ["f0"]);
+    expect(plan.files[0].location?.alertPreset).toBe(id);
+    expect(plan.files[1].location?.alertPreset).toBe("sample-timeout");
+    const closed = new ClosedFiles();
+    closed.remember(data.locations![0], 2);
+    expect(closed.pop()?.alertPreset).toBe(id);
+  });
+});

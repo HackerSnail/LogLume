@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-29 — 按监控标签选择随会话恢复提醒，预设更新时保护正在运行的条件
+
+**Files:** `app/frontend/src/{alert-binding,alert-id,alert-preset-dialog,alert-presets,alert-view,alert-view.test,main,session,session.test,statusbar,statusbar.test,tabs,tabs.test}.ts`、`README.md`、`docs/features.md`。
+**Why:** 长期调试多份日志时不必重新配每个工位。只有主动选择的标签才记录预设编号，重开时按该范围重新统计，面板收起且不抢焦点。更名保留关联，停止、更改有效条件、删除或覆盖预设会取消关联。无效规则、丢失的预设和会话写入异常均有反馈。
+**验证:** `npm --prefix app/frontend test -- src/alert-presets.test.ts src/alert-model.test.ts src/alert-view.test.ts src/ipc-doc.test.ts src/monitor.test.ts src/monitor-poll.test.ts src/keymap.test.ts src/menu-contract.test.ts src/tabs.test.ts src/statusbar.test.ts src/listview-dom.test.ts src/recordview.test.ts src/navigation.test.ts src/session.test.ts` 180 通过，`vitest run --maxWorkers=3 --minWorkers=1` 1058 通过，`npm --prefix app/frontend run build` 通过。Windows WebView2 隔离实测 UTF-8 全文与 UTF-16 LE 仅新增标签，重载后在后台分别命中 3 和 1 行，会话不含条件原文和名称。重开关闭的标签恢复命中及更名后的预设，无效规则保留原关联。删除共同的预设后两标签都解除关联且各自继续统计到 4 行。验证预设找不到、强制会话写入失败和重启后无错误关联。
+
 ## 2026-12-29 — 本机保存和复用日志提醒预设，内置超时、总线离线和复位示例
 
 **Files:** `app/frontend/src/{alert-model,alert-view,alert-view.test,alert-presets,alert-presets.test,alert-preset-dialog}.ts`、`app/frontend/src/alert-preset-dialog.css`、`README.md`、`docs/features.md`。

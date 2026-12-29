@@ -200,12 +200,12 @@ export class Statusbar {
     this.eolSel.disabled = !editable;
   }
 
-  setAlerts(active = false, count = 0, open = false, failed = false): void {
-    const label = failed ? "提醒中断" : count ? `提醒 ${count.toLocaleString()}` : active ? "提醒中" : "提醒";
+  setAlerts(active = false, count = 0, open = false, failed = false, warning = ""): void {
+    const label = failed ? "提醒中断" : count ? `提醒 ${count.toLocaleString()}` : warning ? "提醒设置异常" : active ? "提醒中" : "提醒";
     if (this.alerts.textContent !== label) this.alerts.textContent = label;
-    this.alerts.classList.toggle("has-hits", count > 0 || failed);
+    this.alerts.classList.toggle("has-hits", count > 0 || failed || !!warning);
     this.alerts.setAttribute("aria-expanded", String(open));
-    this.alerts.title = failed ? "提醒扫描中断，请重试" : open ? "收起实时提醒" : "设置日志实时提醒，查看命中行";
+    this.alerts.title = failed ? "提醒扫描中断，请重试" : warning || (open ? "收起实时提醒" : "设置日志实时提醒，查看命中行");
   }
 
   /** Keep the last readable rows and the user's scroll mode during rotation. */

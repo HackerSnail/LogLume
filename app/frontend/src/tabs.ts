@@ -300,11 +300,11 @@ export class TabStrip {
   }
 
   /** A bounded-width tally, independent of dirty and external-change flags. */
-  setAlerts(docId: number, count: number, failed = false): void {
+  setAlerts(docId: number, count: number, failed = false, warning = ""): void {
     const entry = this.entries.get(docId);
     if (!entry) return;
     let badge = entry.el.querySelector<HTMLElement>(".tab-alerts");
-    if (!count && !failed) {
+    if (!count && !failed && !warning) {
       badge?.remove();
       return;
     }
@@ -313,9 +313,9 @@ export class TabStrip {
       badge.className = "tab-alerts";
       entry.dir.after(badge);
     }
-    const value = failed ? "!" : count > 99 ? "99+" : String(count);
+    const value = failed || (warning && !count) ? "!" : count > 99 ? "99+" : String(count);
     if (badge.textContent !== value) badge.textContent = value;
-    badge.title = failed ? "提醒扫描中断，请打开提醒面板重试" : `实时提醒命中 ${count.toLocaleString()} 行`;
+    badge.title = failed ? "提醒扫描中断，请打开提醒面板重试" : warning || `实时提醒命中 ${count.toLocaleString()} 行`;
     badge.setAttribute("aria-label", badge.title);
   }
 

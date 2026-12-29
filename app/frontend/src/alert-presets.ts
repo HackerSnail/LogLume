@@ -1,7 +1,8 @@
 import { isPattern, sameRule, type AlertScope } from "./alert-model";
 import type { AlertRule } from "./ipc";
 
-export const ALERT_PRESET_KEY = "lumelog.alert-presets.v1";
+import { ALERT_PRESET_KEY, userAlertId } from "./alert-id";
+export { ALERT_PRESET_KEY } from "./alert-id";
 export const MAX_ALERT_PRESETS = 32;
 export const modes: Record<AlertRule["mode"], string> = {
   error: "错误及以上", warn: "告警及以上", fatal: "仅致命",
@@ -68,8 +69,7 @@ function parse(data: string | null): AlertPreset[] {
     const names = new Set(alertExamples.map(p => keyOf(p.name)));
     const ids = new Set<string>();
     return values.map((raw: AlertPreset) => {
-      if (!raw || typeof raw.name !== "string" || typeof raw.id !== "string" ||
-          !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(raw.id) || ids.has(raw.id)) throw invalid();
+      if (!raw || typeof raw.name !== "string" || !userAlertId(raw.id) || ids.has(raw.id)) throw invalid();
       const name = presetName(raw.name);
       if (names.has(keyOf(name))) throw invalid();
       names.add(keyOf(name));

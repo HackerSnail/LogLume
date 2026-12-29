@@ -6,6 +6,7 @@ import "./alert-preset-dialog.css";
 interface PresetDialogHost {
   validate(rule: AlertRule): Promise<void>;
   load(preset: AlertPreset, start: boolean): void;
+  saved(): void;
   closed(): void;
 }
 
@@ -200,8 +201,8 @@ export class AlertPresetDialog {
     this.rename.value = preset.name;
     const label = this.confirm.querySelector("label")!;
     label.textContent = action === "rename" ? "新名称" : action === "update"
-      ? `将“${preset.name}”替换为面板当前条件？正在运行的提醒保持原条件。`
-      : `删除预设“${preset.name}”？正在运行的提醒将继续。`;
+      ? `将“${preset.name}”替换为面板当前条件？正在运行的提醒保持原条件，已关联的标签将取消随会话恢复。`
+      : `删除预设“${preset.name}”？正在运行的提醒将继续，已关联的标签将取消随会话恢复。`;
     this.button("confirm").textContent = action === "remove" ? "确认删除" : action === "update" ? "确认更新" : "确认更名";
     this.button("confirm").classList.toggle("ap-danger", action === "remove");
     this.controls();
@@ -247,6 +248,7 @@ export class AlertPresetDialog {
         this.render(item.id);
         this.message(`已保存“${item.name}”`);
       }
+      this.host.saved();
     } catch (error) {
       this.message(alertError(error), true);
     } finally {

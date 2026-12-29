@@ -123,6 +123,11 @@ describe("TabStrip external flag (real DOM)", () => {
     expect(host.querySelector(".tab-label")?.textContent).toBe("a.log");
     strip.setAlerts(0, 1, true);
     expect(badge.textContent).toBe("!");
+    strip.setAlerts(0, 0, false, "恢复失败");
+    expect(badge.title).toBe("恢复失败");
+    expect(badge.textContent).toBe("!");
+    strip.setAlerts(0, 12, false, "写入失败");
+    expect(badge.textContent).toBe("12");
     strip.setAlerts(0, 0);
     expect(host.querySelector(".tab-alerts")).toBeNull();
     expect(host.querySelector<HTMLElement>(".ext-dot")?.title).toBe("等待文件恢复");

@@ -3,12 +3,15 @@ import type { AlertHit, AlertRule } from "./ipc";
 import type { RecordPoint } from "./recordindex";
 import { modes, scopes, type AlertSettings } from "./alert-presets";
 import { AlertPresetDialog } from "./alert-preset-dialog";
+import { AlertBinding } from "./alert-binding";
 import { labels } from "./issuemodel";
 import "./alert-view.css";
 
 interface PanelHost extends AlertHost {
   jump(row: AlertHit, point?: RecordPoint): void;
   clearPoint(point: RecordPoint): void;
+  remember(id?: string): boolean;
+  presetsChanged(): void;
   copy(tsv: string): void;
   export(tsv: string): void;
   focusLog(): void;
@@ -27,6 +30,7 @@ function pointOf(hit: AlertHit): RecordPoint {
 export class AlertPanel {
   readonly root = document.createElement("section");
   readonly tracker: AlertTracker;
+  private readonly binding: AlertBinding;
   private active = true;
   private expanded = true;
   private selected?: number;
@@ -42,6 +46,7 @@ export class AlertPanel {
   private readonly progress: HTMLProgressElement;
   private readonly patternBox: HTMLElement;
   private readonly starts: HTMLButtonElement;
+  private readonly remember: HTMLButtonElement;
   private readonly stops: HTMLButtonElement;
   private readonly retry: HTMLButtonElement;
   private readonly word: HTMLButtonElement;
@@ -68,6 +73,7 @@ export class AlertPanel {
       </div>
       <div class="alert-tools">
         <span class="alert-summary" role="status"></span>
+        <button data-action="remember" aria-pressed="false" hidden>随会话恢复</button>
         <button data-action="retry" hidden>重试</button>
         <button data-action="latest" title="定位最新一条">最新</button>
         <button data-action="copy" title="复制列表中的预览，附原始行列号">复制预览</button>
@@ -85,7 +91,9 @@ export class AlertPanel {
     this.notice = this.root.querySelector(".alert-notice")!;
     this.summary = this.root.querySelector(".alert-summary")!;
     this.progress = this.root.querySelector("progress")!;
+    this.binding = new AlertBinding(preset => host.remember(preset));
     this.tracker = new AlertTracker(id, { ...host, changed: () => {
+      this.binding.refresh(this.tracker);
       this.checkLocation();
       this.refresh();
       this.host.changed();
@@ -98,6 +106,11 @@ export class AlertPanel {
     }
     for (const [value, label] of Object.entries(scopes)) this.scope.append(new Option(label, value));
     this.button("presets", () => this.openPresets());
+    this.remember = this.button("remember", () => {
+      this.binding.toggle(this.tracker);
+      this.refresh();
+      this.host.changed();
+    });
     this.sensitive = this.button("case", () => this.toggle(this.sensitive));
     this.word = this.button("word", () => this.toggle(this.word));
     this.starts = this.button("start", () => this.start());
@@ -123,6 +136,26 @@ export class AlertPanel {
   }
 
   get open(): boolean { return this.expanded; }
+
+  get bindingError(): string { return this.binding.error; }
+
+  /** Restore silently, even for the active tab. Neither focus nor scrolling
+   * belongs to a monitor which the user has not opened this session. */
+  restore(id: string, active: boolean): void {
+    this.expanded = false;
+    this.activate(active);
+    const preset = this.binding.restore(id);
+    if (preset) {
+      this.fill(preset);
+      void this.tracker.start(preset.rule, preset.scope);
+    } else this.host.changed();
+  }
+
+  presetsChanged(): void {
+    this.binding.refresh(this.tracker, true);
+    this.refresh();
+    this.host.changed();
+  }
 
   private button(name: string, run?: () => void): HTMLButtonElement {
     const el = this.root.querySelector<HTMLButtonElement>(`[data-action="${name}"]`)!;
@@ -152,7 +185,9 @@ export class AlertPanel {
     this.presets = new AlertPresetDialog(
       { rule: this.rule(), scope: this.scope.value as AlertScope }, this.tracker.enabled, {
         validate: rule => this.host.validate(rule),
+        saved: () => this.host.presetsChanged(),
         load: (preset, start) => {
+          this.binding.prefer(preset.id);
           this.fill(preset);
           if (start) void this.tracker.start(preset.rule, preset.scope);
           else (this.patternBox.hidden ? this.mode : this.pattern).focus();
@@ -174,6 +209,10 @@ export class AlertPanel {
 
   private edit(): void {
     this.tracker.validationError = "";
+    if (this.binding.error || this.binding.note) {
+      this.binding.dismiss();
+      this.host.changed();
+    }
     this.refresh();
   }
 
@@ -252,6 +291,16 @@ export class AlertPanel {
     this.starts.title = t.enabled && !unchanged ? "应用新条件并重新统计" : "按所选范围开始统计，之后持续检查更新";
     this.stops.hidden = !t.enabled && !t.validating;
     this.button("presets").disabled = t.validating;
+    const saved = this.binding.preset;
+    this.remember.hidden = !saved;
+    if (saved) {
+      this.remember.disabled = t.validating;
+      const bound = !!this.binding.id;
+      this.remember.setAttribute("aria-pressed", String(bound));
+      this.remember.title = bound ? `取消恢复“${saved.name}”，本次提醒继续`
+        : `重开此标签或恢复会话时，自动启用“${saved.name}”并重新统计`;
+      setText(this.remember, bound ? "✓ 随会话恢复" : "随会话恢复");
+    }
     this.retry.hidden = !t.error || !t.enabled;
     for (const action of ["copy", "export", "latest"]) this.button(action).disabled = !rows.length;
     const largeScan = t.scanning && (t.progress?.total ?? 0) >= 1024 * 1024;
@@ -267,12 +316,13 @@ export class AlertPanel {
       this.progress.value = t.progress.bytes;
     }
     const warning = [
-      t.validationError, t.error,
+      t.validationError, t.error, this.binding.error,
       skipped ? `跳过 ${skipped.toLocaleString()} 条超过 8 MiB 的记录` : "",
       invalid ? "部分字符解码异常" : "",
     ].filter(Boolean);
     this.notice.classList.toggle("alert-error", !!warning.length);
     if (t.enabled && !unchanged && rule) warning.push(`仍按原条件提醒（${modes[rule.mode]}${rule.pattern ? " " + rule.pattern : ""}）`);
+    if (this.binding.note) warning.push(this.binding.note);
     if (t.staleTail) warning.push("停止后末行已更新，旧预览仅定位到行");
     if (t.note) warning.push(t.note);
     setText(this.notice, warning.join(" · "));

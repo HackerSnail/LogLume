@@ -121,6 +121,12 @@ describe("Statusbar tail follow (Roadmap)", () => {
     bar.setAlerts(true, 7, true, true);
     expect(button.textContent).toContain("中断");
     expect(button.getAttribute("aria-expanded")).toBe("true");
+    bar.setAlerts(false, 0, false, false, "预设不存在");
+    expect(button.textContent).toContain("设置异常");
+    expect(button.title).toBe("预设不存在");
+    bar.setAlerts(true, 4, true, false, "写入失败");
+    expect(button.textContent).toContain("4");
+    expect(button.title).toBe("写入失败");
     bar.clear();
     expect(button.hidden).toBe(true);
     expect(button.textContent).toBe("提醒");
