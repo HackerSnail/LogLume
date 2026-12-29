@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-30 — 按跨标签查找结果批量添加和移除书签，保留其他行及未保存位置
+
+**Files:** `app/frontend/src/{find-result-marks,find-result-marks.test,findfiles,editor,main,save-dialog}.ts`、`app/frontend/src/findfiles.css`、`README.md`、`docs/features.md`。
+**Why:** 筛选后逐行加书签容易漏记，尤其同名路径、只读日志和未保存文档。新增按文件核对的书签窗口，显示已有、缺少、跳过、未保存与超限情况，移除需重新勾选。按实际锚点计入容量，提交前验证原行与书签，失败回退已处理文档。干净文档立即记住书签，编辑中的文档保存时再持久化。确认窗口的键盘循环跳过不可用动作。
+**验证:** `npm --prefix app/frontend test -- src/find-result-marks.test.ts src/findfiles.test.ts src/find-lines.test.ts src/findtabs.test.ts src/bookmarks-store.test.ts src/bookmark-view.test.ts src/bookmark-model.test.ts src/editor.test.ts src/editor-find.test.ts src/save-dialog.test.ts src/listview-dom.test.ts src/monitor-poll.test.ts` 140 通过，`vitest run --maxWorkers=3 --minWorkers=1` 1130 通过，`npm --prefix app/frontend run build` 通过。Windows WebView2 5 份 9 行批量新增，筛选后选 2 份移除 2 行，保存编辑后核对磁盘路径书签。UTF-16 监控追加时只处理原有完整行，436 像素宽正常。2,001 行文件禁止新增，其他 4 份新增 7 条。缩到 2,000 行后逐项核对本机记录，再整批移除。
+
 ## 2026-12-30 — 从跨标签查找转入替换预览，范围锁定到筛选后的有效原文行
 
 **Files:** `app/frontend/src/{find-lines,find-lines.test,findfiles,findfiles.test,findresults,main,replace-batch,replace-batch.test,replace-documents,replace-view}.ts`、`app/frontend/src/replace-view.css`、`README.md`、`docs/features.md`。

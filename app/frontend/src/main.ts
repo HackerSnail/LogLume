@@ -3880,6 +3880,7 @@ function openFindInFiles(initial?: string, inTabs = false): void {
       copy: text => navigator.clipboard.writeText(text),
       create: newDraft,
       reveal: revealFileMatch,
+      marks: resultBookmarkSource,
       replace: async range => {
         await openReplacePreview({ options: range.options }, true, range);
         return !!replaceDialog;
@@ -3887,6 +3888,29 @@ function openFindInFiles(initial?: string, inTabs = false): void {
     });
     directorySearch.show(initial, inTabs ? "open" : undefined);
   }).catch(reportError);
+}
+
+function resultBookmarkSource(tab: FifTab): import("./find-result-marks").MarkSource | undefined {
+  const id = tab.docId;
+  const state = docStates.get(id);
+  const editor = editors.get(id);
+  const view = editor ?? lists.get(id);
+  if (!view || !state) return;
+  const path = state.path;
+  const unsaved = isDraft(path) || view.isDirty();
+  const set = editor?.bookmarkBatch() ?? (lines => view.loadBookmarkLines(lines));
+  return {
+    read: () => view.bookmarkLines(),
+    anchors: () => editor?.bookmarkAnchorCount() ?? view.bookmarkLines().length,
+    current: line => {
+      if (!currentSearchTab(tab, line) || docStates.get(id) !== state || state.path !== path ||
+          (editors.get(id) ?? lists.get(id)) !== view || (isDraft(path) || view.isDirty()) !== unsaved ||
+          switchingEncoding.has(id) || watchReloading.has(id) || writingDocs.has(id)) return false;
+      const total = editor?.view.state.doc.lines ?? ((indexed.get(id) ?? state.totalLines) - (indexing.has(id) ? 1 : 0));
+      return line <= total;
+    },
+    set, save: unsaved ? undefined : lines => rememberBookmarks(path, lines),
+  };
 }
 
 function stepDirectoryResult(step: number): void {

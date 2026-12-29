@@ -304,6 +304,7 @@ export interface EditorHandle extends EditorNavigation {
   clipboardRows(active: () => boolean, notify: (msg: string) => void): ReturnType<typeof editorClipboardRows>;
   anchors(): number[];
   bookmarkBatch(): (lines: number[]) => void;
+  bookmarkAnchorCount(): number;
   /** Same element as `view.dom` — lets `TabStrip` treat editors/lists uniformly. */
   readonly root: HTMLElement;
   getText(): string;
@@ -605,6 +606,7 @@ export async function openEditable(
     clipboardRows: (active, notify) => editorClipboardRows(view, active, notify),
     anchors: () => editorAnchors(view),
     bookmarkBatch: () => bookmarkBatch(view),
+    bookmarkAnchorCount: () => view.state.field(bookmarksPos).anchors.length,
     root: view.dom,
     getText: () => view.state.doc.toString(),
     isDirty: () => dirty,

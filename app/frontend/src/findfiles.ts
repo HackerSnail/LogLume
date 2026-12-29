@@ -10,6 +10,7 @@ import "./findfiles.css";
 interface Host {
   tabs?: TabSearch;
   replace?(range: FoundLines): Promise<boolean>;
+  marks?: import("./find-result-marks").LookupMarks;
   currentPath(): string;
   reveal(hit: FifHit): Promise<boolean>;
   create(text: string, name: string): Promise<boolean>;
@@ -109,6 +110,7 @@ export class FindFiles {
         <button data-act="path">复制路径</button>
         <button data-act="all" title="复制筛选后的全部结果，含文件名、行列和预览">复制清单</button>
         <button data-act="draft" title="把筛选后的结果清单放入新文档">新建清单</button>
+        <button data-act="marks" hidden>结果行书签…</button>
         <button data-act="replace" hidden>在结果行中替换…</button>
         <button data-act="clear">清空结果</button>
       </footer>
@@ -139,6 +141,7 @@ export class FindFiles {
         case "current": this.input("root").value = containingFolder(host.currentPath()); break;
         case "clear": this.clear(); break;
         case "replace": void this.replaceRows(); break;
+        case "marks": void this.markRows(); break;
         case "prev": this.results.cycle(-1); break;
         case "next": this.results.cycle(1); break;
         case "open": void this.reveal(); break;
@@ -298,18 +301,21 @@ export class FindFiles {
     return !!this.last && (this.scope !== this.lastScope || JSON.stringify(this.request()) !== JSON.stringify(this.last));
   }
 
-  private syncReplace(): void {
+  private syncRowActions(): void {
     const button = this.button("replace");
+    const marks = this.button("marks");
     button.hidden = !this.host.replace || !this.lastScope || this.lastScope === "monitors";
-    if (button.hidden) return;
+    marks.hidden = !this.host.marks || !this.lastScope;
+    if (button.hidden && marks.hidden) return;
     const changed = this.changed();
-    button.disabled = !this.results.count || this.opening || !!this.task || changed;
+    marks.disabled = button.disabled = !this.results.count || this.opening || !!this.task || changed;
+    marks.title = changed ? "查找条件已改动，请重新查找" : "对筛选后的有效结果行批量新增或移除书签";
     button.title = changed ? "查找条件已改动，请重新查找" : "只在筛选后的可编辑结果行内预览替换，跳过只读或过期标签";
   }
 
   private status(): void {
     if (this.task) return;
-    this.syncReplace();
+    this.syncRowActions();
     const changed = this.changed();
     const status = this.get(".ff-status");
     status.textContent = (changed ? "条件已更改 · 上次结果  " : "") + (this.description || "就绪");
@@ -318,7 +324,7 @@ export class FindFiles {
 
   private sync(): void {
     const r = this.results;
-    this.syncReplace();
+    this.syncRowActions();
     const empty = this.get(".ff-empty");
     empty.hidden = !!r.count;
     empty.textContent = r.total ? "当前筛选没有匹配的结果" :
@@ -349,6 +355,25 @@ export class FindFiles {
     this.get("details").hidden = true;
     this.results.reset();
     this.status();
+  }
+
+  private async markRows(): Promise<void> {
+    if (this.opening || this.task || !this.host.marks || !this.results.count || !this.lastScope || !this.last || this.changed()) return;
+    this.opening = true;
+    this.sync();
+    try {
+      const { manageMarks } = await import("./find-result-marks");
+      if (!this.dialog.open || this.changed() || !this.last || !this.results.count) return;
+      const range = foundLines(this.results.filtered, this.last, this.partial);
+      const result = await manageMarks(range, this.host.marks);
+      if (result) this.tell(result);
+    } catch (e) {
+      this.tell(message(e), true);
+    } finally {
+      this.opening = false;
+      this.results.refresh();
+      if (this.dialog.open) this.button("marks").focus({ preventScroll: true });
+    }
   }
 
   private async replaceRows(): Promise<void> {
