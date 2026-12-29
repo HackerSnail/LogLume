@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-29 — 中止合并按清单恢复文件，保留无关改动和暂存后的编辑
+
+**Files:** `app/frontend/src/{gitpanel,gitpanel.test,git-abort,save-dialog,ipc}.ts`、`styles.css`、`app/src-tauri/src/{commands,lib,gitinfo,gitinfo/paths,gitinfo/paths/abort,gitinfo/abort_tests}.rs`、`README.md`、`docs/features.md`。
+**Why:** 全仓硬重置会丢弃无关修改。根据冲突和合并来源改过的暂存路径列出删除、恢复 HEAD、仅还原索引三类影响，支持分页筛选和键盘核对，明确同路径手工修改风险。确认前后核对未保存编辑、磁盘全文、分支、合并来源及索引，文件替换失败时尝试回滚，保留未能还原的备份。自动储藏或未列全时停止。
+**验证:** `cargo test --locked -p lumelog-app --lib gitinfo::` 63 通过，覆盖中途创建自动储藏、锁文件回滚、同长度同时间改写、部分暂存、硬链接和空清单。`npm --prefix app/frontend test -- src/gitpanel.test.ts src/inspector-git.test.ts src/ipc.test.ts src/menu-contract.test.ts src/save-dialog.test.ts` 78 通过，`vitest run --maxWorkers=3 --minWorkers=1` 889 通过，`npm --prefix app/frontend run build` 通过。`cargo test --locked --workspace` 873 通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings` 通过。Windows WebView2 隔离仓库验证 84 项变更。取消及确认前另行改写后，磁盘和索引保持不变。再次确认时筛选仅显示 1 项，实际移除 75 项、恢复 3 项、仅还原索引 1 项，HEAD、5 项无关变更和后续编辑保持不变。验证 Tab、Esc、翻页和 320×450 窄窗布局。
+
 ## 2026-12-29 — 按分支和合并来源保留提交草稿，提交前复核合并父提交及暂存内容
 
 **Files:** `app/frontend/src/{gitpanel,gitpanel.test,ipc}.ts`、`styles.css`、`app/src-tauri/src/{commands,gitinfo,gitinfo/changes,gitinfo/merge}.rs`、`README.md`、`docs/features.md`。

@@ -4,6 +4,7 @@
 // paths are covered by `gitinfo.rs`'s `status_log_diff_and_commit_all` test.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
+  GitAbortPlan,
   GitBranchInfo,
   GitCommit,
   GitConflictPlan,
@@ -40,7 +41,8 @@ const fetchRemote = vi.fn<(root: string) => Promise<string>>();
 const pullRemote = vi.fn<(root: string) => Promise<{ status: string; message: string }>>();
 const pushRemote = vi.fn<(root: string, setUpstream?: boolean) => Promise<string>>();
 const mergeCommit = vi.fn<(root: string, msg: string, revision: string) => Promise<string>>();
-const mergeAbort = vi.fn<(root: string) => Promise<void>>();
+const abortPlan = vi.fn<(root: string, dirty: number[]) => Promise<GitAbortPlan>>();
+const mergeAbort = vi.fn<(root: string, confirmed: boolean, revision: string, dirty: number[]) => Promise<void>>();
 const branchCreate = vi.fn<
   (root: string, name: string, startPoint?: string, checkout?: boolean) => Promise<string>
 >();
@@ -92,7 +94,8 @@ vi.mock("./ipc", () => ({
   gitPull: (r: string) => pullRemote(r),
   gitPush: (r: string, u?: boolean) => pushRemote(r, u),
   gitMergeCommit: (...args: Parameters<typeof mergeCommit>) => mergeCommit(...args),
-  gitMergeAbort: (r: string) => mergeAbort(r),
+  gitMergeAbortPlan: (...args: Parameters<typeof abortPlan>) => abortPlan(...args),
+  gitMergeAbort: (...args: Parameters<typeof mergeAbort>) => mergeAbort(...args),
   gitBranchCreate: (r: string, n: string, s?: string, c?: boolean) => branchCreate(r, n, s, c),
   gitRemotes: (r: string) => remotes(r),
   gitRemoteAdd: (r: string, n: string, u: string) => remoteAdd(r, n, u),
@@ -202,6 +205,7 @@ beforeEach(() => {
   pullRemote.mockResolvedValue({ status: "up_to_date", message: "已是最新（origin/main）" });
   pushRemote.mockResolvedValue("已推送 main → origin/main");
   mergeCommit.mockResolvedValue("abc1234");
+  abortPlan.mockResolvedValue({ revision: "review", index_revision: "index", restore: ["old"], remove: ["new"], index_only: ["later"], preserved: 4 });
   mergeAbort.mockResolvedValue(undefined);
   branchCreate.mockResolvedValue("已创建并切换到分支 feat/x（起点 abc1234）");
   remotes.mockResolvedValue([{ name: "origin", url: "https://example.com/a.git" }]);
@@ -960,20 +964,109 @@ describe("Git panel parity", () => {
     msg.value = "custom";
     msg.dispatchEvent(new Event("input"));
     const abort = box.querySelector<HTMLButtonElement>(".git-merge-bar .git-btn:last-child")!;
-    ask.mockResolvedValueOnce(false);
     abort.click();
+    await settle();
+    const cancel = document.querySelector<HTMLButtonElement>('.git-abort [data-choice="cancel"]')!;
+    expect(document.activeElement).toBe(cancel);
+    expect(document.querySelector(".abort-summary")?.textContent).toContain("删除 1 项");
+    expect(document.querySelector(".git-abort")?.textContent).toContain("其余 4 项变更将保留");
+    cancel.click();
     await settle();
     expect(msg.value).toBe("custom");
     expect(msg.readOnly).toBe(false);
-    expect(ask.mock.calls[0][0]).toContain("已跟踪文件");
-    let answer!: (ok: boolean) => void;
-    ask.mockImplementationOnce(() => new Promise(resolve => { answer = resolve; }));
     abort.click();
+    await settle();
     expect(msg.readOnly).toBe(true);
     box.remove();
-    answer(true);
+    document.querySelector<HTMLButtonElement>('.git-abort [data-choice="abort"]')!.click();
     await settle();
     expect(mergeAbort).not.toHaveBeenCalled();
+  });
+
+  it("reviews every affected path and uses the whole review after filtering", async () => {
+    probe.mockResolvedValue(repoInfo());
+    status.mockResolvedValue([change("item", "conflicted")]);
+    log.mockResolvedValue([]);
+    draftKey = "many";
+    mergeInfo = { subject: "Merge many", incoming: ["abcdef"] };
+    const dirtyDocs = vi.fn().mockReturnValueOnce([3]).mockReturnValue([4]);
+    const { box } = mount(undefined, { dirtyDocs });
+    await settle();
+    abortPlan.mockResolvedValueOnce({
+      revision: "all", index_revision: "index", restore: ["ok"], index_only: ["dir/keep"],
+      remove: Array.from({ length: 103 }, (_, i) => "工位/" + i + ".log"), preserved: 0,
+    });
+    box.querySelector<HTMLButtonElement>(".git-merge-bar .git-btn:last-child")!.click();
+    await settle();
+    expect(abortPlan).toHaveBeenCalledWith("/repo/", [3]);
+    const dlg = document.querySelector<HTMLDialogElement>("dialog.git-abort")!;
+    expect(dlg.querySelectorAll("li")).toHaveLength(50);
+    const search = dlg.querySelector("input")!;
+    const tab = (shiftKey = false) => dlg.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey, bubbles: true }));
+    const next = dlg.querySelector<HTMLButtonElement>(".abort-pages button:last-child")!;
+    const list = dlg.querySelector("ul");
+    expect(document.activeElement).toBe(dlg.querySelector('[data-choice="cancel"]'));
+    tab();
+    expect(document.activeElement).toBe(search);
+    tab(true);
+    expect(document.activeElement).toBe(dlg.querySelector('[data-choice="cancel"]'));
+    tab();
+    tab();
+    expect(document.activeElement).toBe(dlg.querySelector("select"));
+    tab();
+    expect(document.activeElement).toBe(list);
+    tab();
+    expect(document.activeElement).toBe(next);
+    next.click();
+    next.click();
+    expect(dlg.querySelectorAll("li")).toHaveLength(5);
+    expect(document.activeElement).toBe(list);
+    search.value = "missing";
+    search.dispatchEvent(new Event("input"));
+    search.focus();
+    tab();
+    tab();
+    expect(document.activeElement).toBe(dlg.querySelector('[data-choice="abort"]'));
+    search.value = "";
+    const category = dlg.querySelector("select")!;
+    category.value = "index_only";
+    category.dispatchEvent(new Event("change"));
+    expect(dlg.querySelector("li bdi")?.textContent).toBe("dir/keep");
+    category.value = "all";
+    search.value = "工位\\102.LOG";
+    search.dispatchEvent(new Event("input"));
+    expect(dlg.querySelectorAll("li")).toHaveLength(1);
+    expect(dlg.querySelector("li bdi")?.textContent).toBe("工位/102.log");
+    expect(dlg.textContent).toContain("筛选不改变操作范围");
+    dlg.querySelector<HTMLButtonElement>('[data-choice="abort"]')!.click();
+    await settle();
+    expect(mergeAbort).toHaveBeenCalledWith("/repo/", true, "all", [4]);
+    expect(dlg.isConnected).toBe(false);
+  });
+
+  it("does not offer an outdated abort plan and lets Escape dismiss an empty review", async () => {
+    probe.mockResolvedValue(repoInfo());
+    status.mockResolvedValue([]);
+    log.mockResolvedValue([]);
+    draftKey = "stale-abort";
+    mergeInfo = { subject: "Merge other", incoming: ["abcdef"] };
+    const empty = { revision: "empty", index_revision: "index", restore: [], remove: [], index_only: [], preserved: 1 };
+    abortPlan.mockResolvedValueOnce({ ...empty, index_revision: "new" }).mockResolvedValueOnce(empty);
+    const { box, toast } = mount();
+    await settle();
+    const abort = () => box.querySelector<HTMLButtonElement>(".git-merge-bar .git-btn:last-child")!.click();
+    abort();
+    await settle();
+    expect(document.querySelector(".git-abort")).toBeNull();
+    expect(toast).toHaveBeenCalledWith(expect.stringContaining("已变化"));
+    abort();
+    await settle();
+    const dlg = document.querySelector<HTMLDialogElement>("dialog.git-abort")!;
+    expect(dlg.textContent).toContain("仅清除本次合并状态");
+    dlg.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await settle();
+    expect(mergeAbort).not.toHaveBeenCalled();
+    expect(dlg.isConnected).toBe(false);
   });
 
   it("switches the commit form for a merge in progress", async () => {

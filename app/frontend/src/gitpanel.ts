@@ -27,6 +27,7 @@ import {
   gitInit,
   gitLog,
   gitMergeAbort,
+  gitMergeAbortPlan,
   gitMergeCommit,
   gitProbe,
   gitPull,
@@ -56,6 +57,7 @@ import {
 } from "./ipc";
 import { promptDialog } from "./promptdialog";
 import { changeList } from "./git-changes";
+import { reviewAbort } from "./git-abort";
 import { showContextMenu, type CtxRow } from "./contextmenu";
 
 export interface GitPanelHooks {
@@ -905,7 +907,7 @@ export function mountGitPanel(box: HTMLElement, path: string, hooks: GitPanelHoo
     const abortLabel = el("span");
     abortLabel.textContent = "中止合并";
     abort.append(abortLabel);
-    abort.title = "中止合并并回到合并前的 HEAD";
+    abort.title = "核对将恢复或删除的文件，再中止合并";
 
     const sync = (): void => {
       submit.disabled = busy || omitted || conflicts > 0 || msg.value.trim() === "";
@@ -927,14 +929,23 @@ export function mountGitPanel(box: HTMLElement, path: string, hooks: GitPanelHoo
       if (!cancel && !message) return;
       busy = true;
       sync();
+      const label = cancel ? abortLabel : submitLabel;
+      const previous = label.textContent;
+      label.textContent = cancel ? "核对中…" : "提交中…";
       try {
         if (cancel) {
-          const go = await ask(
-            "中止合并会硬重置到 HEAD，丢弃暂存内容、手工解决结果和已跟踪文件上的其他修改。确定中止？",
-            { title: "中止合并", kind: "warning", okLabel: "中止合并", cancelLabel: "取消" },
-          );
+          const dirty = () => hooks.dirtyDocs?.() ?? [];
+          const plan = await gitMergeAbortPlan(root, dirty());
+          if (stale() || !sec.isConnected) return;
+          if (plan.index_revision !== changes.revision) {
+            hooks.toast("合并或暂存状态已变化，请刷新后重新核对");
+            await load();
+            return;
+          }
+          const go = await reviewAbort(plan);
           if (!go || stale() || !sec.isConnected) return;
-          await gitMergeAbort(root);
+          label.textContent = "还原中…";
+          await gitMergeAbort(root, true, plan.revision, dirty());
           hooks.toast("已中止合并");
         } else {
           const id = await gitMergeCommit(root, message, changes.revision);
@@ -946,6 +957,7 @@ export function mountGitPanel(box: HTMLElement, path: string, hooks: GitPanelHoo
         hooks.error(err);
         if (errCode(err) === "git_changed") await load();
       } finally {
+        label.textContent = previous;
         busy = false;
         syncCommit?.();
       }

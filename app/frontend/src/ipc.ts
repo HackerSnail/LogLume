@@ -2179,9 +2179,21 @@ export function gitMergeCommit(root: string, message: string, revision: string):
   return call<string>("git_merge_commit", { root, message, revision });
 }
 
-/** Abort a conflicted merge (hard reset to HEAD; UI confirms). */
-export function gitMergeAbort(root: string): Promise<void> {
-  return call<void>("git_merge_abort", { root });
+export interface GitAbortPlan {
+  revision: string;
+  index_revision: string;
+  restore: string[];
+  remove: string[];
+  index_only: string[];
+  preserved: number;
+}
+
+export function gitMergeAbortPlan(root: string, dirtyDocs: number[]): Promise<GitAbortPlan> {
+  return call<GitAbortPlan>("git_merge_abort_plan", { root, dirtyDocs });
+}
+
+export function gitMergeAbort(root: string, confirmed: boolean, revision: string, dirtyDocs: number[]): Promise<void> {
+  return call<void>("git_merge_abort", { root, confirmed, revision, dirtyDocs });
 }
 
 /** Unmerged index entries for the conflict rows. */

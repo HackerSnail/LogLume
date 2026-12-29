@@ -69,6 +69,7 @@ VS Code 功能全，但启动和内存开销大，打开 GB 级日志容易把�
   要手工合并，在冲突预览里点「打开文件」，编辑器会尝试定位到第一个冲突标记。编辑并保存后，点「标记为已解决」或用右键菜单暂存磁盘结果。若已手工删除文件，会另行确认保留删除。未保存的编辑和常见起止标记会阻止操作。请自行核对合并内容和残留的等号分隔行。
   **提交范围**由提交框上方的选项决定。有暂存内容时默认只提交暂存区，保留后续改动。没有暂存内容时使用「暂存并提交全部」，包含仓库中未被忽略的未跟踪文件。筛选不缩小提交范围。提交前请先保存需要纳入的编辑，核对范围后点击按钮或按 Ctrl+Enter。
   在当前会话里，提交信息按仓库、分支分别保留。分离 HEAD 时按提交保留，合并时按父提交组合保留。合并框优先填入 Git 的合并标题，显示来源和暂存范围。解决冲突、刷新或切换文件后可继续写。成功提交后清空对应草稿。
+  点「中止合并」先核对删除、恢复 HEAD 和仅还原暂存区三类文件。可按路径或操作筛选，确认仍作用于整份清单。按冲突及合并来源改过的路径判断范围，其他路径的修改会保留。**恢复或删除会丢失同一路径上的手工修改，包括重新暂存的内容**。仅还原暂存区时会保留磁盘文件。
   点 Git 标题可收起整个小节。收起小节或隐藏文档信息栏后，切换文件不会再触发仓库扫描。展开后点「最近提交」查当前路径沿第一父提交的最近改动，再点提交摘要看这次差异。重命名前的路径需要单独查找。
 * **文档查看与恢复**：xlsx / docx / pdf 查看、崩溃恢复、外部修改监听、会话恢复、`.log` 文件关联与单实例启动。
 * **AI 助手（可选）**：默认关闭，要在设置里显式启用并填写自有接口与 Key 才会联网。Key 明文保存在本机 `config.toml`，不随仓库分发。
@@ -384,6 +385,7 @@ The full feature list is in [docs/features.md](docs/features.md), design notes i
   To merge by hand, open the file from its conflict preview. The editor jumps to the first recognized marker. Edit and save, then use Mark resolved to stage the on-disk result. A missing file requires confirmation of deletion. Unsaved edits and common opening or closing markers block resolution. Review the result yourself, including any leftover lines of equals signs.
   **Commit scope** defaults to the index when anything is staged. Otherwise the form offers to stage and commit all changes, including untracked files outside ignore rules. Filters only affect the list. Save the edits you intend to include and review the scope before clicking Commit or pressing Ctrl+Enter.
   Commit drafts stay in memory for the session, separately for each repository and branch, detached commit or set of merge parents. The merge form uses Git’s prepared title when available, identifies the source and commits only the reviewed index. Refreshes, file switches and conflict resolutions retain the draft. A successful commit clears it.
+  Before aborting a merge, review the list of files to remove, restore from HEAD or unstage. Filters help locate paths. Confirmation applies to the full list. LumeLog identifies conflicts and staged paths changed by an incoming commit and leaves unrelated paths alone. **Removing or restoring a file discards manual edits on that path, including edits you staged again.** Index-only changes leave the working copy intact.
   Collapse Git or hide the inspector to skip repository scans while switching files. Click the current file’s 「最近提交」 button to find its last change along the first-parent history, then click the summary to inspect the patch. The lookup uses the current path and stops at renames.
 * **Viewers and recovery**: xlsx / docx / pdf viewing, crash recovery, external-change monitoring, session restore, `.log` file association and single-instance launch.
 * **Optional AI assistant**: off by default. It reaches the network only after you enable it in settings and supply your own endpoint and key. The key is stored in plain text in the local `config.toml` and is never shipped with the repo.

@@ -407,6 +407,8 @@ pub use merge::git_merge_commit;
 mod path_tests;
 #[cfg(test)]
 mod conflict_tests;
+#[cfg(test)]
+mod abort_tests;
 pub use changes::{git_status, GitChanges, Selection as GitSelection};
 
 /// Walk HEAD backwards (time order), cap `limit`. Empty repo → empty list.
@@ -548,7 +550,8 @@ fn workdir(repo: &Repository) -> Result<std::path::PathBuf, String> {
 mod paths;
 pub use paths::{
     git_conflict_plan, git_discard_path, git_discard_plan, git_resolve_conflict, git_stage_path,
-    git_unstage_path, git_worktree_file, git_worktree_path, GitConflictPlan, GitDiscardPlan, GitWorkFile,
+    git_merge_abort, git_merge_abort_plan, git_unstage_path, git_worktree_file, git_worktree_path,
+    GitAbortPlan, GitConflictPlan, GitDiscardPlan, GitWorkFile,
 };
 
 #[derive(Debug, Serialize)]
@@ -1416,23 +1419,6 @@ pub fn git_merge_state(root: &Path) -> Result<bool, String> {
     Ok(repo.state() == RepositoryState::Merge)
 }
 
-/// Abort a merge: hard-reset to HEAD and drop the merge state files.
-pub fn git_merge_abort(root: &Path) -> Result<(), String> {
-    let repo = open_repo(root)?;
-    if repo.state() != RepositoryState::Merge {
-        return Err("[git]当前不在合并状态".to_string());
-    }
-    let head_obj = repo
-        .head()
-        .map_err(|e| format!("[git]读取 HEAD 失败：{e}"))?
-        .peel(ObjectType::Commit)
-        .map_err(|e| format!("[git]读取 HEAD 失败：{e}"))?;
-    repo.reset(&head_obj, ResetType::Hard, None)
-        .map_err(|e| format!("[git]中止合并失败：{e}"))?;
-    clear_merge_state(&repo);
-    Ok(())
-}
-
 #[derive(Debug, Serialize)]
 pub struct GitConflictInfo {
     pub path: String,
@@ -2006,7 +1992,8 @@ mod tests {
         assert_eq!(conflicts[0].path, "a.log");
         assert!(conflicts[0].ours && conflicts[0].theirs);
         assert!(git_merge_state(dir).unwrap());
-        git_merge_abort(dir).unwrap();
+        let abort = git_merge_abort_plan(dir, |_| Ok(())).unwrap();
+        git_merge_abort(dir, true, &abort.revision, |_| Ok(())).unwrap();
         assert!(!git_merge_state(dir).unwrap());
         assert_eq!(read_text(&file), "main\n");
         assert!(git_conflicts(dir).unwrap().is_empty());

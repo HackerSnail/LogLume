@@ -67,8 +67,12 @@ export function saveDecision<T extends string>(
         done("cancel");
       } else if (e.key === "Tab") {
         e.preventDefault();
-        const i = nodes.indexOf(document.activeElement as HTMLButtonElement);
-        nodes[(i + (e.shiftKey ? -1 : 1) + nodes.length) % nodes.length].focus();
+        const fields = extra ? Array.from(extra.querySelectorAll<HTMLElement>(
+          "button, input, select, textarea, [tabindex]",
+        )).filter(el => el.tabIndex >= 0 && !el.matches(":disabled") && !el.closest("[hidden]")) : [];
+        const order = [...fields, ...nodes];
+        const i = order.indexOf(document.activeElement as HTMLElement);
+        order[(i + (e.shiftKey ? -1 : 1) + order.length) % order.length].focus();
       }
     };
     dialog.oncancel = e => { e.preventDefault(); done("cancel"); };

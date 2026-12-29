@@ -3016,10 +3016,37 @@ pub async fn git_merge_commit(
     git_file_task(move || crate::gitinfo::git_merge_commit(Path::new(&root), &message, &revision)).await
 }
 
-/// Abort a conflicted merge (hard reset to HEAD) — UI-confirmed.
+/// Review only files affected by this merge, never an unconditional hard reset.
 #[tauri::command]
-pub fn git_merge_abort(root: String) -> Result<(), IpcError> {
-    crate::gitinfo::git_merge_abort(Path::new(&root)).map_err(git_err)
+pub async fn git_merge_abort_plan(
+    app: AppHandle,
+    root: String,
+    dirty_docs: Vec<u64>,
+) -> Result<crate::gitinfo::GitAbortPlan, IpcError> {
+    git_read(move || {
+        let dir = Path::new(&root);
+        crate::gitinfo::git_merge_abort_plan(dir, |path| {
+            git_require_saved(&app.state::<AppDocs>(), dir, path, &dirty_docs)
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn git_merge_abort(
+    app: AppHandle,
+    root: String,
+    confirmed: bool,
+    revision: String,
+    dirty_docs: Vec<u64>,
+) -> Result<(), IpcError> {
+    git_file_task(move || {
+        let dir = Path::new(&root);
+        crate::gitinfo::git_merge_abort(dir, confirmed, &revision, |path| {
+            git_require_saved(&app.state::<AppDocs>(), dir, path, &dirty_docs)
+        })
+    })
+    .await
 }
 
 /// Unmerged index entries for the conflict rows.

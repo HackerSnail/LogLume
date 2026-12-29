@@ -8,8 +8,10 @@ use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 
+mod abort;
 mod conflicts;
 mod markers;
+pub use abort::{git_merge_abort, git_merge_abort_plan, GitAbortPlan};
 pub(super) use conflicts::stages as conflict_stages;
 pub use conflicts::{git_conflict_plan, git_resolve_conflict, GitConflictPlan};
 
