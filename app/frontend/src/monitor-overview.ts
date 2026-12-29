@@ -2,12 +2,14 @@ import { ALERT_LIMIT, alertError } from "./alert-model";
 import { combinedAlerts, describeMonitor, monitorRows, summaryTsv, type MonitorEntry, type MonitorFilter,
   type MonitorOrder, type MonitorRow } from "./monitor-report";
 import { formatSavedAt, humanSize } from "./recovery";
+import { MonitorBatch, type BatchRun } from "./monitor-batch";
 import "./monitor-overview.css";
 
 export type MonitorAction = "open" | "latest" | "change" | "follow" | "alerts";
 interface OverviewHost {
   read(): MonitorEntry[];
   add(): void;
+  batch: BatchRun;
   go(row: MonitorRow, action: MonitorAction): void;
   copy(tsv: string): Promise<void>;
   export(tsv: string): Promise<string | undefined>;
@@ -37,6 +39,7 @@ export class MonitorOverview {
   private pickAgain = false;
   private frozen = false;
   private busy = false;
+  private batch?: MonitorBatch;
   private closed = false;
   private timer?: ReturnType<typeof setInterval>;
 
@@ -48,6 +51,7 @@ export class MonitorOverview {
       <header>
         <strong>日志监控总览</strong>
         <button data-mo="freeze" aria-pressed="false" title="只固定当前总览，后台监控和提醒继续运行">固定画面</button>
+        <button data-mo="batch">批量操作…</button>
         <button data-mo="add">添加日志…</button>
         <button data-mo="close" aria-label="关闭总览" title="关闭 (Esc)">×</button>
       </header>
@@ -101,6 +105,16 @@ export class MonitorOverview {
       set(this.button("freeze"), this.frozen ? "继续刷新" : "固定画面");
       this.refresh();
     };
+    this.button("batch").onclick = () => {
+      if (this.batch || this.frozen) return;
+      this.batch = new MonitorBatch(this.shown, this.host.batch, message => {
+        this.batch = undefined;
+        if (this.closed) return;
+        this.refresh();
+        if (message) this.message(message);
+      });
+      this.batch.open();
+    };
     this.button("reset").onclick = () => {
       this.query.value = "";
       this.filter.value = "all";
@@ -141,7 +155,7 @@ export class MonitorOverview {
     this.reveal();
     window.addEventListener("resize", this.resized);
     this.timer = setInterval(() => {
-      if (!this.frozen && !this.root.matches(":active")) this.refresh();
+      if (!this.batch && !this.frozen && !this.root.matches(":active")) this.refresh();
     }, 800);
   }
 
@@ -149,6 +163,7 @@ export class MonitorOverview {
     if (this.closed) return;
     this.closed = true;
     clearInterval(this.timer);
+    this.batch?.close();
     window.removeEventListener("resize", this.resized);
     if (this.root.open) this.root.close?.();
     this.root.remove();
@@ -182,6 +197,8 @@ export class MonitorOverview {
     this.button("export").disabled = this.busy || !total;
     this.button("export").title = `导出当前画面的 ${total.toLocaleString()} 条预览，含完整日志路径`;
     this.button("copy").disabled = this.busy || !rows.length;
+    this.button("batch").disabled = this.busy || !rows.length || this.frozen;
+    this.button("batch").title = this.frozen ? "请先继续刷新" : "批量暂停或恢复筛选范围内的日志";
     const empty = this.root.querySelector<HTMLElement>(".mo-empty")!;
     this.list.hidden = !rows.length;
     empty.hidden = !!rows.length;
@@ -312,7 +329,7 @@ export class MonitorOverview {
   private async output(save: boolean): Promise<void> {
     if (this.busy || this.closed) return;
     this.busy = true;
-    this.button("copy").disabled = this.button("export").disabled = true;
+    this.button("batch").disabled = this.button("copy").disabled = this.button("export").disabled = true;
     this.message("");
     const rows = this.shown;
     try {

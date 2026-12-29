@@ -1,0 +1,52 @@
+.monitor-batch {
+  width: min(660px, calc(100vw - 28px));
+  max-height: calc(100vh - 28px);
+  padding: 0;
+  margin: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  color: var(--fg);
+  background: var(--bg);
+  box-shadow: var(--shadow-3);
+  font: 13px/1.5 var(--font-ui);
+  overflow: auto;
+}
+.monitor-batch::backdrop { background: var(--overlay); }
+.monitor-batch :is(header, footer), .mb-toggle, .mb-logs label {
+  display: flex;
+  align-items: center;
+  padding: 10px 14px;
+  gap: 8px;
+}
+.monitor-batch :is(header, footer) { flex-wrap: wrap; }
+.monitor-batch header { justify-content: space-between; font-size: 15px; }
+.monitor-batch :is(select, button) {
+  min-width: 0;
+  max-width: 100%;
+  height: 29px;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  padding-inline: 9px;
+  font: 12px var(--font-ui);
+}
+.monitor-batch button:hover:enabled, .mb-logs label:hover { background: var(--hover); }
+.monitor-batch [data-mb="apply"]:enabled { color: white; background: var(--accent); border-color: var(--accent); }
+.monitor-batch :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.monitor-batch p { margin: 0; padding: 0 14px 12px; }
+.monitor-batch :is(small, p), .mb-toggle span { font-size: 12px; color: var(--muted); }
+.mb-toggle { padding-block: 7px; background: var(--bg-panel); }
+.monitor-batch input[type="checkbox"] { flex: none; margin: 0; width: 15px; height: 15px; accent-color: var(--accent); }
+.mb-logs { max-height: min(49vh, 480px); overflow: auto; border-block: 1px solid var(--border); }
+.mb-logs label { padding-block: 7px; cursor: pointer; }
+.mb-logs label.mb-unavailable, .monitor-batch button:disabled { opacity: .6; cursor: default; }
+.mb-logs span { flex: 1; overflow-wrap: anywhere; }
+.mb-toggle span, .mb-logs small { margin-left: auto; }
+.monitor-batch footer { justify-content: flex-end; }
+.monitor-batch footer small { flex: 1 1 235px; }
+@media (max-width: 520px) {
+  .mb-logs label { display: grid; grid-template-columns: auto 1fr; gap: 2px 8px; }
+  .mb-logs small { grid-column: 2; margin: 0; }
+  .monitor-batch footer small { flex-basis: 100%; }
+}

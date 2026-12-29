@@ -13,10 +13,10 @@ function log(id: number, active = false): MonitorEntry {
 function setup(logs = [log(0), log(1, true), log(2)]) {
   vi.useFakeTimers();
   const read = vi.fn(() => logs);
-  const go = vi.fn(), add = vi.fn();
+  const go = vi.fn(), add = vi.fn(), batch = vi.fn(() => "已更新日志");
   const copy = vi.fn(async (_text: string) => {});
   const save = vi.fn(async (_text: string) => "all.tsv");
-  const view = new MonitorOverview({ read, go, add, copy, export: save });
+  const view = new MonitorOverview({ read, go, add, batch, copy, export: save });
   view.open();
   const el = view.root;
   const btn = (name: string) => el.querySelector<HTMLButtonElement>(`[data-mo="${name}"]`)!;
@@ -31,7 +31,7 @@ function setup(logs = [log(0), log(1, true), log(2)]) {
   const key = (target: HTMLElement, key: string) => target.dispatchEvent(new KeyboardEvent("keydown", { key, cancelable: true }));
   const tick = () => vi.advanceTimersByTime(800);
   const selected = () => list.querySelector<HTMLElement>('[aria-selected="true"]');
-  return { logs, read, go, add, copy, save, view, el, btn, list, input, filter, order, set, key, tick, selected };
+  return { logs, read, go, add, batch, copy, save, view, el, btn, list, input, filter, order, set, key, tick, selected };
 }
 
 afterEach(() => {
@@ -89,6 +89,53 @@ describe("monitor overview", () => {
     (list.firstChild as HTMLElement).click();
     btn("alerts").click();
     expect(go).toHaveBeenCalledWith(expect.objectContaining({ id: 2 }), "alerts");
+  });
+
+  it("limits a batch to the reviewed paths and keeps manual, unmatched and unfinished logs untouched", () => {
+    const { logs, batch, set, filter, btn, tick, el } = setup([log(0), log(1), log(2), log(3), log(4), log(5)]);
+    logs[2].mode = "paused";
+    logs[3].mode = "browse";
+    logs[4].indexing = true;
+    tick();
+    set(filter, "hits");
+    btn("batch").click();
+    const dialog = document.querySelector("dialog.monitor-batch")!;
+    const rows = () => Array.from(dialog.querySelectorAll<HTMLInputElement>(".mb-logs input"));
+    const all = dialog.querySelector<HTMLInputElement>(".mb-toggle input")!;
+    const ok = dialog.querySelector<HTMLButtonElement>('[data-mb="apply"]')!;
+    expect(rows().map(input => input.checked)).toEqual([true, false, false, false, true]);
+    expect(rows()[2].disabled).toBe(true);
+    all.click();
+    expect(ok.disabled).toBe(true);
+    rows()[4].click();
+    expect(all.indeterminate).toBe(true);
+    logs.push(log(6));
+    tick();
+    expect(rows()).toHaveLength(5);
+    ok.click();
+    expect(batch).toHaveBeenCalledWith([expect.objectContaining({ id: 5 })], "pause");
+    expect(dialog.isConnected).toBe(false);
+    expect(el.querySelector(".mo-feedback")?.textContent).toContain("已更新");
+    btn("batch").click();
+    const next = document.querySelector("dialog.monitor-batch")!;
+    set(next.querySelector("select")!, "resume");
+    next.querySelector<HTMLButtonElement>('[data-mb="apply"]')!.click();
+    expect(batch).toHaveBeenLastCalledWith([expect.objectContaining({ id: 2 })], "resume");
+  });
+
+  it("cancels a batch without applying changes and disallows batch edits on a frozen copy", () => {
+    const { btn, view, batch } = setup();
+    btn("freeze").click();
+    expect(btn("batch").disabled).toBe(true);
+    btn("freeze").click();
+    btn("batch").click();
+    document.querySelector("dialog.monitor-batch")!.dispatchEvent(new Event("cancel"));
+    expect(view.root.isConnected).toBe(true);
+    expect(document.querySelector("dialog.monitor-batch")).toBeNull();
+    btn("batch").click();
+    view.close();
+    expect(document.querySelector("dialog")).toBeNull();
+    expect(batch).not.toHaveBeenCalled();
   });
 
   it("freezes previews independently of background activity and rejects replaced hits", async () => {

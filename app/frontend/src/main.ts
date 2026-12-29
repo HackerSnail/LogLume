@@ -5609,12 +5609,41 @@ function visitMonitor(row: MonitorRow, action: import("./monitor-overview").Moni
   lists.get(id)?.root.focus({ preventScroll: true });
 }
 
+function batchTails(rows: MonitorRow[], action: import("./monitor-batch").BatchAction): string {
+  const pause = action === "pause";
+  let count = 0;
+  const active = tabs.active()?.info.docId;
+  let refresh = false;
+  for (const { id, path, changeOrigin } of rows) {
+    const ds = docStates.get(id);
+    const state = followStates.get(id);
+    if (!ds?.monitor || ds.path !== path || !lists.has(id) || ds.partialIndex || indexing.has(id) ||
+        !state?.on || state.paused === pause || (changeOrigin && changeOrigin !== state.changes)) continue;
+    if (pause) {
+      state.paused = true;
+      // Hidden tabs have no viewport. Capture the last source line now so
+      // later writes cannot move the paused log before it is made visible.
+      if (active !== id) pendingSourceLines.set(id, { line: Math.max(1, ds.totalLines), restore: true });
+    } else {
+      pendingSourceLines.delete(id);
+      resumeTail(state);
+    }
+    if (id === active) refresh = true;
+    count++;
+  }
+  if (refresh && active !== undefined) syncStatus(active);
+  const saved = !count || saveSession();
+  return [`已${pause ? "暂停" : "恢复"} ${count} 份日志的跟随`,
+    rows.length > count && `跳过 ${rows.length - count} 份状态已变化的日志`,
+    !saved && "会话写入失败"].filter(Boolean).join("，");
+}
+
 async function openMonitorOverview(): Promise<void> {
   try {
     const { MonitorOverview } = await import("./monitor-overview");
     if (document.querySelector("dialog[open]")) return;
     new MonitorOverview({
-      read: monitoredLogs, go: visitMonitor, add: () => void openFile(true),
+      read: monitoredLogs, go: visitMonitor, batch: batchTails, add: () => void openFile(true),
       copy: text => navigator.clipboard.writeText(text),
       export: async text => {
         const target = await save({

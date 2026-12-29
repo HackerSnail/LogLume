@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-30 — 监控总览可按筛选范围勾选并批量暂停或恢复跟随
+
+**Files:** `app/frontend/src/{monitor-batch,monitor-overview,monitor-overview.test,main}.ts`、`monitor-batch.css`、`README.md`、`docs/features.md`。
+**Why:** 多工位对照时可核对完整路径和更新数，再暂停或恢复选中日志。固定本次候选范围，不自动加入后来命中的日志。后台暂停保留当时末行，保持提醒统计，恢复时同步清理相应更新提示。手动浏览、未完成索引和已变更状态的标签会跳过。
+**验证:** `npm --prefix app/frontend test -- src/source-positions.test.ts src/listview.test.ts src/virtualscroll.test.ts src/monitor-report.test.ts src/monitor-overview.test.ts src/alert-presets.test.ts src/alert-model.test.ts src/alert-view.test.ts src/ipc-doc.test.ts src/monitor.test.ts src/monitor-poll.test.ts src/keymap.test.ts src/menu-contract.test.ts src/tabs.test.ts src/statusbar.test.ts src/listview-dom.test.ts src/recordview.test.ts src/navigation.test.ts src/session.test.ts` 221 通过，`vitest run --maxWorkers=3 --minWorkers=1` 1080 通过，`npm --prefix app/frontend run build` 通过。Windows WebView2 实测 436 像素布局、取消和重新勾选、6 份日志中暂停 4 份。各追加 301 行后后台标签仍定位第 602 行，单独恢复 1 份再恢复其余 3 份，手动浏览保留第 197 行，重新打开后每份仍命中 2 行。
+
 ## 2026-12-30 — 后台日志追加保留阅读位置，恢复到末尾附近也不自动解除暂停
 
 **Files:** `app/frontend/src/main.ts`、`source-positions.ts`、`source-positions.test.ts`、`docs/features.md`。
