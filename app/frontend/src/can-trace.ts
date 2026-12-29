@@ -5,6 +5,9 @@ import { exportTrace, type TraceFile } from "./can-trace-export";
 import { collectGroup, compactNumber, frameAt, fullSpan, readValues, slideSpan, timeDelta, valueText, zoomSpan,
   type Channel, type Group, type Span, type TraceSource } from "./can-trace-data";
 import { plotTrace, type TracePlot } from "./can-trace-plot";
+import type { Excursions } from "./can-limits";
+import { LimitPanel } from "./can-limit-view";
+import { exportExcursions } from "./can-limit-export";
 import "./can-trace.css";
 
 export interface TraceHost extends TraceSource {
@@ -31,6 +34,7 @@ const template = `
     <fieldset>
       <div class="tr-metrics">
         <span class="tr-count"></span>
+        <button data-do="limits" aria-expanded="false" title="逐帧检查读数，定位连续越界段">越界检查</button>
         <button data-do="low" title="定位当前区间的最小值">最低 <b></b></button>
         <span>平均 <b class="tr-mean"></b></span>
         <button data-do="high" title="定位当前区间的最大值">最高 <b></b></button>
@@ -47,6 +51,7 @@ const template = `
         <button data-do="in" title="以当前帧为中心放大（+）" aria-label="放大区间">+</button>
         <button data-do="reset" title="查看全组（0）">全组</button>
       </div>
+      <div class="tr-limits" hidden></div>
       <div class="tr-reading">
         <div class="tr-cursor">
           <button data-do="left" aria-label="上一帧">‹</button>
@@ -82,6 +87,7 @@ export class TraceView {
   private readonly axis: HTMLSelectElement;
   private readonly step: HTMLInputElement;
   private readonly input: HTMLInputElement;
+  private readonly limits: LimitPanel;
   private resize?: ResizeObserver;
   private pending = 0;
   private job = new AbortController();
@@ -108,6 +114,14 @@ export class TraceView {
     this.axis = this.get("[name=axis]");
     this.step = this.get("[name=step]");
     this.input = this.get("[name=cursor]");
+    this.limits = new LimitPanel(this.get(".tr-limits"), this.button("limits"), {
+      binary: host.binary, canExport: !!host.file, active: () => this.active,
+      range: () => ({ group: this.group, field: this.field, values: this.values, span: this.span }),
+      cursor: () => this.cursor, seek: index => this.seek(index),
+      zoom: (span, peak) => { this.cursor = peak; this.setSpan(span); },
+      mark: overlay => this.chart?.limits(overlay),
+      export: report => void this.exportRange(report),
+    });
     const f = host.index.rows[host.selected];
     const label = [`CAN${f.channel}`, f.canIdHex, kindLabel(f), f.msgName].filter(Boolean).join(" · ");
     const identity = this.get(".tr-identity");
@@ -155,6 +169,7 @@ export class TraceView {
   close(): void {
     if (this.done) return;
     this.done = true;
+    this.limits.clear();
     if (!this.committing) this.writing?.abort();
     this.job.abort();
     cancelAnimationFrame(this.pending);
@@ -216,6 +231,7 @@ export class TraceView {
   }
 
   private async changeField(): Promise<void> {
+    this.limits.clear();
     this.job.abort();
     const job = this.job = new AbortController();
     this.dragging = undefined;
@@ -255,6 +271,7 @@ export class TraceView {
   private draw(): void {
     const { lo, hi } = this.span;
     this.chart = plotTrace(this.svg, this.group, this.values, this.span, this.axis.value === "time", this.step.checked);
+    this.limits.paint();
     const { stats, axis } = this.chart;
     this.get(".tr-count").textContent = `有效 ${stats.count.toLocaleString()} / ${(hi - lo + 1).toLocaleString()}`;
     this.get(".tr-mean").textContent = compactNumber(stats.mean);
@@ -358,11 +375,12 @@ export class TraceView {
     this.host.reveal(row);
   }
 
-  private async exportRange(): Promise<void> {
+  private async exportRange(report?: Excursions): Promise<void> {
     const file = this.host.file;
     if (!file || !this.active) return;
     const range = { group: this.group, field: this.field, values: this.values, span: this.span, pin: this.pin };
-    const count = (range.span.hi - range.span.lo + 1).toLocaleString();
+    const count = (report?.count ?? range.span.hi - range.span.lo + 1).toLocaleString();
+    const unit = report ? "段" : "帧";
     const format = this.get<HTMLSelectElement>("[name=format]").value === "tsv" ? "tsv" : "csv";
     const job = this.writing = new AbortController();
     const section = this.get("section");
@@ -372,16 +390,19 @@ export class TraceView {
     controls.hidden = this.button("copy").hidden = this.button("reveal").hidden = true;
     stop.disabled = stop.hidden = false;
     stop.focus({ preventScroll: true });
-    tip.textContent = `选择保存位置，导出区间内全部 ${count} 帧…`;
+    tip.textContent = report ? `选择保存位置，导出全部 ${count} 个越界段…` : `选择保存位置，导出区间内全部 ${count} 帧…`;
     try {
-      const written = await exportTrace(file, range, format, job.signal, (n, committing) => {
+      const progress = (n: number, committing: boolean) => {
         if (!this.host.current()) { job.abort(); return; }
         this.committing = committing;
         this.button("close").disabled = committing;
         stop.hidden = committing;
-        tip.textContent = committing ? "正在保存导出文件…" : `正在导出 ${n.toLocaleString()} / ${count} 帧`;
-      });
-      tip.textContent = written === null ? "已取消导出" : `已导出 ${written.toLocaleString()} 帧 ${format.toUpperCase()}`;
+        tip.textContent = committing ? "正在保存导出文件…" : `正在导出 ${n.toLocaleString()} / ${count} ${unit}`;
+      };
+      const written = report
+        ? await exportExcursions(file, report, format, job.signal, progress)
+        : await exportTrace(file, range, format, job.signal, progress);
+      tip.textContent = written === null ? "已取消导出" : `已导出 ${written.toLocaleString()} ${unit} ${format.toUpperCase()}`;
     } catch (e) {
       tip.textContent = job.signal.aborted ? "已停止导出，未保存文件" :
         e instanceof IpcError ? e.zh : e instanceof Error ? e.message : String(e);

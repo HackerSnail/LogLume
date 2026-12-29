@@ -122,6 +122,65 @@ describe("CAN trace dialog", () => {
     expect(rows[2][0]).toBe("2");
   });
 
+
+  it("navigates and zooms an excursion, showing its source and duration independently of plot redraws", async () => {
+    const writeText = vi.fn(async (_text: string) => {});
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    const { root, button, select, cursor, key } = await open(
+      Array.from({ length: 32 }, (_, i) => frame(10 + i, i < 3 ? -i : i > 20 && i < 25 ? 26 - i : 1)));
+    const limit = (name: string) => root.querySelector<HTMLButtonElement>("[data-limit=" + name + "]")!;
+    const input = (name: string) => root.querySelector<HTMLInputElement>("[name=" + name + "]")!;
+    button("limits").click();
+    input("lower").value = "0";
+    input("upper").value = "1";
+    limit("run").click();
+    await vi.waitFor(() => expect(root.querySelector(".tl-summary")?.textContent).toContain("越界 6 帧，2 段"));
+    expect(root.querySelector(".tl-description")?.textContent).toContain("行号 11–12");
+    expect(cursor.value).toBe("3");
+    expect(root.querySelectorAll(".tr-limit")).toHaveLength(2);
+    expect(root.querySelectorAll(".tr-event")).toHaveLength(1);
+    limit("longest").click();
+    expect(root.querySelector(".tl-description")?.textContent).toContain("首末跨度 3.75 ms");
+    expect(button("reveal").textContent).toBe("定位第 31 行");
+    limit("end").click();
+    expect(button("reveal").textContent).toBe("定位第 34 行");
+    limit("zoom").click();
+    expect(root.querySelector(".tr-count")!.textContent).toBe("有效 8 / 8");
+    expect(root.querySelectorAll(".tr-event")).toHaveLength(1);
+    limit("copy").click();
+    expect(writeText.mock.calls[0][0].split("\n")[1].startsWith("31\t34\t31\t2\t")).toBe(true);
+    await select("check-span", "span");
+    expect(root.querySelector(".tr-event")).toBeNull();
+    limit("run").click();
+    await vi.waitFor(() => expect(root.querySelector(".tl-summary")?.textContent).toContain("越界 4 帧，1 段"));
+    key("0");
+    expect(root.querySelector(".tl-summary")?.textContent).toContain("第 20–27 帧");
+    await select("field", "b0");
+    expect(input("lower").value).toBe("");
+    expect(root.querySelector(".tr-limit")).toBeNull();
+    expect(button("limits").getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("does not reuse stale limits, renders no invalid geometry, and supports BLF frame labels", async () => {
+    const { root, button } = await open([frame(10, 0), frame(13, 0), frame(16, null)], true);
+    button("limits").click();
+    const run = root.querySelector<HTMLButtonElement>("[data-limit=run]")!;
+    const lower = root.querySelector<HTMLInputElement>("[name=lower]")!;
+    run.click();
+    expect(root.querySelector(".tl-note")!.textContent).toContain("至少");
+    lower.value = "1";
+    run.click();
+    await vi.waitFor(() => expect(root.querySelector(".tl-description")?.textContent).toContain("帧号 10–13"));
+    expect(root.querySelector("svg")!.outerHTML).not.toMatch(/NaN|Infinity/);
+    expect(root.querySelector(".tr-outside")).not.toBeNull();
+    lower.value = "invalid";
+    lower.dispatchEvent(new Event("input"));
+    expect(root.querySelector(".tr-outside")).toBeNull();
+    expect(root.querySelector<HTMLElement>(".tl-detail")!.hidden).toBe(true);
+    run.click();
+    expect(root.querySelector(".tl-note")!.textContent).toContain("下限");
+  });
+
   it("cannot reveal a row after the underlying table has been replaced", async () => {
     const { current, button, reveal } = await open([frame(1, 0)]);
     current.mockReturnValue(false);

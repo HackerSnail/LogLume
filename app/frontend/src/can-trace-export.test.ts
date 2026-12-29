@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { save } from "@tauri-apps/plugin-dialog";
 import { call, type FrameJson } from "./ipc";
 import { CanViewIndex } from "./canseries";
+import { scanLimits } from "./can-limits";
+import { excursionColumns, excursionRow, excursionText, exportExcursions } from "./can-limit-export";
 import { collectGroup, readValues, timeDelta } from "./can-trace-data";
 import { exportTrace, traceColumns, traceRows, type TraceRange } from "./can-trace-export";
 
@@ -92,5 +94,60 @@ describe("CAN trace exports", () => {
     expect(timeDelta(-12.001, -12.002)).toBe(.001);
     expect(timeDelta(0, 1e-15)).toBe(-1e-15);
     expect(timeDelta(undefined, 1)).toBeNaN();
+  });
+});
+
+describe("CAN excursion exports", () => {
+  it("preserves distinct BLF episodes across pages and bounded IPC batches", async () => {
+    const data = await range(Array.from({ length: 5000 }, (_, i) => ({
+      ...frame(i), dataHex: i % 2 ? "FFFE" : "00FE",
+    })), "b0");
+    const report = await scanLimits(data, { lower: 1, upper: 254 }, signal);
+    send.mockResolvedValueOnce(2048).mockResolvedValueOnce(4096).mockResolvedValueOnce(5000).mockResolvedValueOnce(5000);
+    const progress = vi.fn();
+    await expect(exportExcursions(file, report, "tsv", signal, progress)).resolves.toBe(5000);
+    expect(send.mock.calls[0]).toEqual(["parser_export_begin", { request: {
+      source: file.source, format: "tsv", trace: true, columns: excursionColumns(true), count: 5000, target: "/logs/chart.csv",
+    } }]);
+    expect(vi.mocked(save).mock.calls[0][0]?.defaultPath).toBe("CAN.blf-CAN1-0x123-b0-越界-1-5000.tsv");
+    expect(send.mock.calls[2][1]).toMatchObject({ id: 300, offset: 2048 });
+    expect(send.mock.calls[3][1]).toMatchObject({ id: 300, offset: 4096 });
+    const { rows } = send.mock.calls[3][1] as { rows: { line: number; cells: string[] }[] };
+    expect(rows).toHaveLength(904);
+    const last = rows[903];
+    expect(last.line).toBe(10001);
+    expect(last.cells).toHaveLength(excursionColumns(true).length);
+    expect(last.cells.slice(0, 3)).toEqual(["10001", "10001", "5000"]);
+    expect(last.cells.slice(10)).toEqual(["1", "254", "高于上限", "1", "5000", "5000", "5000",
+      "4999.375", "4999.375", "0", "", "255", "4999.375", "FFFE", "1", "5000"]);
+    expect(send.mock.calls[4]).toEqual(["parser_export_finish", { id: 300 }]);
+    expect(progress.mock.calls).toEqual([[2048, false], [4096, false], [5000, false], [5000, true]]);
+  });
+
+  it("labels text lines, keeps missing clocks blank and protects pasted spreadsheet cells", async () => {
+    const s = { name: "X", unit: "V", physical: -3, raw: 1, dbcIndex: 5 };
+    const data = await range([{ ...frame(0), signals: [s], msgName: "=2\t+\n3", timestampMs: undefined }], "s5");
+    const report = await scanLimits(data, { lower: -1 }, signal);
+    const row = excursionRow(report, 0);
+    expect(row.cells.slice(8, 14)).toEqual(["6", "V", "-1", "", "低于下限", "1"]);
+    expect(row.cells.slice(17, 24)).toEqual(["", "", "", "缺少时间戳", "-3", "", "CAFE"]);
+    const lines = excursionText(report, 0, false).split("\n");
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toMatch(/^起始行号\t结束行号\t极值行号\t/);
+    expect(lines[1]).toContain("\t'=2 + 3\t");
+    expect(lines[1]).toContain("\t-3\t\tCAFE\t");
+    expect(excursionText(report, 0, true)).toMatch(/^起始帧号\t结束帧号\t极值帧号\t/);
+  });
+
+  it("aborts an excursion export before publishing any partial document report", async () => {
+    const data = await range([frame(0), frame(1)], "dlc");
+    const report = await scanLimits(data, { upper: 1 }, signal);
+    const source = { kind: "document" as const, docId: 9, revision: 12 };
+    const controller = new AbortController();
+    send.mockResolvedValueOnce(1);
+    await expect(exportExcursions({ source, name: "a.log" }, report, "csv", controller.signal, () => controller.abort()))
+      .rejects.toMatchObject({ name: "AbortError" });
+    expect(send.mock.calls[0][1]).toMatchObject({ request: { source, columns: excursionColumns(false), count: 1 } });
+    expect(send.mock.calls.map(c => c[0])).toEqual(["parser_export_begin", "parser_export_rows", "parser_export_abort"]);
   });
 });

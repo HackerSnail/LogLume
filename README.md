@@ -128,6 +128,8 @@ Windows 需要 10 及以上，这是 Tauri v2 与 WebView2 运行时的最低要
 
 拖动选区或滚轮缩放，`0` 回到全组。点最高、最低或缺值定位读数。单击图后用方向键逐帧查看，按住 `Shift` 每次移动 10 帧，空格设置或清除参考帧。「复制读数」可将参考和当前帧一起粘贴到表格。双击或按 `Enter` 定位原文，BLF 在报文面板选中对应帧。
 
+**查找越界段**。在趋势图点「越界检查」，填下限、上限或两者，再检查全组或当前区间。等于界限算正常，缺值或越界方向改变会断段。按序号、前后段或「最长段」定位，可放大该段，跳到起点、极值或终点，再回到原文或 BLF。首末跨度只计算段内首末帧的时间差，段内时间缺失或倒退会标为不可用。缩放后保留上次检查范围，点「检查」可重算。可复制单段，或按底部格式导出所有越界段。
+
 「导出区间」逐帧保存当前横轴范围内的读数，选择 CSV 或 TSV。图上挤在同一像素的帧都会写入。缺值行的「值」留空，「状态」说明原因。DBC 信号另附定义序号、原始值、浮点原始位和枚举。设置参考帧后，即使参考点在区间外，也会写出相对它的时间差和读数差。停止导出不覆盖已有文件。
 
 **从源码运行**：需要 Rust 1.89+ 与 Node.js 20+（开发环境实测 Node 24 / npm 11）。
@@ -430,6 +432,8 @@ Click a line number to open the source at its imported position. Opening it leav
 **Plot CAN data** with `T` or 「趋势图」 in the frame grid or ID summary. You can also right-click a signal or click a payload byte. The chart captures the currently filtered frames of that group. Choose a DBC physical value, a byte, DLC or the interval between visible frames. Missing, reversed or constant timestamps switch the horizontal axis to frame numbers. Gaps break the line.
 
 Drag across the chart or use the mouse wheel to zoom. Press `0` to reset. Click the min, max or gap count to inspect the corresponding frame. With focus on the plot, use arrow keys to step by one frame or hold `Shift` for ten. Space toggles a reference for measuring differences. Copy includes the reference and current reading. Double-click or press `Enter` to reveal the source line or select the BLF frame in the grid.
+
+**Find excursions** with 「越界检查」. Set either or both bounds and scan the full filtered group or the visible interval. Values on the bounds are in range. Missing readings or a change of direction split a run. Jump to a run by number or to the longest timed run, zoom in, and inspect its start, extreme or end in the source. The reported span is the last timestamp minus the first. A missing or reversed timestamp within a run makes its span unavailable. Zooming keeps the original scan until you run it again. Copy one run or export the full report as CSV or TSV.
 
 Choose CSV or TSV and 「导出区间」 to export every frame in the displayed range, including frames sharing a screen pixel. Missing values get a blank cell and an explanation. Signal exports include the one-based DBC definition number, raw reading, IEEE bits and enum label. Pin a reference to include time and value differences even when it lies outside the chosen window. Stopping an export leaves an existing file intact.
 

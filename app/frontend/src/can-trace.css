@@ -112,3 +112,35 @@
   .can-trace .tr-time { margin: 0; }
   .can-trace .tr-plot { height: clamp(155px, 32vh, 262px); }
 }
+
+.can-trace .tr-metrics button[data-do=limits] { color: var(--tr-color); border-color: var(--border); }
+.can-trace button[data-do=limits][aria-expanded=true] { background: var(--hover); border-color: currentColor; }
+.can-trace .tr-limits {
+  padding: 9px 10px;
+  margin: 10px 0;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  overflow-wrap: anywhere;
+  font-size: var(--fs-12);
+}
+.can-trace :is(.tl-form,.tl-actions) { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.can-trace .tr-limits :is(button,select,input) { padding: 3px 6px; }
+.can-trace .tl-form input { width: 11ch; }
+.can-trace .tl-actions { margin-top: 6px; }
+.can-trace .tl-actions input { width: 8ch; text-align: right; }
+.can-trace .tl-actions button:is([data-limit=prev],[data-limit=next]) {
+  min-width: 24px;
+  font-size: 16px;
+  line-height: 1.15;
+}
+.can-trace .tl-note { color: var(--tr-note); margin-top: 5px; }
+.can-trace .tl-warn { color: var(--tr-warn); }
+.can-trace .tl-summary { margin-top: 6px; font-weight: 600; }
+.can-trace .tl-description { color: var(--tr-warn); margin-top: 4px; }
+.can-trace .tl-unit { color: var(--tr-note); }
+.can-trace .tl-form [data-limit=run] { color: var(--tr-color); border-color: currentColor; }
+.can-trace .tr-limit { stroke: var(--tr-warn); stroke-width: 1.2; stroke-dasharray: 6 4; }
+.can-trace .tr-outside { fill: var(--danger); fill-opacity: .08; }
+.can-trace .tr-event { fill: var(--tr-warn); fill-opacity: .2; }
+.can-trace:has(.tr-limits:not([hidden])) .tr-plot { height: clamp(156px, 28vh, 310px); }

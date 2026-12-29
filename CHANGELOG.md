@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-29 — CAN 趋势逐帧检查越界、定位起止与极值并导出连续越界段
+
+**Files:** `app/frontend/src/{can-limits,can-limits.test,can-limit-view,can-limit-export,can-trace,can-trace.test,can-trace-export.test,can-trace-plot}.ts`、`can-trace.css`、`README.md`、`docs/features.md`。
+**Why:** 缩放后的图像无法直接统计每次越界。按原始读数检查全组或选定区间，合并同方向连续越界并分块记录索引。缺值断段，段内时间异常单独标明。可停止、逐段放大、定位最长段、复制本段或按批导出所有段及阈值和极值原始数据。
+**验证:** `npm --prefix app/frontend test -- src/can-limits.test.ts src/can-trace.test.ts src/can-trace-data.test.ts src/can-trace-export.test.ts src/parser-export.test.ts` 34 通过，`vitest run --maxWorkers=3 --minWorkers=1` 860 通过，`npm --prefix app/frontend run build` 通过。Windows WebView2 解析合成日志 100,003 帧，独立脚本从同组 50,000 帧重算 38,681 帧越界、78 段，与 CSV 的源行、极值、字节、跨度逐段一致。实测局部重查、390 px 窄屏、2,000 帧 BLF 的 8 段 TSV 逐项核验及回跳末帧。
+
 ## 2026-12-29 — 预览整行操作的实际变化、合并去向，支持回到原行与生成副本
 
 **Files:** `app/frontend/src/{editor,line-edit,line-plan,line.worker,line-preview,line-preview.test,line-review,line-review.test,main}.ts`、`line-preview.css`、`README.md`、`docs/features.md`。

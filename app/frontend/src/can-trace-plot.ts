@@ -1,5 +1,7 @@
 import { compactNumber, envelope, traceAxis, yFraction, type Group, type Span } from "./can-trace-data";
 
+import type { LimitsOverlay } from "./can-limits";
+
 const NS = "http://www.w3.org/2000/svg";
 function shape(name: string, cls: string, attributes: Record<string, string | number>, text?: string): SVGElement {
   const element = document.createElementNS(NS, name);
@@ -76,6 +78,8 @@ export function plotTrace(svg: SVGSVGElement, group: Group, values: Float64Array
     label(axis.timed ? xl[i] : String(value), px, bottom + 21, anchor, width / n * (anchor === "middle" ? .88 : .62));
   });
   line(left, bottom, right, bottom, "tr-zero");
+  const marks = shape("g", "tr-limits-overlay", {});
+  layer.append(marks);
   if (stats.count) {
     let path = "", dots = "", gaps = "", connected = false;
     let previous = -1, run = 0;
@@ -131,6 +135,32 @@ export function plotTrace(svg: SVGSVGElement, group: Group, values: Float64Array
 
   return {
     axis, stats,
+    limits(overlay?: LimitsOverlay) {
+      marks.replaceChildren();
+      if (!overlay || !stats.count) return;
+      const extent = (range: Span) => {
+        const lo = Math.max(span.lo, range.lo), hi = Math.min(span.hi, range.hi);
+        if (lo > hi) return;
+        const a = lo === span.lo ? left : x(lo);
+        const b = hi === span.hi ? right : x(hi);
+        return { x: Math.min(right - 2, a), width: Math.max(2, b - a) };
+      };
+      const window = extent(overlay.span);
+      if (!window) return;
+      for (const [bound, upper] of [[overlay.limits.lower, false], [overlay.limits.upper, true]] as const) {
+        if (bound === undefined) continue;
+        const at = bound < min ? bottom : bound > max ? top : valueY(bound);
+        if (min !== max || (upper ? min > bound : min < bound)) {
+          marks.append(shape("rect", "tr-outside", { ...window,
+            y: upper ? top : at, height: upper ? at - top : bottom - at }));
+        }
+        if (min <= bound && bound <= max) {
+          marks.append(shape("line", "tr-limit", { x1: window.x, x2: window.x + window.width, y1: at, y2: at }));
+        }
+      }
+      const focus = overlay.selected && extent(overlay.selected);
+      if (focus) marks.append(shape("rect", "tr-event", { ...focus, y: top, height: bottom - top }));
+    },
     indexAt(clientX: number) {
       const bounds = svg.getBoundingClientRect();
       const local = (clientX - bounds.left) * w / Math.max(1, bounds.width);
