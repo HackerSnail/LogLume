@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-29 — DBC 浏览器新增离线载荷试算和未解码原因，支持从文本报文及 BLF 带入原帧
+
+**Files:** `crates/lumelog-can/src/decode.rs`、`app/src-tauri/src/{dbc_browser,dbc_browser/trial,dto,lib}.rs`、`app/frontend/src/{main,dbc-browser,dbc-trial,dbc-trial-model,dbc-trial.test}.ts`、`dbc-trial.css`、`README.md`、`docs/features.md`。
+**Why:** 确认信号为何缺失或手头只有一串 HEX 时需要逐条对照 DBC。试算与日志解码共用复用判断和数值计算，显示选择器、短帧等原因，按信号序号定位、标记所占字节和掩码，可复制本页 TSV、HEX 和 candump 数据帧。每个报文保留一份内存草稿，关闭浏览器清空。
+**验证:** `cargo test --locked -p lumelog-can --lib` 37 通过，`cargo test --locked -p lumelog-app --lib dbc_browser::` 9 通过。修正大整数提示的初始化顺序后，`npm --prefix app/frontend test -- src/dbc-trial.test.ts src/can-limits.test.ts src/can-trace.test.ts src/can-trace-data.test.ts src/can-trace-export.test.ts src/canpanel.test.ts src/parser-export.test.ts src/menu-contract.test.ts src/dbc-model.test.ts src/dbc-browser.test.ts` 99 通过，`vitest run --maxWorkers=3 --minWorkers=1` 908 通过，`npm --prefix app/frontend run build` 通过。`cargo test --locked --workspace` 877 通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings` 通过。Windows WebView2 用 65 个信号的 DBC 验证翻页、选择器切换、短帧补齐、快速输入、64 字节 FD、拒绝 65 字节、复制与恢复原帧。BLF 第 4 帧试算核对 18446744073709551615 枚举、双精度提示及 Motorola 浮点无穷和 -12.5。
+
 ## 2026-12-29 — 从 CAN 报文和复用信号直达 DBC 定义，越界检查按需填入声明限值
 
 **Files:** `app/frontend/src/{main,canpanel,canpanel.test,can-trace,can-trace.test,can-trace-data,can-limit-view,can-limit-dbc,dbc-model,dbc-model.test,dbc-browser,dbc-browser.test}.ts`、`can-trace.css`、`README.md`、`docs/features.md`。

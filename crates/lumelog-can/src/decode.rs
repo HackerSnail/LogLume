@@ -145,50 +145,91 @@ pub fn indexed_signals<'a>(
     msg: &'a Message,
     data: &'a [u8],
 ) -> impl Iterator<Item = (usize, SignalValue)> + 'a {
-    let mut selectors = msg.signals.iter().filter(|s| s.mux == Mux::Selector);
-    let active = selectors
-        .next()
-        .filter(|s| selectors.next().is_none() && signal_required_bytes(s) <= data.len())
-        .map(|s| extract_raw(data, s));
+    let decoder = MessageDecoder::new(msg, data);
     msg.signals
         .iter()
         .enumerate()
-        .filter(move |(_, sig)| match sig.mux {
-            Mux::Indexed(n) => active == Some(u64::from(n)),
-            Mux::Selector | Mux::NonMuxed => true,
+        .filter_map(move |(index, sig)| decoder.decode(sig).ok().map(|value| (index, value)))
+}
+
+/// A reason why a declared signal has no value in a particular payload.
+/// An active IEEE field with a non-finite value is still a decoded field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unavailable {
+    NoSelector,
+    MultipleSelectors,
+    ShortSelector { needed: usize },
+    Inactive { actual: u64, required: u32 },
+    ShortPayload { needed: usize },
+}
+
+/// Resolve the multiplexor once for the frame. The browser can inspect
+/// eligibility for every declaration without allocating off-page values.
+pub struct MessageDecoder<'a> {
+    data: &'a [u8],
+    selector: Result<u64, Unavailable>,
+}
+
+impl<'a> MessageDecoder<'a> {
+    pub fn new(msg: &Message, data: &'a [u8]) -> Self {
+        let mut selectors = msg.signals.iter().filter(|s| s.mux == Mux::Selector);
+        let selector = match selectors.next() {
+            None => Err(Unavailable::NoSelector),
+            Some(_) if selectors.next().is_some() => Err(Unavailable::MultipleSelectors),
+            Some(sig) => {
+                let needed = signal_required_bytes(sig);
+                if needed > data.len() {
+                    Err(Unavailable::ShortSelector { needed })
+                } else {
+                    Ok(extract_raw(data, sig))
+                }
+            }
+        };
+        Self { data, selector }
+    }
+
+    pub fn check(&self, sig: &Signal) -> Result<(), Unavailable> {
+        if let Mux::Indexed(required) = sig.mux {
+            let actual = self.selector?;
+            if actual != u64::from(required) {
+                return Err(Unavailable::Inactive { actual, required });
+            }
+        }
+        let needed = signal_required_bytes(sig);
+        if needed > self.data.len() {
+            return Err(Unavailable::ShortPayload { needed });
+        }
+        Ok(())
+    }
+
+    pub fn decode(&self, sig: &Signal) -> Result<SignalValue, Unavailable> {
+        self.check(sig)?;
+        let raw_u = extract_raw(self.data, sig);
+        let raw = if sig.value_type == SignalType::Integer && sig.is_signed {
+            i128::from(raw_to_signed(raw_u, sig.length))
+        } else {
+            i128::from(raw_u)
+        };
+        let physical = to_physical(raw, sig);
+        let enum_text = if sig.value_table.is_empty() {
+            None
+        } else {
+            let value = enum_key(raw, sig.value_type);
+            sig.value_table
+                .iter()
+                .find(|(v, _)| Some(*v) == value)
+                .map(|(_, t)| t.clone())
+        };
+        Ok(SignalValue {
+            name: sig.name.clone(),
+            value_type: sig.value_type,
+            raw,
+            physical,
+            enum_missing: !sig.value_table.is_empty() && enum_text.is_none(),
+            enum_text,
+            unit: sig.unit.clone(),
         })
-        .filter(move |(_, sig)| signal_required_bytes(sig) <= data.len())
-        .map(move |(index, sig)| {
-            let raw_u = extract_raw(data, sig);
-            let raw_i = if sig.value_type == SignalType::Integer && sig.is_signed {
-                i128::from(raw_to_signed(raw_u, sig.length))
-            } else {
-                i128::from(raw_u)
-            };
-            let physical = to_physical(raw_i, sig);
-            // VAL_ entries refer to unscaled numbers, not to the IEEE bits.
-            let enum_text = if sig.value_table.is_empty() {
-                None
-            } else {
-                let value = enum_key(raw_i, sig.value_type);
-                sig.value_table
-                    .iter()
-                    .find(|(v, _)| Some(*v) == value)
-                    .map(|(_, t)| t.clone())
-            };
-            (
-                index,
-                SignalValue {
-                    name: sig.name.clone(),
-                    value_type: sig.value_type,
-                    raw: raw_i,
-                    physical,
-                    enum_missing: !sig.value_table.is_empty() && enum_text.is_none(),
-                    enum_text,
-                    unit: sig.unit.clone(),
-                },
-            )
-        })
+    }
 }
 
 #[cfg(test)]
@@ -205,6 +246,24 @@ mod tests {
             .into_iter()
             .find(|m| m.name == name)
             .expect("sample message")
+    }
+
+    #[test]
+    fn classification_keeps_plain_fields_when_the_selector_is_missing_or_ambiguous() {
+        let mut m = message("EngineData");
+        let mut branch = m.signals[0].clone();
+        branch.mux = Mux::Indexed(1);
+        let data = [1; 8];
+        let d = MessageDecoder::new(&m, &data);
+        assert_eq!(d.check(&branch), Err(Unavailable::NoSelector));
+        let mut first = m.signals[0].clone();
+        first.mux = Mux::Selector;
+        m.signals.extend([first.clone(), first]);
+        let d = MessageDecoder::new(&m, &data);
+        assert_eq!(d.check(&branch), Err(Unavailable::MultipleSelectors));
+        assert!(d.decode(&m.signals[0]).is_ok());
+        m.signals.push(branch);
+        assert_eq!(indexed_signals(&m, &data).count(), m.signals.len() - 1);
     }
 
     #[test]

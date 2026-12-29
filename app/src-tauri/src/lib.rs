@@ -161,6 +161,7 @@ pub fn run() {
             dbc_browser::checks::dbc_checks,
             dbc_browser::checks::dbc_check_text,
             dbc_browser::dbc_signals,
+            dbc_browser::trial::dbc_trial,
             dbc_browser::dbc_values,
             dbc_browser::dbc_release,
             commands::can_parse,

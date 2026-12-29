@@ -2673,7 +2673,7 @@ function ensurePanel(): void {
         if (catalog !== activeDbc) return;
         const target = frameDefinition(catalog.info, frame, position);
         if (!target) return toastMsg("当前 DBC 与解码结果不匹配，请重新解析报文");
-        return showDbcBrowser(catalog, target);
+        return showDbcBrowser(catalog, target, frame.isRemote ? undefined : frame);
       }).catch(reportError);
     },
     traceFile: () => {
@@ -2831,6 +2831,7 @@ async function browseDbc(): Promise<void> {
 
 async function showDbcBrowser(
   data: import("./dbc-model").Catalog, target?: import("./dbc-model").FrameDefinition,
+  sample?: import("./dbc-trial-model").Sample,
 ): Promise<void> {
   const preview = !data.info.messages.length;
   const previous = activeDbc;
@@ -2843,7 +2844,7 @@ async function showDbcBrowser(
       return;
     }
     dbcBrowser = new DbcBrowser({
-      catalog: data, target, active: !preview, binary: !!blf,
+      catalog: data, target, sample, active: !preview, binary: !!blf,
       current: () => previous === activeDbc,
       closed: () => { dbcBrowser = undefined; discard(); },
       reload: () => void loadDbc(data.path, true),

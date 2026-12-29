@@ -644,7 +644,7 @@ impl From<CoreExportStats> for ExportStatsJson {
     }
 }
 
-fn signal_value_json((position, (dbc_index, s)): (usize, (usize, SignalValue))) -> SignalValueJson {
+pub(crate) fn signal_value_json((position, (dbc_index, s)): (usize, (usize, SignalValue))) -> SignalValueJson {
     let (float_type, raw_float) = s.float_info().unzip();
     SignalValueJson {
         dbc_index: (position != dbc_index).then_some(dbc_index),

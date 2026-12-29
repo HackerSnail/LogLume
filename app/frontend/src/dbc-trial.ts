@@ -1,0 +1,348 @@
+import { el, errorMessage } from "./dbc-detail";
+import { formula, messageId, signalBits, typeLabel, type Catalog, type DbcSignal } from "./dbc-model";
+import { candumpText, hexByte, parsePayload, payloadText, readTrial, trialCells, trialTsv,
+  type Sample, type TrialPage, type TrialQuery } from "./dbc-trial-model";
+import { floatBits } from "./canseries";
+import "./dbc-trial.css";
+
+interface TrialHost {
+  catalog: Catalog;
+  message: number;
+  position?: number;
+  sample?: Sample;
+  binary: boolean;
+  drafts: Map<number, string>;
+  current(): boolean;
+  closed(): void;
+  definition(position: number): void;
+}
+
+const template = `
+<header>
+  <h2 id="trial-heading">离线试算</h2>
+  <div class="dbc-name"></div>
+  <button data-act="close" aria-label="关闭试算" title="关闭（Esc）">×</button>
+</header>
+<div class="dt-input">
+  <div class="dt-bar">
+    <label for="trial-input">载荷 HEX</label>
+    <small class="dt-origin"></small>
+    <button data-act="reset">恢复原帧</button>
+    <button data-act="zero" title="按声明长度生成全零载荷">全零</button>
+    <button data-act="pad" title="保留已有字节，在末尾补零至报文声明长度">补齐</button>
+    <button data-act="copy">复制 HEX</button>
+    <button data-act="frame" title="复制一条无时间戳的 candump 数据帧">复制 candump</button>
+  </div>
+  <textarea id="trial-input" rows="2" autocomplete="off" spellcheck="false" placeholder="粘贴 01 0A FF 或 010AFF，留空为 0 字节"></textarea>
+  <div class="dt-stats" role="status"></div>
+  <div class="dt-bytes" aria-label="载荷字节，按序号从 0 开始"></div>
+</div>
+<div class="dbc-tools">
+  <input type="search" aria-label="查找试算信号" placeholder="查信号、单位或 #序号" maxlength="240" autocomplete="off">
+  <select aria-label="试算信号状态">
+    <option value="all">全部信号</option>
+    <option value="active">已解码</option>
+    <option value="inactive">复用未激活</option>
+    <option value="short">载荷不足</option>
+  </select>
+  <button data-act="prev" aria-label="试算上一页">‹</button>
+  <span class="dt-page"></span>
+  <button data-act="next" aria-label="试算下一页">›</button>
+</div>
+<div class="dt-scroller" tabindex="0" role="grid" aria-label="信号试算结果">
+  <table>
+    <thead><tr><th>序号</th><th>信号</th><th>复用</th><th>原始值</th><th>物理值</th><th>单位</th><th>枚举</th><th>状态</th></tr></thead>
+    <tbody></tbody>
+  </table>
+  <div class="dt-empty"></div>
+</div>
+<div class="dt-selected"></div>
+<footer>
+  <small role="status"></small>
+  <button data-act="rows" title="按当前筛选复制本页信号和载荷为 TSV">复制本页</button>
+  <button data-act="definition" class="dbc-primary">查看定义</button>
+</footer>`;
+
+export class TrialDialog {
+  private root = el("dialog", "dbc-browser dbc-trial");
+  private input: HTMLTextAreaElement;
+  private search: HTMLInputElement;
+  private category: HTMLSelectElement;
+  private scroller: HTMLElement;
+  private data: number[] = [];
+  private page?: TrialPage;
+  private selected = -1;
+  private resize?: ResizeObserver;
+  private closed = false;
+  private version = 0;
+  private timer = 0;
+  private get msg() { return this.host.catalog.info.messages[this.host.message]; }
+
+  constructor(private host: TrialHost) {
+    const { sample, drafts, message, position } = host;
+    this.root.setAttribute("aria-labelledby", "trial-heading");
+    this.root.innerHTML = template;
+    this.input = this.get("textarea");
+    this.search = this.get("input");
+    this.category = this.get("select");
+    this.scroller = this.get(".dt-scroller");
+    this.get(".dbc-name").textContent = [this.msg.name, messageId(this.msg), host.catalog.name].join(" · ");
+    this.get(".dt-origin").textContent = (sample
+      ? `取自 CAN${sample.channel} · 第 ${sample.lineNumber} ${host.binary ? "帧" : "行"}`
+      : "手动输入") + " · 仅本次试算";
+    const original = sample ? payloadText(parsePayload(sample.dataHex)) : "";
+    const zero = () => payloadText(Array<number>(Math.min(this.msg.dlc, 64)).fill(0));
+    this.input.value = drafts.get(message) ?? (sample ? original : zero());
+    this.button("reset").hidden = !sample;
+    this.button("reset").onclick = () => this.replace(original);
+    this.button("zero").disabled = this.msg.dlc > 64;
+    this.button("zero").onclick = () => this.replace(zero());
+    this.button("pad").onclick = () => this.replace(payloadText([...this.data,
+      ...Array<number>(this.msg.dlc - this.data.length).fill(0)]));
+    this.button("copy").onclick = () => void this.copy(payloadText(this.data, ""), "HEX");
+    this.button("frame").onclick = () => void this.copy(candumpText(this.msg, this.data, sample), "candump 数据帧");
+    this.button("rows").onclick = () => {
+      if (this.page) void this.copy(trialTsv(this.msg, this.data, this.page.rows), `本页 ${this.page.rows.length} 个信号`);
+    };
+    this.button("definition").onclick = () => this.inspect();
+    this.button("prev").onclick = () => this.flip(-1);
+    this.button("next").onclick = () => this.flip(1);
+    this.button("close").onclick = () => this.close();
+    this.input.oninput = () => this.refresh(this.offset, true);
+    this.input.onkeydown = e => {
+      if (e.key !== "Enter" || e.isComposing || e.shiftKey) return;
+      e.preventDefault();
+      this.refresh(this.offset);
+    };
+    this.search.oninput = () => this.refresh(0, true);
+    this.category.onchange = () => this.refresh(0);
+    this.scroller.onkeydown = e => this.key(e);
+    this.root.oncancel = e => { e.preventDefault(); this.close(); };
+    this.root.onclose = () => this.close();
+    this.root.onkeydown = e => e.stopPropagation();
+    document.body.append(this.root);
+    if (this.root.showModal) this.root.showModal();
+    else this.root.open = true;
+    if (typeof ResizeObserver === "function") {
+      this.resize = new ResizeObserver(() => this.reveal());
+      this.resize.observe(this.scroller);
+    }
+    this.input.focus({ preventScroll: true });
+    this.input.select();
+    this.preferred = position;
+    this.refresh(Math.floor((position ?? 0) / 60) * 60);
+  }
+
+  private offset = 0;
+  private preferred?: number;
+  private get<T extends HTMLElement = HTMLElement>(q: string): T { return this.root.querySelector<T>(q)!; }
+  private button(name: string) { return this.get<HTMLButtonElement>(`[data-act="${name}"]`); }
+  private tell(message: string, warn = false) {
+    const note = this.get("footer small");
+    note.textContent = message;
+    note.classList.toggle("warn", warn);
+  }
+
+  close() {
+    if (this.closed) return;
+    this.closed = true;
+    this.resize?.disconnect();
+    ++this.version;
+    clearTimeout(this.timer);
+    this.root.close?.();
+    this.root.remove();
+    this.host.closed();
+  }
+
+  private replace(text: string) {
+    this.input.value = text;
+    this.refresh(this.offset);
+    this.input.focus();
+    this.input.select();
+  }
+
+  private refresh(offset: number, wait = false) {
+    const ticket = ++this.version;
+    clearTimeout(this.timer);
+    this.offset = offset;
+    this.selected = -1;
+    this.page = undefined;
+    this.get("tbody").replaceChildren();
+    this.get(".dt-page").textContent = this.get(".dt-selected").textContent = "";
+    this.get(".dt-empty").textContent = "";
+    this.scroller.removeAttribute("aria-activedescendant");
+    this.scroller.setAttribute("aria-busy", "false");
+    this.get(".dt-bytes").replaceChildren();
+    this.tell("选中信号可查看对应字节，双击或按 Enter 查看定义");
+    for (const key of ["copy", "frame", "pad", "rows", "definition", "prev", "next"]) this.button(key).disabled = true;
+    const stats = this.get(".dt-stats");
+    stats.classList.remove("warn");
+    try {
+      this.data = parsePayload(this.input.value);
+      this.input.removeAttribute("aria-invalid");
+    } catch (e) {
+      this.data = [];
+      this.input.setAttribute("aria-invalid", "true");
+      stats.textContent = errorMessage(e);
+      stats.classList.add("warn");
+      this.tell("修正载荷后自动重算");
+      return;
+    }
+    this.host.drafts.set(this.host.message, payloadText(this.data));
+    this.button("copy").disabled = !this.data.length;
+    this.button("frame").disabled = false;
+    this.button("pad").disabled = this.data.length >= this.msg.dlc || this.msg.dlc > 64;
+    const size = `载荷 ${this.data.length} 字节 · 声明 ${this.msg.dlc} 字节`;
+    stats.textContent = size + " · 正在试算…";
+    this.drawBytes();
+    this.scroller.setAttribute("aria-busy", "true");
+    const query: TrialQuery = {
+      message: this.host.message, data: this.data, offset, text: this.search.value,
+      category: this.category.value as TrialQuery["category"],
+    };
+    const fetch = async () => {
+      try {
+        const page = await readTrial(this.host.catalog.info.dbcId, query);
+        if (ticket !== this.version) return;
+        if (!this.host.current()) return this.close();
+        if (offset && offset >= page.count) return this.refresh(0);
+        this.page = page;
+        const { active, inactive, short } = page.counts;
+        stats.textContent = size + ` · 已解码 ${active} · 复用未激活 ${inactive} · 载荷不足 ${short}`;
+        this.render(page);
+      } catch (e) {
+        if (ticket !== this.version) return;
+        stats.textContent = size;
+        this.tell(errorMessage(e), true);
+        this.get(".dt-empty").textContent = "读取失败，在载荷框按 Enter 重试";
+      } finally {
+        if (ticket === this.version) this.scroller.setAttribute("aria-busy", "false");
+      }
+    };
+    if (wait) this.timer = window.setTimeout(() => void fetch(), 120);
+    else void fetch();
+  }
+
+  private render(page: TrialPage) {
+    const { rows, offset, count, limit } = page;
+    this.button("prev").disabled = !offset;
+    this.button("next").disabled = offset + limit >= count;
+    this.button("rows").disabled = !rows.length;
+    this.get(".dt-page").textContent = count ? `${offset + 1}–${offset + rows.length} / ${count}` : "0 项";
+    this.get(".dt-empty").textContent = !rows.length ? (this.msg.signalCount ? "没有匹配的信号" : "这条报文没有信号定义") : "";
+    const body = this.get("tbody");
+    rows.forEach((row, i) => {
+      const tr = el("tr");
+      tr.id = "trial-row-" + i;
+      tr.setAttribute("aria-selected", "false");
+      tr.setAttribute("aria-rowindex", String(offset + i + 2));
+      tr.classList.toggle("dt-unavailable", !row.value);
+      tr.onclick = () => { this.scroller.focus({ preventScroll: true }); this.select(i); };
+      tr.ondblclick = () => { this.select(i); this.inspect(); };
+      for (const cell of trialCells(row)) tr.append(el("td", "", cell || "—"));
+      if (row.value?.enumText === "") tr.cells[6].textContent = "（空文本）";
+      if (row.value?.rawExact && !row.value.floatType) {
+        tr.cells[4].title = "物理值按双精度浮点数计算，完整整数见原始值";
+      }
+      body.append(tr);
+    });
+    this.scroller.setAttribute("aria-rowcount", String(count + 1));
+    this.scroller.scrollTop = 0;
+    const at = rows.findIndex(r => r.signal.position === this.preferred);
+    if (rows.length) this.select(Math.max(0, at));
+  }
+
+  private select(i: number) {
+    const row = this.page?.rows[i];
+    if (!row || i === this.selected) return;
+    const body = this.get("tbody");
+    body.children[this.selected]?.setAttribute("aria-selected", "false");
+    this.selected = i;
+    this.preferred = row.signal.position;
+    const item = body.children[i];
+    item.setAttribute("aria-selected", "true");
+    this.scroller.setAttribute("aria-activedescendant", item.id);
+    this.button("definition").disabled = false;
+    const { signal: s, value: v, issue } = row;
+    const bits = floatBits(v ?? undefined);
+    const line = this.get(".dt-selected");
+    const parts = [s.littleEndian ? "Intel" : "Motorola", typeLabel(s), `起始位 ${s.startBit} · ${s.length} 位`, formula(s), bits, issue];
+    if (v?.rawExact && !v.floatType) parts.push("物理值按双精度计算，完整整数见原始值");
+    line.replaceChildren(el("b", "", `#${s.position + 1} ${s.name}`), "　" + parts.filter(Boolean).join(" · "));
+    this.drawBytes(s);
+    this.reveal();
+  }
+
+  private reveal() {
+    const item = this.get("tbody").children[this.selected];
+    if (!item || this.closed) return;
+    const area = this.scroller.getBoundingClientRect();
+    const top = area.top + this.get("thead").getBoundingClientRect().height;
+    const bottom = area.top + this.scroller.clientHeight;
+    const rect = item.getBoundingClientRect();
+    if (rect.top < top || rect.height > bottom - top) this.scroller.scrollTop += rect.top - top;
+    else if (rect.bottom > bottom) this.scroller.scrollTop += rect.bottom - bottom;
+  }
+
+  private drawBytes(signal?: DbcSignal) {
+    const grid = this.get(".dt-bytes");
+    const masks = new Uint8Array(64);
+    if (signal) for (const index of signalBits(signal)) {
+      if (index < 512) masks[index >> 3] |= 1 << (index & 7);
+    }
+    const frag = document.createDocumentFragment();
+    for (const [i, value] of this.data.entries()) {
+      const byte = el("span", masks[i] ? "dt-hit" : "");
+      byte.append(el("small", "", String(i)), el("b", "", hexByte(value)));
+      const bits = value.toString(2).padStart(8, "0");
+      byte.title = `字节 ${i} · ${bits} · 信号掩码 0x${hexByte(masks[i])}`;
+      frag.append(byte);
+    }
+    grid.replaceChildren(frag);
+  }
+
+  private key(e: KeyboardEvent) {
+    if (e.isComposing || e.altKey || e.ctrlKey || e.metaKey || !this.page) return;
+    switch (e.key) {
+      case "ArrowUp": this.select(this.selected - 1); break;
+      case "ArrowDown": this.select(this.selected + 1); break;
+      case "Home": this.select(0); break;
+      case "End": this.select(this.page.rows.length - 1); break;
+      case "PageUp": this.flip(-1); break;
+      case "PageDown": this.flip(1); break;
+      case "Enter": this.inspect(); break;
+      default: return;
+    }
+    e.preventDefault();
+  }
+
+  private flip(dir: number) {
+    if (!this.page) return;
+    const offset = this.page.offset + dir * this.page.limit;
+    if (offset >= 0 && offset < this.page.count) {
+      this.scroller.focus({ preventScroll: true });
+      this.refresh(offset);
+    }
+  }
+
+  private inspect() {
+    const row = this.page?.rows[this.selected];
+    if (!row || !this.host.current()) return;
+    this.close();
+    this.host.definition(row.signal.position);
+  }
+
+  private async copy(text: string, what: string) {
+    const ticket = this.version;
+    if (!this.host.current() || this.closed) return;
+    if (text.length > 16 * 1024 * 1024 || new TextEncoder().encode(text).length > 16 * 1024 * 1024) {
+      return this.tell("内容超过 16 MiB，请缩小筛选范围", true);
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+      if (ticket === this.version) this.tell("已复制" + what);
+    } catch {
+      if (ticket === this.version) this.tell("剪贴板不可用", true);
+    }
+  }
+}

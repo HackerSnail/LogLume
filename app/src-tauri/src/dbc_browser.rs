@@ -1,6 +1,7 @@
 //! Read-only DBC inspection. Addresses are declaration positions, so duplicate
 //! names or a low extended ID cannot redirect a selection to another signal.
 pub mod checks;
+pub mod trial;
 
 use crate::dto::IpcError;
 use crate::state::{AppDocs, DbcCatalog};

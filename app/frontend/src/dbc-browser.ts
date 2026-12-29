@@ -5,10 +5,13 @@ import {
 } from "./dbc-model";
 import type { CanFilter } from "./canfilter";
 import "./dbc-browser.css";
+import { TrialDialog } from "./dbc-trial";
+import type { Sample } from "./dbc-trial-model";
 
 export interface DbcHost {
   catalog: Catalog;
   target?: FrameDefinition;
+  sample?: Sample;
   active: boolean;
   binary: boolean;
   current(): boolean;
@@ -69,6 +72,7 @@ const template = `
     <small role="status"></small>
     <button data-act="all" hidden>复制筛选告警</button>
     <button data-act="copy">复制条目</button>
+    <button data-act="trial" title="输入载荷字节，按所选报文定义离线试解码">离线试算</button>
     <button data-act="inspect">查看信号</button>
     <button data-act="filter" class="dbc-primary" title="用当前定义的 ID、帧格式和可选的信号定义替换报文筛选">筛选报文</button>
   </footer>`;
@@ -107,6 +111,8 @@ export class DbcBrowser {
   private closed = false;
   private removeUntil = 0;
   private removeTimer = 0;
+  private trial?: TrialDialog;
+  private drafts = new Map<number, string>();
 
   constructor(private readonly host: DbcHost) {
     this.root.setAttribute("aria-labelledby", "dbc-title");
@@ -135,6 +141,7 @@ export class DbcBrowser {
     this.action("all", () => void (this.mode === "checks" ? this.copyChecks() : this.copyWarnings()));
     this.action("filter", () => this.filter()).hidden = true;
     this.action("inspect", () => this.inspect());
+    this.action("trial", () => this.openTrial());
     this.action("prev", () => this.flip(-1));
     this.action("next", () => this.flip(1));
     this.action("scope", () => this.show("signals"));
@@ -185,6 +192,8 @@ export class DbcBrowser {
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    this.trial?.close();
+    this.drafts.clear();
     ++this.ticket;
     clearTimeout(this.timer);
     clearTimeout(this.removeTimer);
@@ -389,12 +398,28 @@ export class DbcBrowser {
     this.btn("all").textContent = this.mode === "checks" ? "复制检查结果" : "复制筛选告警";
     this.btn("all").title = "复制当前筛选下的全部页";
     this.btn("copy").disabled = !row;
+    this.btn("trial").hidden = warnings;
+    this.btn("trial").disabled = !row;
     this.btn("all").hidden = !warnings || !row;
     this.btn("inspect").textContent = this.mode === "messages" ? "查看信号" : "定位原文";
     this.btn("inspect").disabled = !row || row.type === "messages" && !row.msg.signalCount;
     this.btn("filter").hidden = warnings || !this.host.active;
     this.btn("filter").disabled = !row;
     this.btn("filter").textContent = this.mode === "messages" ? "按 ID 筛选报文" : "按信号定义筛选";
+  }
+
+  private openTrial(): void {
+    const row = this.entry;
+    if (!row || this.trial || !this.host.current() || row.type === "warnings" || row.type === "checks") return;
+    const signal = row.type === "signals" ? row.signal : undefined;
+    const message = row.type === "messages" ? row.index : row.signal.message;
+    this.trial = new TrialDialog({
+      catalog: this.host.catalog, message, position: signal?.position, drafts: this.drafts, binary: this.host.binary,
+      sample: this.host.target?.message === message ? this.host.sample : undefined,
+      current: () => !this.closed && this.host.current(),
+      closed: () => { this.trial = undefined; },
+      definition: position => this.show("signals", message, position),
+    });
   }
 
   private inspect(): void {
