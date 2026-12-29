@@ -51,6 +51,7 @@ export interface CanPanelOpts {
   traceFile?(): import("./can-trace-export").TraceFile | undefined;
   dbc?(): import("./ipc").DbcInfo | undefined;
   onDefinition?(frame: FrameJson, position?: number): void;
+  onCompare?(reference: FrameJson, sample: FrameJson, current: () => boolean): void;
   onError(e: string): void;
   onFilterChange?(filter: CanFilter): void;
   onCopy?(text: string, message: string): void;
@@ -105,6 +106,10 @@ export class CanPanel {
   private readonly signalRows = new WeakMap<Element, {
     index: CanViewIndex; frame: FrameJson; signal: SignalValueJson; row: number;
   }>();
+  private pinned?: FrameJson;
+  private comparing = false;
+  private comparison?: import("./can-compare").FrameComparison;
+  private readonly pinButton: HTMLButtonElement;
   private trace?: import("./can-trace").TraceView;
   private tracing = false;
   private readonly traceButton: HTMLButtonElement;
@@ -146,10 +151,13 @@ export class CanPanel {
       unit.textContent = this.micros ? "µs" : "ms";
       this.repaint();
     });
-    toolbar.append(this.summaryButton, this.copyButton, this.traceButton, id, this.timeButton, unit, this.status);
+    this.pinButton = button("", "取消固定基准", () => this.pin());
+    this.pinButton.hidden = true;
+    this.pinButton.classList.add("can-pin");
+    toolbar.append(this.summaryButton, this.copyButton, this.traceButton, this.pinButton, id, this.timeButton, unit, this.status);
     this.scroller.tabIndex = 0;
     this.scroller.setAttribute("role", "grid");
-    this.scroller.setAttribute("aria-label", "CAN 报文，上下键选择，空格展开，回车定位");
+    this.scroller.setAttribute("aria-label", "CAN 报文，上下键选择，空格展开，回车定位，P 固定基准，C 对照");
     this.thead.setAttribute("role", "row");
     this.spacer.append(this.rowsBox);
     this.scroller.append(this.thead, this.spacer);
@@ -161,6 +169,7 @@ export class CanPanel {
 
   attachStore(store: FrameStore): void {
     if (this.store === store && this.generation === store.generation) return;
+    if (this.pinned) this.pin();
     this.store = store;
     this.binary = this.opts.traceFile?.()?.source.kind === "blf";
     this.summary = false;
@@ -181,6 +190,8 @@ export class CanPanel {
 
   private resetIndex(filter: CanFilter): void {
     this.trace?.close();
+    this.comparison?.close();
+    if (this.generation !== this.store?.generation && this.pinned) this.pin();
     this.filter = filter;
     this.index = new CanViewIndex(filter);
     this.generation = this.store?.generation ?? -1;
@@ -263,9 +274,63 @@ export class CanPanel {
     const frame = summary ? index.groups[row]?.frame : index.rows[row];
     return [
       ...this.definitionAction(frame, current),
+      ...(summary ? [] : this.comparisonActions(row, frame, current)),
       { label: "查看该组趋势图", run: () => { if (current()) void this.openTrace(row); } },
       { label: "只看此通道、ID 和帧类型", run: () => { if (current()) this.focusGroup(row); } },
     ];
+  }
+
+  private pin(frame?: FrameJson) {
+    this.pinned = frame;
+    this.pinButton.hidden = !frame;
+    if (frame) {
+      const where = `第 ${frame.lineNumber} ${this.binary ? "帧" : "行"}`;
+      this.pinButton.textContent = `基准 · ${where} ×`;
+      this.pinButton.title = `${where} · CAN${frame.channel} · ${frame.canIdHex} · ${kindLabel(frame)}。选中另一帧按 C 对照，点击此处取消固定`;
+    }
+    this.repaint();
+  }
+
+  private comparisonActions(row: number, frame: FrameJson | undefined, current: () => boolean): CtxMenuItem[] {
+    if (!frame || frame.errorFrame || frame.isRemote) return [];
+    const pin = this.pinned;
+    const previous = this.index.rows[this.index.previous[row]];
+    const items: CtxMenuItem[] = [{
+      label: pin === frame ? "取消固定基准" : pin ? "改用此帧作基准" : "固定为对照基准", hint: "P",
+      run: () => { if (current() && pin === this.pinned) this.pin(pin === frame ? undefined : frame); },
+    }];
+    if (pin && pin !== frame) items.push({
+      label: `与基准对照（第 ${pin.lineNumber} ${this.binary ? "帧" : "行"}）`, hint: "C",
+      run: () => { if (current() && this.pinned === pin) void this.compare(pin, frame); },
+    });
+    if (previous) items.push({
+      label: "与同组上一帧对照", hint: !pin || pin === frame ? "C" : undefined,
+      run: () => { if (current()) void this.compare(previous, frame); },
+    });
+    return items;
+  }
+
+  private async compare(a: FrameJson, b: FrameJson) {
+    if (this.comparison || this.comparing || this.destroyed || document.querySelector("dialog[open]")) return;
+    const index = this.index, pin = this.pinned, dbc = this.opts.dbc?.();
+    const current = () => !this.destroyed && index === this.index && !this.summary &&
+      this.generation === this.store?.generation && this.pinned === pin && this.opts.dbc?.() === dbc;
+    this.comparing = true;
+    try {
+      const { FrameComparison } = await import("./can-compare");
+      if (!current() || document.querySelector("dialog[open]")) return;
+      this.comparison = new FrameComparison({
+        a, b, dbc, binary: this.binary, current,
+        closed: () => { this.comparison = undefined; },
+        signals: this.opts.onCompare ? (left, right) => {
+          if (current()) this.opts.onCompare?.(left, right, current);
+        } : undefined,
+      });
+    } catch (e) {
+      if (current()) this.opts.onError(`无法对照报文，${String(e)}`);
+    } finally {
+      this.comparing = false;
+    }
   }
 
   private definitionAction(frame: FrameJson | undefined, current: () => boolean, position?: number): CtxMenuItem[] {
@@ -333,6 +398,8 @@ export class CanPanel {
 
   destroy(): void {
     this.destroyed = true;
+    this.pinned = undefined;
+    this.comparison?.close();
     this.trace?.close();
     this.scroll.destroy();
     if (this.pending) cancelAnimationFrame(this.pending);
@@ -369,7 +436,7 @@ export class CanPanel {
     if (this.dirty) {
       this.root.classList.toggle("is-summary", this.summary);
       this.scroller.setAttribute("aria-label", this.summary
-        ? "CAN 报文统计，上下键选择，回车查看明细" : "CAN 报文，上下键选择，空格展开，回车定位");
+        ? "CAN 报文统计，上下键选择，回车查看明细" : "CAN 报文，上下键选择，空格展开，回车定位，P 固定基准，C 对照");
       this.summaryButton.textContent = this.summary ? "报文明细" : this.returnFilter ? "返回统计" : "ID 统计";
       this.summaryButton.setAttribute("aria-pressed", String(this.summary));
       this.copyButton.hidden = !this.summary;
@@ -438,6 +505,10 @@ export class CanPanel {
       ]);
       row.setAttribute("aria-expanded", String(this.expanded.includes(i)));
       row.dataset.lineNumber = String(f.lineNumber);
+      if (this.pinned === f) {
+        row.dataset.pinned = "true";
+        row.title = "已固定为对照基准";
+      }
     }
     row.addEventListener("click", () => this.activate(i, true));
     return row;
@@ -456,10 +527,24 @@ export class CanPanel {
 
   private keyDown(event: KeyboardEvent): void {
     if ((event.target as Element)?.closest("button")) return;
-    if (!this.count || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (!this.count || event.altKey || event.ctrlKey || event.metaKey || event.isComposing) return;
     const i = Math.min(Math.max(0, this.selected), this.count - 1);
     const page = Math.max(1, Math.floor(this.scroll.height / FRAME_HEIGHT) - 1);
     switch (event.key) {
+      case "p": case "P": case "c": case "C": {
+        if (this.summary || event.repeat || this.generation !== this.store?.generation) return;
+        event.preventDefault();
+        const frame = this.index.rows[i];
+        if (frame.errorFrame || frame.isRemote) return this.opts.onError("请选择 CAN 数据帧");
+        if (event.key.toLowerCase() === "p") {
+          this.pin(this.pinned === frame ? undefined : frame);
+        } else {
+          const other = this.pinned && this.pinned !== frame ? this.pinned : this.index.rows[this.index.previous[i]];
+          if (other) void this.compare(other, frame);
+          else this.opts.onError("没有同组上一帧，可选中另一帧按 P 固定基准");
+        }
+        return;
+      }
       case "t": case "T":
         event.preventDefault();
         if (!event.repeat) void this.openTrace();

@@ -12,6 +12,7 @@ export interface DbcHost {
   catalog: Catalog;
   target?: FrameDefinition;
   sample?: Sample;
+  reference?: Sample;
   active: boolean;
   binary: boolean;
   current(): boolean;
@@ -173,8 +174,10 @@ export class DbcBrowser {
     else this.root.open = true;
     const target = host.target;
     if (target?.position !== undefined) this.show("signals", target.message, target.position);
-    else if (target) this.show("messages", undefined, target.message);
-    else this.show(info.errors.length ? "warnings" : "messages");
+    else if (target) {
+      this.show("messages", undefined, target.message);
+      if (host.sample && host.reference) this.openTrial();
+    } else this.show(info.errors.length ? "warnings" : "messages");
   }
 
   private get<T extends HTMLElement = HTMLElement>(selector: string): T {
@@ -416,6 +419,7 @@ export class DbcBrowser {
     this.trial = new TrialDialog({
       catalog: this.host.catalog, message, position: signal?.position, drafts: this.drafts, binary: this.host.binary,
       sample: this.host.target?.message === message ? this.host.sample : undefined,
+      reference: this.host.target?.message === message ? this.host.reference : undefined,
       current: () => !this.closed && this.host.current(),
       closed: () => { this.trial = undefined; },
       definition: position => this.show("signals", message, position),

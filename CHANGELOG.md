@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-29 — 报文表可固定基准、对照任意两帧并带入 DBC 试算
+
+**Files:** `app/frontend/src/{main,canpanel,canpanel.test,can-compare,can-compare.test,dbc-browser,dbc-browser.test,dbc-trial,dbc-trial-bits,dbc-byte-diff.test}.ts`、`can-compare.css`、`styles.css`、`README.md`、`docs/features.md`。
+**Why:** 同组相邻帧提示无法跨筛选核对两次采样。新增 P 固定和 C 对照，支持同组上一帧、交换、时间差、字节异或、翻转位、缺失字节和 TSV。按来源和解析批次管理基准，同 ID、格式及定义可把两帧带入离线信号对照。
+**验证:** `npm --prefix app/frontend test -- src/can-compare.test.ts src/dbc-byte-diff.test.ts src/dbc-trial.test.ts src/can-limits.test.ts src/can-trace.test.ts src/can-trace-data.test.ts src/can-trace-export.test.ts src/canpanel.test.ts src/parser-export.test.ts src/menu-contract.test.ts src/dbc-model.test.ts src/dbc-browser.test.ts` 124 通过，`vitest run --maxWorkers=3 --minWorkers=1` 933 通过，`npm --prefix app/frontend run build` 通过。Windows WebView2 验证键盘、右键、同 ID 标准和扩展帧隔离、交换、跨筛选基准、BLF 第 4/5 帧与 DBC 读数 3 → 4。无 DBC 核对 64 字节 FD 中的第 511、504 位和标志、零字节数据帧、远程请求帧、320 像素宽窗口及 28 列 TSV。
+
 ## 2026-12-29 — 离线试算新增信号前后对照和可取消的跨页复制
 
 **Files:** `app/src-tauri/src/{dbc_browser/trial,lib}.rs`、`app/frontend/src/{dbc-trial,dbc-trial-bits,dbc-trial-compare,dbc-trial-model,dbc-trial.test}.ts`、`dbc-trial.css`、`README.md`、`docs/features.md`。

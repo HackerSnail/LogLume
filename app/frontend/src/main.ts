@@ -2666,6 +2666,16 @@ function ensurePanel(): void {
   if (canPanel || !canHostEl) return;
   canPanel = new CanPanel(canHostEl, {
     dbc: () => activeDbc?.info,
+    onCompare: (reference, sample, current) => {
+      const catalog = activeDbc;
+      if (!catalog || !current()) return;
+      void import("./can-compare").then(({ matchingDefinition }) => {
+        if (catalog !== activeDbc || !current()) return;
+        const target = matchingDefinition(catalog.info, reference, sample);
+        if (!target) return toastMsg("两帧无法匹配同一条 DBC 定义");
+        return showDbcBrowser(catalog, target, sample, reference, current);
+      }).catch(reportError);
+    },
     onDefinition: (frame, position) => {
       const catalog = activeDbc;
       if (!catalog) return;
@@ -2832,6 +2842,7 @@ async function browseDbc(): Promise<void> {
 async function showDbcBrowser(
   data: import("./dbc-model").Catalog, target?: import("./dbc-model").FrameDefinition,
   sample?: import("./dbc-trial-model").Sample,
+  reference?: import("./dbc-trial-model").Sample, current?: () => boolean,
 ): Promise<void> {
   const preview = !data.info.messages.length;
   const previous = activeDbc;
@@ -2839,12 +2850,12 @@ async function showDbcBrowser(
   const discard = () => { if (preview) void dbcRelease(data.info.dbcId).catch(reportError); };
   try {
     const { DbcBrowser } = await import("./dbc-browser");
-    if (dbcBrowser || document.querySelector("dialog[open]") || previous !== activeDbc) {
+    if (dbcBrowser || document.querySelector("dialog[open]") || previous !== activeDbc || (current && !current())) {
       discard();
       return;
     }
     dbcBrowser = new DbcBrowser({
-      catalog: data, target, sample, active: !preview, binary: !!blf,
+      catalog: data, target, sample, reference, active: !preview, binary: !!blf,
       current: () => previous === activeDbc,
       closed: () => { dbcBrowser = undefined; discard(); },
       reload: () => void loadDbc(data.path, true),

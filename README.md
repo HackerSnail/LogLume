@@ -120,6 +120,8 @@ Windows 需要 10 及以上，这是 Tauri v2 与 WebView2 运行时的最低要
 
 要逐帧查看数据，在「工控工具」中解析日志，点「ID 统计」查看同通道、同 ID、同格式和帧类型的数量、平均/最小/最大间隔和时间倒退次数。点一组查看明细，再点「返回统计」恢复原筛选。「复制统计」可直接粘贴到表格。明细表里用 ↑/↓ 选帧、空格展开与同组上一帧的字节差异、回车定位源行。可按通道、帧类型和连续字节（如 `DE AD`）等条件筛选后导出 CSV 或 JSONL。
 
+**对照两帧**。在报文明细表中选中数据帧按 `P` 固定为 A，选另一帧按 `C` 对照。没有固定基准时，`C` 使用筛选后同组的上一帧。也可以右击数据帧选择。切换筛选会保留基准，切换文件或重新解析会清除。对照窗口可交换 A / B、查看时间差、异或掩码、翻转位、缺失字节，勾选「仅差异」后复制 TSV。匹配同一 DBC 定义的同格式 ID 可进入「信号对照」，以 A 为基准离线试算 B。
+
 **查 DBC 定义和告警**。从「工控工具 → DBC 浏览器与导入告警」或 `Ctrl+Shift+P` 打开。已导入时也可以点报文面板上的 DBC 文件名。双击报文查看信号，或在「信号」里跨报文搜索，例如 `0x123 rpm`。可按复用、浮点、枚举或超出声明长度分类。详情显示比例、偏移、单位、收发节点和字节位图。格内数字从原始值最低位 0 起，深色格标出 DBC 起始位。
 
 右击已解码的报文行或 ID 统计行可直接查看 DBC 报文定义。展开报文，右击信号可跳到它在 DBC 中的声明，适用于多个复用分支共用信号名称的情况。趋势图选择物理信号后，展开「越界检查」查看声明行号和范围。点「填入 DBC 限值」只替换上下限，再点「检查」。相同的上下限可能是占位值，请先核对。
@@ -448,6 +450,8 @@ Choose **CAN 周期检查** in the industrial tools menu to scan the open log, u
 The report shows microseconds and separates each channel, ID, format and frame kind. It ignores payload, signal, message and time filters to keep adjacent frames together. Select a count to inspect anomalies, then either line number to jump to the source. Return to resume on the same page. BLF shows frame numbers only. Enter a page number or use Page Up and Page Down. Copy takes the current page with a tab-separated header. CSV exports every page in the current order and scope.
 
 For frame-by-frame inspection, open ID statistics (「ID 统计」) after decoding a log. Each channel, ID, ID format and frame type has its own count, mean/min/max interval and clock reversal count. Open any group to inspect frames, return to restore the previous filters, or copy the summary into a spreadsheet. In the frame grid, use ↑/↓ to select a frame, Space to compare bytes with the previous visible frame in its group, and Enter to jump to the source. Channel, frame type and contiguous byte filters such as `DE AD` also apply to CSV and JSONL exports.
+
+**Compare two frames.** In the frame grid, press `P` to pin a data frame as A and `C` on a second frame to compare. Without a pin, `C` uses the previous visible frame in the same group. These commands are also in the context menu. The pin survives filter changes and clears on a file switch or reparse. Review timestamps, byte changes, XOR masks and flipped bits, swap A and B or copy just the differences as TSV. Frames with the same ID, ID format and DBC declaration can open 「信号对照」 with A as the reference and B as an editable offline sample.
 
 **Browse DBC definitions** from Industrial Tools, the command palette (「DBC 浏览器与导入告警」), or the DBC filename in the frame panel. Double-click a message to inspect its signals, or search across messages with terms such as `0x123 rpm`. Filters cover multiplexing, enums, floating-point values and signals that extend beyond the declared payload. The byte layout numbers raw bits from the least significant bit at zero and marks the DBC start bit.
 

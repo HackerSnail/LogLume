@@ -13,6 +13,7 @@ interface TrialHost {
   message: number;
   position?: number;
   sample?: Sample;
+  reference?: Sample;
   binary: boolean;
   drafts: Map<number, string>;
   current(): boolean;
@@ -102,7 +103,7 @@ export class TrialDialog {
   private get msg() { return this.host.catalog.info.messages[this.host.message]; }
 
   constructor(private host: TrialHost) {
-    const { sample, drafts, message, position } = host;
+    const { sample, reference, drafts, message, position } = host;
     this.root.setAttribute("aria-labelledby", "trial-heading");
     this.root.innerHTML = template;
     this.input = this.get("textarea");
@@ -117,7 +118,14 @@ export class TrialDialog {
     const zero = () => payloadText(Array<number>(Math.min(this.msg.dlc, 64)).fill(0));
     this.input.value = drafts.get(message) ?? (sample ? original : zero());
     this.history = new TrialHistory(this.input.value);
-    this.bytes = new TrialBytes(this.get(".dt-payload"), parsePayload(sample ? original : this.input.value), !!sample, {
+    const base = parsePayload(reference?.dataHex ?? (sample ? original : this.input.value));
+    const label = reference ? `CAN${reference.channel} 第 ${reference.lineNumber} ${host.binary ? "帧" : "行"}` : sample ? "原帧" : "打开时";
+    if (reference) {
+      this.category.value = "changed";
+      this.button("reset").textContent = "恢复 B 帧";
+      this.get(".dt-origin").textContent = "B · " + this.get(".dt-origin").textContent;
+    }
+    this.bytes = new TrialBytes(this.get(".dt-payload"), base, reference ? "A · " + label : label, {
       apply: data => { if (host.current()) this.replace(payloadText(data), false); },
       copy: text => void this.copy(text, "字节差异"),
       pinned: () => { if (this.comparing) this.refresh(0); },

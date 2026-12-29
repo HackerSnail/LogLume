@@ -57,12 +57,12 @@ export class TrialBytes {
   private get size() { return Math.max(this.data.length, this.base.length); }
   private get expanded() { return !this.panel.hidden; }
 
-  constructor(private root: HTMLElement, base: number[], fromFrame: boolean, private host: Host) {
+  constructor(private root: HTMLElement, base: number[], label: string, private host: Host) {
     root.innerHTML = template;
     this.grid = this.get(".dt-bytes");
     this.panel = this.get(".dt-bits");
     this.base = base;
-    this.baseName = fromFrame ? "原帧" : "打开时";
+    this.baseName = label;
     this.cmd("toggle").onclick = () => {
       if (!this.collapse()) this.show(this.index);
     };

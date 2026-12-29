@@ -40,7 +40,7 @@ describe("DBC bit controls", () => {
     document.body.append(root);
     const copy = vi.fn();
     const apply = vi.fn((value: number[]) => { panel.update(value); });
-    const panel = new TrialBytes(root, base, true, { apply, copy });
+    const panel = new TrialBytes(root, base, "原帧", { apply, copy });
     panel.update(data);
     const btn = (q: string) => root.querySelector<HTMLButtonElement>(q)!;
     const cmd = (k: string) => btn(`[data-byte=${k}]`);

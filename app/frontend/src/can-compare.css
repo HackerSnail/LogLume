@@ -1,0 +1,101 @@
+.can-comparison {
+  --cc-key: color-mix(in srgb, var(--accent) 80%, var(--fg));
+  --cc-ink: color-mix(in srgb, var(--muted) 50%, var(--fg));
+  width: min(980px, 95vw);
+  max-width: 96vw;
+  height: fit-content;
+  max-height: min(690px, 92vh);
+  box-sizing: border-box;
+  padding: 0;
+  margin: auto;
+  background: var(--bg-panel);
+  color: var(--fg);
+  font: var(--fs-13)/1.45 var(--font-ui);
+  font-variant-numeric: tabular-nums;
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg, 10px);
+  box-shadow: var(--shadow-3);
+  overflow: auto;
+}
+.can-comparison[open] { display: flex; flex-direction: column; }
+.can-comparison::backdrop { background: var(--overlay); }
+.can-comparison [hidden] { display: none; }
+.can-comparison > :not(.cc-body) { flex: none; }
+.can-comparison :is(header,footer,.cc-controls) {
+  padding: 10px 15px;
+  display: flex;
+  gap: 7px;
+  flex-wrap: wrap;
+  align-items: center;
+  background: var(--bg);
+}
+.can-comparison header { border-bottom: 1px solid var(--border); }
+.can-comparison h2 { font: 600 16px/1.45 var(--font-ui); margin: 0 9px 0 0; }
+.can-comparison .cc-time { margin-right: auto; color: var(--cc-ink); }
+.can-comparison button {
+  cursor: pointer;
+  border-radius: var(--r-sm);
+  padding: 4px 9px;
+  color: inherit;
+  background: var(--bg);
+  font: inherit;
+  border: 1px solid var(--border);
+  white-space: nowrap;
+}
+.can-comparison button:disabled { opacity: .5; cursor: default; }
+.can-comparison button:enabled:hover { color: var(--cc-key); border-color: currentColor; }
+.can-comparison :focus-visible { outline: 2px solid var(--cc-key); outline-offset: -2px; }
+.can-comparison [data-cc=close] { font-size: 20px; padding: 0 5px; border: none; }
+.can-comparison [data-cc=signals] { background: var(--cc-key); color: var(--bg); }
+.can-comparison [data-cc=signals]:enabled:hover { color: var(--bg); filter: brightness(1.1); }
+.can-comparison .cc-pair { padding: 7px 15px; user-select: text; }
+.can-comparison [data-item] {
+  display: grid;
+  grid-template-columns: 25px minmax(0, 1fr) auto;
+  gap: 9px;
+  padding: 8px 0;
+  align-items: start;
+  font-size: var(--fs-12);
+  overflow-wrap: anywhere;
+}
+.can-comparison [data-item] + [data-item] { border-top: 1px solid var(--border); }
+.can-comparison [data-item] b {
+  text-align: center;
+  line-height: 25px;
+  border-radius: var(--r-sm);
+  color: var(--cc-key);
+  background: var(--accent-soft);
+}
+.can-comparison .cc-meta { color: var(--cc-ink); }
+.can-comparison code { font: var(--fs-13)/1.6 var(--font-mono); }
+.can-comparison .cc-controls { background: transparent; padding-top: 0; }
+.can-comparison .cc-summary { margin-right: auto; }
+.can-comparison label { display: flex; gap: 3px; align-items: center; cursor: pointer; }
+.can-comparison .cc-body {
+  flex: 1 1 auto;
+  min-height: 108px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--bg);
+  border-block: 1px solid var(--border);
+  user-select: text;
+}
+.can-comparison table { width: 100%; border-spacing: 0; font-size: var(--fs-12); }
+.can-comparison :is(th,td) { padding: 7px 10px; text-align: left; border-bottom: 1px solid var(--border-soft); }
+.can-comparison th { position: sticky; top: 0; background: var(--bg-panel); color: var(--cc-ink); white-space: nowrap; }
+.can-comparison td:not(:nth-child(2)) { font-family: var(--font-mono); }
+.can-comparison td:last-child { min-width: 8ch; max-width: 26ch; }
+.can-comparison td:nth-child(8) { min-width: 7ch; }
+.can-comparison .cc-changed td:nth-child(2) { color: var(--cc-key); font-weight: 600; }
+.can-comparison .cc-bits { white-space: nowrap; }
+.can-comparison .cc-bits span { padding: 2px 3px; }
+.can-comparison .cc-bits .cc-flip { color: var(--cc-key); background: var(--accent-soft); font-weight: 700; }
+.can-comparison .cc-empty:not(:empty) { text-align: center; padding: 24px; color: var(--cc-ink); }
+.can-comparison footer small { color: var(--cc-ink); margin-right: auto; font-size: var(--fs-12); }
+@media (max-width: 690px) {
+  .can-comparison :is(header,footer,.cc-controls,.cc-pair) { padding-inline: 9px; }
+  .can-comparison .cc-time { order: 1; flex-basis: 100%; }
+  .can-comparison h2 { margin-right: auto; }
+  .can-comparison [data-item] { gap: 6px; }
+  .can-comparison [data-item] code { display: block; max-height: 74px; overflow: auto; }
+}

@@ -52,6 +52,32 @@ describe("DBC browser", () => {
     expect(host.filter).toHaveBeenCalledWith({ idFrom: 291, idTo: 291, extended: false });
   });
 
+  it("opens paired samples in comparison mode on the requested message page and keeps the reference off other messages", async () => {
+    const messages = Array.from({ length: 72 }, (_, i) => ({ ...msg, name: "Message" + i, line: i + 1 }));
+    const sample = { lineNumber: 90, dataHex: "01", channel: 2, isFd: false };
+    const reference = { ...sample, lineNumber: 30, dataHex: "02" };
+    send.mockResolvedValue({ ...page([]), counts: { active: 0, inactive: 0, short: 0 },
+      differences: { modified: 0, gained: 0, lost: 0, status: 0 } });
+    const view = new DbcBrowser({
+      catalog: { path: "engine.dbc", name: "engine.dbc", info: { ...info, messages } },
+      target: { message: 67, actualExtended: true }, sample, reference, binary: true,
+      active: true, current: () => true, closed: vi.fn(), filter: vi.fn(), jump: vi.fn(), reload: vi.fn(), release: vi.fn(),
+    });
+    views.push(view);
+    const trial = document.querySelector<HTMLElement>(".dbc-trial")!;
+    expect(trial.querySelector(".dt-origin")!.textContent).toContain("第 90 帧");
+    expect(send).toHaveBeenCalledWith("dbc_trial", expect.objectContaining({ query: expect.objectContaining({
+      message: 67, data: [1], baseline: [2], category: "changed",
+    }) }));
+    await vi.waitFor(() => expect(trial.querySelector(".dt-comparison")!.textContent).toContain("第 30 帧"));
+    trial.querySelector<HTMLButtonElement>("[data-act=close]")!.click();
+    document.querySelector<HTMLElement>(".dbc-row")!.click();
+    document.querySelector<HTMLButtonElement>("[data-act=trial]")!.click();
+    const other = document.querySelector<HTMLElement>(".dbc-trial")!;
+    expect(other.querySelector(".dt-origin")!.textContent).toContain("手动输入");
+    expect(send.mock.calls[1][1]).toMatchObject({ query: { message: 60, data: [0], category: "all" } });
+  });
+
   it("selects a sparse signal by its declaration position within the correct message", async () => {
     const secondPage = Array.from({ length: 4 }, (_, i) => ({ ...signal, position: 60 + i, line: 100 + i, enumCount: 0 }));
     send.mockResolvedValueOnce({ ...page(secondPage), count: 64, offset: 60 });

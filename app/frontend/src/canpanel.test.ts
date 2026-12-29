@@ -161,6 +161,70 @@ describe("CAN frames and statistics", () => {
     expect(document.querySelector(".can-trace")).toBeNull();
   });
 
+  it("keeps a pinned frame through filtering and appends, and drops it with stale menus on replacement", async () => {
+    const { panel, host, store, key } = setup();
+    const pin = host.querySelector<HTMLButtonElement>(".can-pin")!;
+    const dialog = () => document.querySelector<HTMLDialogElement>(".can-comparison");
+    try {
+      await new Promise(requestAnimationFrame);
+      key("Home");
+      key("p");
+      expect(pin.textContent).toContain("第 1 行");
+      const old = panel.groupActions(1).find(c => c.label.includes("与基准对照"))!;
+      panel.setFilter({ idFrom: 0x102 });
+      await new Promise(requestAnimationFrame);
+      old.run();
+      await new Promise(requestAnimationFrame);
+      expect(dialog()).toBeNull();
+      expect(pin.hidden).toBe(false);
+      store.push([frame(10)]);
+      panel.render();
+      key("c");
+      await vi.waitFor(() => expect(dialog()).not.toBeNull());
+      expect(dialog()!.textContent).toContain("第 1 行");
+      expect(dialog()!.textContent).toContain("第 2 行");
+      expect(dialog()!.querySelector<HTMLButtonElement>("[data-cc=signals]")!.hidden).toBe(true);
+      const replace = panel.groupActions(0).find(c => c.label.includes("改用"))!;
+      store.clear();
+      store.push([frame(30)]);
+      panel.render();
+      await new Promise(requestAnimationFrame);
+      expect(dialog()).toBeNull();
+      expect(pin.hidden).toBe(true);
+      replace.run();
+      expect(pin.hidden).toBe(true);
+      key("p");
+      expect(pin.textContent).toContain("第 30 行");
+      panel.attachStore(new FrameStore());
+      expect(pin.hidden).toBe(true);
+    } finally { panel.destroy(); }
+  });
+
+  it("compares a visible series predecessor across interleaved IDs and skips requests and errors", async () => {
+    const { panel, store, button, key } = setup();
+    store.push([{ ...frame(4), errorFrame: true }, { ...frame(5), isRemote: true }]);
+    try {
+      await new Promise(requestAnimationFrame);
+      const comparisonItems = (i: number) => panel.groupActions(i).filter(c => /基准|对照/.test(c.label));
+      expect(comparisonItems(3)).toHaveLength(0);
+      expect(comparisonItems(4)).toHaveLength(0);
+      const previous = comparisonItems(2).find(c => c.label.includes("上一帧"))!;
+      previous.run();
+      const dialog = () => document.querySelector<HTMLDialogElement>(".can-comparison");
+      await vi.waitFor(() => expect(dialog()).not.toBeNull());
+      const cards = dialog()!.querySelectorAll(".cc-meta");
+      expect(cards[0].textContent).toContain("第 1 行");
+      expect(cards[1].textContent).toContain("第 3 行");
+      dialog()!.dispatchEvent(new Event("cancel", { cancelable: true }));
+      button("ID 统计").click();
+      expect(comparisonItems(0)).toHaveLength(0);
+      key("p");
+      key("c");
+      await new Promise(requestAnimationFrame);
+      expect(dialog()).toBeNull();
+    } finally { panel.destroy(); }
+  });
+
   it("binds frame, summary and signal definition commands to the decoded snapshot", async () => {
     const store = new FrameStore(), host = document.createElement("div");
     const selected = { ...frame(1), msgName: "Bench", signals: [
