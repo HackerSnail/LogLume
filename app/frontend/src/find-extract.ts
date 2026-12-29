@@ -27,7 +27,7 @@ export interface Layout {
 }
 
 const LIMIT = 16 * 1024 * 1024;
-const tooLarge = () => new Error("合并文本超过 UTF-8 16 MiB，请减少前后文或缩小筛选范围");
+const tooLarge = () => new Error("合并文本超过 UTF-8 16 MiB，请用“另存文本”分块导出或缩小筛选范围");
 
 export function extractGroups(range: FoundLines, lookup: LookupSource): ExtractGroup[] {
   return range.groups.map(({ tab, lines }) => {
@@ -50,10 +50,10 @@ export function checkExtract(groups: ExtractPlan[]): void {
   for (const { source, title } of groups) if (!source.current()) throw changed(title);
 }
 
-function heading(tab: FifTab, style: Layout["headings"]): string {
+export function reportTitle(tab: FifTab, style: Layout["headings"]): string {
   if (style === "none") return "";
   const label = style === "path" ? tabLabel(tab) : `${tab.name}（标签 ${tab.position}）`;
-  return "=== " + label.replace(/[\r\n\t\u2028\u2029]/g, " ") + " ===\n";
+  return label.replace(/[\r\n\t\u2028\u2029]/g, " ");
 }
 
 /** A single bounded result across every document. Never cut a record to
@@ -76,7 +76,8 @@ export async function extractText(
     await new Promise(resolve => setTimeout(resolve, 0));
     check();
     if (!source.current()) throw changed(title);
-    const header = (i ? layout.headings === "none" ? "\n" : "\n\n" : "") + heading(tab, layout.headings);
+    const name = reportTitle(tab, layout.headings);
+    const header = (i ? name ? "\n\n" : "\n" : "") + (name ? "=== " + name + " ===\n" : "");
     limit -= encoder.encode(header).length;
     if (limit < 0) throw tooLarge();
     let body: string;

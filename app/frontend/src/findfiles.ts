@@ -1,6 +1,6 @@
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { ENCODINGS } from "./encoding-menu";
-import { exportText, fifRun, IpcError, type FifHit, type FifRequest, type FifStats } from "./ipc";
+import { fifRun, IpcError, type FifHit, type FifRequest, type FifStats } from "./ipc";
 import { humanSize } from "./recovery";
 import { containingFolder, FindResults, formatHit } from "./findresults";
 import { inScope, scopeNames, searchTabs, type TabScope, type TabSearch } from "./findtabs";
@@ -390,6 +390,24 @@ export class FindFiles {
       cancel.disabled = cancel.hidden = false;
       cancel.focus();
       this.tell();
+      const lines = count(groups.reduce((sum, g) => sum + g.range.count, 0));
+      if (action === "export" && path) {
+        const { streamReport } = await import("./find-report");
+        const written = await streamReport(groups, layout, path, task.signal, tick => {
+          const { phase, bytes, total, index } = tick;
+          if (phase === "commit") {
+            status.textContent = "正在写入目标文件…";
+            cancel.disabled = true;
+            return;
+          }
+          const step = phase === "verify" ? "正在核对" : "正在导出";
+          const pct = total ? ` · ${Math.floor(bytes / total * 100)}%` : "";
+          status.textContent = `${step} ${index + 1} / ${groups.length}${pct}`;
+          info.textContent = info.title = groups[index].tab.name;
+        });
+        this.tell(written ? `已导出 ${lines} 行原文至 ${path}` : "已停止导出，目标文件未更改");
+        return;
+      }
       const text = await extractText(groups, layout, task.signal, (index, name) => {
         status.textContent = `正在提取完整原文 · ${index + 1} / ${groups.length}`;
         info.textContent = info.title = name;
@@ -398,11 +416,7 @@ export class FindFiles {
       checkExtract(groups);
       cancel.disabled = true;
       status.textContent = "正在输出…";
-      const lines = count(groups.reduce((sum, g) => sum + g.range.count, 0));
-      if (action === "export" && path) {
-        await exportText(path, text);
-        this.tell(`已导出 ${lines} 行原文至 ${path}`);
-      } else if (action === "draft") {
+      if (action === "draft") {
         if (await this.host.create(text, name)) this.hide();
         else this.tell("未能新建文档，请重试", true);
       } else {

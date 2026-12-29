@@ -47,7 +47,7 @@ export async function chooseExtract(range: FoundLines, lookup: LookupSource): Pr
     return { group, info, box };
   });
   const detail = (range.partial ? "查找未完成或已截断，仅包含已列出的结果行。" : "") +
-    "按文档顺序合并完整原文，统一使用 LF 换行。监控日志截至查找时，合计限 UTF-8 16 MiB。";
+    "统一使用 UTF-8 和 LF 换行，监控日志截至查找时。复制和新建文档合计限 16 MiB，另存文本可分块导出更大结果。";
   const pending = saveDecision("ff-mark-dialog", `提取 ${range.count.toLocaleString()} 行查找结果及前后文`, detail,
     [{ id: "cancel", label: "取消" }, { id: "copy", label: "复制" }, { id: "draft", label: "新建文档" },
       { id: "export", label: "另存文本…" }], "cancel", panel);

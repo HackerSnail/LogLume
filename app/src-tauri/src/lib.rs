@@ -75,6 +75,7 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(launch::forward))
         .plugin(tauri_plugin_dialog::init())
         .manage(state::AppDocs::default())
+        .manage(selection::report::Replies::default())
         .manage(workspace::Workspaces::default())
         .manage(logfind::Sessions::default())
         .manage(compare::Sessions::default())
@@ -186,6 +187,8 @@ pub fn run() {
             selection::doc_line_locate,
             selection::doc_selection_text,
             selection::doc_selection_export,
+            selection::report::selection_report,
+            selection::report::selection_report_reply,
             export_file::export_text,
             query::export_lines,
             commands::export_cancel,

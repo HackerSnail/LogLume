@@ -11,6 +11,8 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{ipc::Channel, AppHandle, Manager};
 
+pub(crate) mod report;
+
 const TEXT_LIMIT: usize = 16 * 1024 * 1024;
 const MAX_INTERVALS: usize = 100_000;
 

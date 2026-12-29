@@ -11,6 +11,7 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 mod locate;
+mod text;
 pub use locate::{RecordBucket, RecordTarget};
 
 const PAGE_BYTES: u64 = 64 * 1024;
@@ -167,7 +168,9 @@ impl RecordSelection {
         self.verify_while(|| keep_going(written))
     }
 
-    fn verify_while(&mut self, running: impl FnMut() -> bool) -> Result<bool, CoreError> {
+    /// Revalidate an earlier contribution just before publishing a report
+    /// assembled from multiple files. A false result means cancellation.
+    pub fn verify_while(&mut self, running: impl FnMut() -> bool) -> Result<bool, CoreError> {
         if !self.growing {
             self.source.verify()?;
             return Ok(true);

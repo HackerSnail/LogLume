@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-30 — 跨文档提取原文流式另存，支持超长记录、未保存编辑和混合编码
+
+**Files:** `crates/lumelog-core/src/doc/{selection,selection/text}.rs`、`app/src-tauri/src/{lib,selection,selection/report,selection/report/tests}.rs`、`app/frontend/src/{find-report,find-report.test,find-extract,find-extract-view,findfiles}.ts`、`README.md`、`docs/features.md`。
+**Why:** 大段日志或单行超过 16 MiB 时用户仍需要导出原文。磁盘记录分块解码，跨块 CRLF、空行、原行号及未完末行保持一致。编辑器按请求传递小块，单独核对序号、总码元和行数，保留未保存文字。目标暂写同目录，核对来源边界、标签状态及最终确认后再提交。拒绝源文件、其他已打开标签、配置和硬链接，取消、窗口断开、目标改写时丢弃暂存。复制及新建文档仍限 16 MiB。
+**验证:** `npm --prefix app/frontend test -- src/find-report.test.ts src/find-extract.test.ts src/find-result-marks.test.ts src/findfiles.test.ts src/find-lines.test.ts src/findtabs.test.ts src/ipc-doc.test.ts src/bookmark-model.test.ts src/bookmark-view.test.ts src/editor-find.test.ts src/save-dialog.test.ts src/monitor-poll.test.ts src/listview-dom.test.ts` 127 通过，`vitest run --maxWorkers=3 --minWorkers=1` 1139 通过，`npm --prefix app/frontend run build` 通过。`cargo test --locked --workspace` 994 通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings` 通过。`cargo test --locked -p lumelog-core --lib doc::selection::` 17 通过，`cargo test --locked -p lumelog-app --lib selection::` 10 通过。Windows WebView2 混合 5 标签 9 行另存 17,825,933 字节，与预期逐字节相符。27.5 MiB UTF-16 监控追加后按原边界导出，4 行 31,719,477 字节与预期 SHA-256 一致，覆盖已打开文件被拒，取消保留旧文件。
+
 ## 2026-12-30 — 提取跨标签结果完整原文和去重前后文，保留监控查找时的原末行
 
 **Files:** `app/frontend/src/{find-extract,find-extract-view,find-extract.test,findfiles,findtabs,findtabs.test,ipc,main}.ts`、`app/frontend/src/findfiles.css`、`app/src-tauri/src/fif.rs`、`README.md`、`docs/features.md`。
