@@ -1,13 +1,14 @@
 import { button, el, errorMessage, renderDetail } from "./dbc-detail";
 import {
   checkText, entryFilter, entryText, localEntries, messageId, readChecks, readSignals, reason, typeLabel,
-  type Catalog, type Category, type CheckCategory, type DbcValue, type Entry, type Mode,
+  type Catalog, type Category, type CheckCategory, type DbcValue, type Entry, type FrameDefinition, type Mode,
 } from "./dbc-model";
 import type { CanFilter } from "./canfilter";
 import "./dbc-browser.css";
 
 export interface DbcHost {
   catalog: Catalog;
+  target?: FrameDefinition;
   active: boolean;
   binary: boolean;
   current(): boolean;
@@ -163,7 +164,10 @@ export class DbcBrowser {
     document.body.append(this.root);
     if (this.root.showModal) this.root.showModal();
     else this.root.open = true;
-    this.show(info.errors.length ? "warnings" : "messages");
+    const target = host.target;
+    if (target?.position !== undefined) this.show("signals", target.message, target.position);
+    else if (target) this.show("messages", undefined, target.message);
+    else this.show(info.errors.length ? "warnings" : "messages");
   }
 
   private get<T extends HTMLElement = HTMLElement>(selector: string): T {
@@ -407,7 +411,12 @@ export class DbcBrowser {
   private filter(value?: DbcValue): void {
     const row = this.entry;
     if (!this.host.active || !row || row.type === "warnings" || row.type === "checks") return;
-    this.leave(() => this.host.filter(entryFilter(row, value)));
+    const filter = entryFilter(row, value);
+    const target = this.host.target;
+    // When the source omitted the extended flag, a DBC-only format filter
+    // would immediately hide the frame that led to this definition.
+    if (target && this.host.catalog.info.messages[target.message] === row.msg) filter.extended = target.actualExtended;
+    this.leave(() => this.host.filter(filter));
   }
 
   private async copy(text: string, success: string): Promise<void> {

@@ -2,9 +2,12 @@ import { compactNumber, frameAt, fullSpan, type Span } from "./can-trace-data";
 import type { TraceRange } from "./can-trace-export";
 import { readLimits, scanLimits, type Excursions, type LimitsOverlay } from "./can-limits";
 import { excursionText } from "./can-limit-export";
+import { declaredRange } from "./can-limit-dbc";
+import { IpcError, type DbcInfo } from "./ipc";
 
 interface Host {
   binary: boolean;
+  dbc?: DbcInfo;
   canExport: boolean;
   active(): boolean;
   range(): TraceRange;
@@ -29,6 +32,10 @@ const template = `
     <button data-limit="stop" hidden>停止</button>
     <button data-limit="clear">清除</button>
   </div>
+  <div class="tl-declared" hidden>
+    <span role="status"></span>
+    <button data-limit="dbc" title="替换上下限，保留帧数、时间和范围条件">填入 DBC 限值</button>
+  </div>
   <div class="tl-note" role="status"></div>
   <div class="tl-summary" hidden></div>
   <div class="tl-detail" hidden>
@@ -50,6 +57,7 @@ const template = `
 
 export class LimitPanel {
   private report?: Excursions;
+  private version = 0;
   private current = -1;
   private job?: AbortController;
   private readonly lower: HTMLInputElement;
@@ -75,6 +83,7 @@ export class LimitPanel {
       root.hidden = !root.hidden;
       toggle.setAttribute("aria-expanded", String(!root.hidden));
       this.reset();
+      void this.offerDeclaration();
       if (!root.hidden) {
         this.get(".tl-unit").textContent = host.range().field.unit;
         this.lower.focus({ preventScroll: true });
@@ -126,6 +135,40 @@ export class LimitPanel {
     };
   }
 
+  private async offerDeclaration() {
+    const ticket = ++this.version;
+    const bar = this.get(".tl-declared");
+    const fill = this.button("dbc");
+    const text = this.get(".tl-declared span");
+    const { dbc } = this.host;
+    bar.hidden = fill.hidden = true;
+    fill.onclick = null;
+    if (this.root.hidden || !dbc) return;
+    const range = this.host.range();
+    if (range.field.signal === undefined) return;
+    text.textContent = "正在读取 DBC 声明…";
+    bar.hidden = false;
+    try {
+      const { lower, upper, line, constant } = await declaredRange(dbc, range);
+      if (ticket !== this.version) return;
+      const where = `DBC 第 ${line} 行`;
+      text.textContent = `${where} · ${lower} ～ ${upper} ${range.field.unit}`.trimEnd() +
+        (constant ? " · 上下限相同，请核对是否为占位值" : "");
+      fill.hidden = false;
+      fill.onclick = () => {
+        if (ticket !== this.version || !this.host.active()) return;
+        this.lower.value = lower;
+        this.upper.value = upper;
+        this.reset(`已填入${where}的限值，可修改后检查。`);
+        this.button("run").focus({ preventScroll: true });
+      };
+    } catch (e) {
+      if (ticket !== this.version) return;
+      const why = e instanceof IpcError ? e.zh : e instanceof Error ? e.message : String(e);
+      text.textContent = `无法填入 DBC 限值（${why}），可手动设置`;
+    }
+  }
+
   private inputs() { return [this.lower, this.upper, this.minFrames, this.minMs, this.maxGapMs]; }
   private guidance() {
     const duration = this.minMs.value.trim() ? " 按跨度筛选时排除时间不可用的段。" : "";
@@ -162,6 +205,7 @@ export class LimitPanel {
 
   clear() {
     this.root.hidden = true;
+    void this.offerDeclaration();
     this.toggle.setAttribute("aria-expanded", "false");
     for (const input of this.inputs()) input.value = "";
     this.span.value = "group";

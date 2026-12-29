@@ -49,6 +49,8 @@ export class FrameStore {
 export interface CanPanelOpts {
   onRowActivate(lineNumber: number, fromTrace?: boolean): void;
   traceFile?(): import("./can-trace-export").TraceFile | undefined;
+  dbc?(): import("./ipc").DbcInfo | undefined;
+  onDefinition?(frame: FrameJson, position?: number): void;
   onError(e: string): void;
   onFilterChange?(filter: CanFilter): void;
   onCopy?(text: string, message: string): void;
@@ -232,7 +234,7 @@ export class CanPanel {
       const { TraceView } = await import("./can-trace");
       if (!current() || document.querySelector("dialog[open]")) return;
       this.trace = new TraceView({
-        index, count, lastIndex, selected, binary, file, field, current,
+        index, count, lastIndex, selected, binary, file, field, current, dbc: this.opts.dbc?.(),
         closed: () => { this.trace = undefined; },
         reveal: (at) => {
           if (!current()) return;
@@ -258,10 +260,24 @@ export class CanPanel {
     const index = this.index, summary = this.summary;
     const current = () => !this.destroyed && index === this.index && summary === this.summary &&
       this.generation === this.store?.generation;
+    const frame = summary ? index.groups[row]?.frame : index.rows[row];
     return [
+      ...this.definitionAction(frame, current),
       { label: "查看该组趋势图", run: () => { if (current()) void this.openTrace(row); } },
       { label: "只看此通道、ID 和帧类型", run: () => { if (current()) this.focusGroup(row); } },
     ];
+  }
+
+  private definitionAction(frame: FrameJson | undefined, current: () => boolean, position?: number): CtxMenuItem[] {
+    if (!frame?.msgName || !this.opts.onDefinition || frame.errorFrame) return [];
+    const dbc = this.opts.dbc?.();
+    if (!dbc) return [];
+    return [{
+      label: position === undefined ? "查看 DBC 报文定义" : "查看 DBC 信号定义",
+      run: () => {
+        if (current() && this.opts.dbc?.() === dbc) this.opts.onDefinition?.(frame, position);
+      },
+    }];
   }
 
   /** Bind menu commands to the actual decoded signal, even if a new batch
@@ -272,8 +288,10 @@ export class CanPanel {
     const { index, frame, signal, row } = target;
     const definition = signal.dbcIndex ?? frame.signals.indexOf(signal);
     const code = enumCode(signal);
+    const current = () => index === this.index && !this.destroyed && !this.summary &&
+      this.store?.generation === this.generation;
     const choose = (condition: CanFilter) => () => {
-      if (index !== this.index || this.destroyed || this.store?.generation !== this.generation) return;
+      if (!current()) return;
       const filter = groupFilter(this.filter, frame);
       delete filter.signalValue;
       delete filter.signalRaw;
@@ -282,8 +300,9 @@ export class CanPanel {
       this.changeFilter({ ...filter, signalName: signal.name, signalPosition: definition + 1, ...condition });
     };
     return [
+      ...this.definitionAction(frame, current, definition),
       { label: "查看信号趋势图", run: () => {
-        if (index === this.index && !this.summary) void this.openTrace(row, "s" + definition);
+        if (current()) void this.openTrace(row, "s" + definition);
       } },
       { label: signal.floatType ? "同组 · 浮点原始位相同" : "同组 · 原始值相同",
         run: choose({ signalOp: "==", signalRaw: signal.rawExact ?? String(signal.raw) }) },

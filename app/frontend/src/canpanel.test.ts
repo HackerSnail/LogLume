@@ -161,6 +161,41 @@ describe("CAN frames and statistics", () => {
     expect(document.querySelector(".can-trace")).toBeNull();
   });
 
+  it("binds frame, summary and signal definition commands to the decoded snapshot", async () => {
+    const store = new FrameStore(), host = document.createElement("div");
+    const selected = { ...frame(1), msgName: "Bench", signals: [
+      { name: "Speed", raw: 4, physical: 8, unit: "rpm", dbcIndex: 3 },
+    ] };
+    store.push([selected, { ...frame(2), lineNumber: 2 }]);
+    const onDefinition = vi.fn();
+    let dbc = { dbcId: 1, version: "", messages: [], errors: [], nodeCount: 1 };
+    const panel = new CanPanel(host, { onRowActivate: vi.fn(), onError: vi.fn(), onDefinition, dbc: () => dbc });
+    try {
+      panel.attachStore(store);
+      await new Promise(requestAnimationFrame);
+      const group = () => panel.groupActions(0).find(a => a.label.includes("DBC"))!;
+      group().run();
+      expect(onDefinition).toHaveBeenCalledWith(selected, undefined);
+      expect(panel.groupActions(1).some(a => a.label.includes("DBC"))).toBe(false);
+      host.querySelector<HTMLElement>(".can-row")!.click();
+      await new Promise(requestAnimationFrame);
+      const cmd = panel.signalActions(host.querySelector<HTMLElement>(".can-signals td")!).find(a => a.label.includes("DBC"))!;
+      cmd.run();
+      expect(onDefinition).toHaveBeenLastCalledWith(selected, 3);
+      dbc = { ...dbc, dbcId: 9 };
+      cmd.run();
+      expect(onDefinition).toHaveBeenCalledTimes(2);
+      Array.from(host.querySelectorAll("button")).find(el => el.textContent === "ID 统计")!.click();
+      await new Promise(requestAnimationFrame);
+      const summary = group();
+      summary.run();
+      expect(onDefinition).toHaveBeenCalledTimes(3);
+      store.clear();
+      summary.run();
+      expect(onDefinition).toHaveBeenCalledTimes(3);
+    } finally { panel.destroy(); }
+  });
+
   it("targets the actual DBC position in a sparse signal menu and ignores a replaced store", async () => {
     const { panel, host, store, key, opts } = setup();
     store.push([{ ...frame(1), lineNumber: 7, signals: [

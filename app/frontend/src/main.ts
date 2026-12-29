@@ -2665,6 +2665,17 @@ function openCurrentTrace(): void {
 function ensurePanel(): void {
   if (canPanel || !canHostEl) return;
   canPanel = new CanPanel(canHostEl, {
+    dbc: () => activeDbc?.info,
+    onDefinition: (frame, position) => {
+      const catalog = activeDbc;
+      if (!catalog) return;
+      void import("./dbc-model").then(({ frameDefinition }) => {
+        if (catalog !== activeDbc) return;
+        const target = frameDefinition(catalog.info, frame, position);
+        if (!target) return toastMsg("当前 DBC 与解码结果不匹配，请重新解析报文");
+        return showDbcBrowser(catalog, target);
+      }).catch(reportError);
+    },
     traceFile: () => {
       if (blfView) return { name: basenameOf(blfView.path), source: { kind: "blf", path: blfView.path } };
       const docId = tabs.active()?.info.docId;
@@ -2818,7 +2829,9 @@ async function browseDbc(): Promise<void> {
   return showDbcBrowser(activeDbc);
 }
 
-async function showDbcBrowser(data: import("./dbc-model").Catalog): Promise<void> {
+async function showDbcBrowser(
+  data: import("./dbc-model").Catalog, target?: import("./dbc-model").FrameDefinition,
+): Promise<void> {
   const preview = !data.info.messages.length;
   const previous = activeDbc;
   const id = tabs.active()?.info.docId, blf = blfView;
@@ -2830,7 +2843,7 @@ async function showDbcBrowser(data: import("./dbc-model").Catalog): Promise<void
       return;
     }
     dbcBrowser = new DbcBrowser({
-      catalog: data, active: !preview, binary: !!blf,
+      catalog: data, target, active: !preview, binary: !!blf,
       current: () => previous === activeDbc,
       closed: () => { dbcBrowser = undefined; discard(); },
       reload: () => void loadDbc(data.path, true),

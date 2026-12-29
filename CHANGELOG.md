@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-29 — 从 CAN 报文和复用信号直达 DBC 定义，越界检查按需填入声明限值
+
+**Files:** `app/frontend/src/{main,canpanel,canpanel.test,can-trace,can-trace.test,can-trace-data,can-limit-view,can-limit-dbc,dbc-model,dbc-model.test,dbc-browser,dbc-browser.test}.ts`、`can-trace.css`、`README.md`、`docs/features.md`。
+**Why:** 手工按名称查找容易混淆同名复用分支、标准帧与扩展帧。按解码时的匹配顺序和定义序号打开对应页，保留来源帧格式。仅展开越界检查时读取声明，核对名称、单位、范围和精度后由用户决定是否替换上下限，避免在每一帧上重复传输元数据。
+**验证:** `npm --prefix app/frontend test -- src/can-limits.test.ts src/can-trace.test.ts src/can-trace-data.test.ts src/can-trace-export.test.ts src/canpanel.test.ts src/parser-export.test.ts src/menu-contract.test.ts src/dbc-model.test.ts src/dbc-browser.test.ts` 92 通过，`vitest run --maxWorkers=3 --minWorkers=1` 901 通过，`npm --prefix app/frontend run build` 通过。Windows WebView2 解析 4 个 DBC 报文、7 帧混合日志，从同名 Speed m1 定位到第 2 页定义 65，填入第 68 行的 -.2500 和 2.50e0 后保留帧数条件。另核对同名 m0、同 ID 扩展帧、相同限值提示、反向限值拦截和低 ID 未标扩展筛选回到原帧。
+
 ## 2026-12-29 — CAN 越界检查按连续帧数、时间跨度和最大帧间隔筛选
 
 **Files:** `app/frontend/src/{can-limits,can-limits.test,can-limit-view,can-limit-export,can-trace,can-trace.test,can-trace-export.test}.ts`、`can-trace.css`、`README.md`、`docs/features.md`。

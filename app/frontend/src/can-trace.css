@@ -145,6 +145,9 @@
   font-size: 16px;
   line-height: 1.15;
 }
+.can-trace .tl-declared { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 9px; margin-top: 6px; }
+.can-trace .tl-declared span { min-width: 0; overflow-wrap: anywhere; }
+.can-trace .tl-declared button { color: var(--tr-color); padding: 2px 5px; }
 .can-trace .tl-note { color: var(--tr-note); margin-top: 5px; }
 .can-trace .tl-warn { color: var(--tr-warn); }
 .can-trace .tl-summary { margin-top: 6px; font-weight: 600; }

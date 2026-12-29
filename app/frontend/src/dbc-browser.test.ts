@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DbcBrowser } from "./dbc-browser";
 import { call, type DbcInfo } from "./ipc";
-import type { DbcCheck, DbcSignal } from "./dbc-model";
+import type { DbcCheck, DbcSignal, FrameDefinition } from "./dbc-model";
 
 vi.mock("./ipc", () => ({ call: vi.fn(), IpcError: class extends Error {} }));
 const send = vi.mocked(call);
@@ -20,12 +20,12 @@ const issue: DbcCheck = {
 };
 function page<T>(rows: T[]) { return { count: rows.length, rows, offset: 0, limit: 60 }; }
 const views: DbcBrowser[] = [];
-function setup(data = info, active = true) {
+function setup(data = info, active = true, target?: FrameDefinition) {
   const host = {
     catalog: { path: "C:\\trace.dbc", name: "trace.dbc", info: data }, active, binary: false, current: vi.fn(() => true),
     filter: vi.fn(), jump: vi.fn(), reload: vi.fn(), release: vi.fn(), closed: vi.fn(),
   };
-  const view = new DbcBrowser(host);
+  const view = new DbcBrowser({ ...host, target });
   views.push(view);
   const root = document.querySelector<HTMLElement>("dialog.dbc-browser")!;
   const btn = (key: string) => root.querySelector<HTMLButtonElement>("[data-act=" + key + "]")!;
@@ -42,6 +42,29 @@ afterEach(() => {
 });
 
 describe("DBC browser", () => {
+  it("selects a frame's message on another page even with import warnings, keeping the source flag for filtering", () => {
+    const messages = Array.from({ length: 72 }, (_, i) => ({ ...msg, name: "Message" + i, line: i + 10 }));
+    const { detail, rows, btn, host } = setup({ ...info, messages, errors: [{ line: 1, kind: "bad BO_", context: "!" }] },
+      true, { message: 67, actualExtended: false });
+    expect(rows()[7].getAttribute("aria-selected")).toBe("true");
+    expect(detail.querySelector("h3")?.textContent).toBe("Message67");
+    btn("filter").click();
+    expect(host.filter).toHaveBeenCalledWith({ idFrom: 291, idTo: 291, extended: false });
+  });
+
+  it("selects a sparse signal by its declaration position within the correct message", async () => {
+    const secondPage = Array.from({ length: 4 }, (_, i) => ({ ...signal, position: 60 + i, line: 100 + i, enumCount: 0 }));
+    send.mockResolvedValueOnce({ ...page(secondPage), count: 64, offset: 60 });
+    const { btn, detail, host } = setup({ ...info, messages: [{ ...msg, signalCount: 64 }] },
+      true, { message: 0, position: 62, actualExtended: true });
+    await vi.waitFor(() => expect(detail.textContent).toContain("第 102 行"));
+    expect(send.mock.calls[0]).toEqual(["dbc_signals", { dbcId: 0, query: {
+      message: 0, offset: 60, category: "all", text: "",
+    } }]);
+    btn("filter").click();
+    expect(host.filter).toHaveBeenCalledWith(expect.objectContaining({ extended: true, signalPosition: 63 }));
+  });
+
   it("filters structural checks, maps the shared bits, copies all matches and follows the other declaration", async () => {
     const writeText = vi.fn(async (_text: string) => {});
     vi.stubGlobal("navigator", { clipboard: { writeText } });

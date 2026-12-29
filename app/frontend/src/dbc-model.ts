@@ -1,5 +1,5 @@
 import type { CanFilter } from "./canfilter";
-import { call, type DbcErrorJson, type DbcInfo, type DbcMsgSummary } from "./ipc";
+import { call, type DbcErrorJson, type DbcInfo, type DbcMsgSummary, type FrameJson } from "./ipc";
 import { clipboardLine } from "./parser-results";
 
 export interface Catalog { path: string; name: string; info: DbcInfo }
@@ -73,6 +73,33 @@ export function hexId(m: DbcMsgSummary): string { return "0x" + busId(m).toStrin
 export function extended(m: DbcMsgSummary): boolean { return m.id >= 0x80000000 || busId(m) > 0x7ff; }
 export function messageId(m: DbcMsgSummary): string {
   return hexId(m) + (extended(m) ? " · 扩展" : " · 标准");
+}
+
+export interface FrameDefinition {
+  message: number;
+  position?: number;
+  actualExtended: boolean;
+}
+
+/** Mirror MessageIndex::lookup, including the first declaration for repeated
+ * IDs and the low-ID fallback when a text log omits the extended marker. */
+export function frameDefinition(
+  info: DbcInfo, frame: Pick<FrameJson, "canId" | "isExtended" | "msgName" | "errorFrame">, position?: number,
+): FrameDefinition | undefined {
+  if (frame.errorFrame || frame.msgName === undefined) return;
+  const actualExtended = !!frame.isExtended;
+  const format = actualExtended || frame.canId > 0x7ff;
+  let message = -1;
+  for (let i = 0; i < info.messages.length; i++) {
+    const entry = info.messages[i];
+    if (busId(entry) !== frame.canId) continue;
+    if (extended(entry) === format) { message = i; break; }
+    if (!format && message < 0) message = i;
+  }
+  const msg = info.messages[message];
+  if (!msg || msg.name !== frame.msgName) return;
+  if (position !== undefined && (!Number.isInteger(position) || position < 0 || position >= msg.signalCount)) return;
+  return { message, position, actualExtended };
 }
 
 export function entryFilter(entry: Definition, value?: DbcValue): CanFilter {

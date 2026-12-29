@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { busId, entryFilter, entryText, extended, formula, localEntries, messageId, reason,
+import { busId, entryFilter, entryText, extended, formula, frameDefinition, localEntries, messageId, reason,
   signalBits, type DbcSignal, type Entry } from "./dbc-model";
 import type { DbcInfo } from "./ipc";
 
@@ -25,6 +25,20 @@ describe("DBC browser metadata", () => {
     expect(localEntries(info, "messages", "扩展 HIL")).toEqual([{ type: "messages", index: 1, msg: ext }]);
     expect(localEntries(info, "messages", "2147483939")).toHaveLength(1);
     expect(entryFilter({ type: "messages", index: 0, msg: standard })).toEqual({ idFrom: 291, idTo: 291, extended: false });
+  });
+
+  it("finds the decoder's declaration by format, with first-match and unmarked low-ID fallback", () => {
+    const f = { canId: 291, msgName: "Bench", errorFrame: false };
+    const data = { ...info, messages: [ext, standard, { ...standard, name: "Other" }] };
+    expect(frameDefinition(data, f, 0)).toEqual({ message: 1, position: 0, actualExtended: false });
+    expect(frameDefinition(data, { ...f, isExtended: true })?.message).toBe(0);
+    expect(frameDefinition(data, { ...f, msgName: "Other" })).toBeUndefined();
+    expect(frameDefinition(data, { ...f, msgName: undefined })).toBeUndefined();
+    expect(frameDefinition(data, { ...f, errorFrame: true })).toBeUndefined();
+    expect(frameDefinition(data, f, 1)).toBeUndefined();
+    expect(frameDefinition({ ...info, messages: [ext] }, f)).toMatchObject({ message: 0, actualExtended: false });
+    expect(frameDefinition({ ...info, messages: [standard] }, { ...f, isExtended: true })).toBeUndefined();
+    expect(frameDefinition({ ...info, messages: [{ ...standard, id: 8192 }] }, { ...f, canId: 8192 })?.message).toBe(0);
   });
 
   it("preserves exact enum limits in filters and escapes spreadsheet entry text", () => {

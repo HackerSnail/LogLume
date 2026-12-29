@@ -2,7 +2,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TraceView } from "./can-trace";
 import { CanViewIndex } from "./canseries";
-import type { FrameJson } from "./ipc";
+import type { DbcInfo, FrameJson } from "./ipc";
+import * as declarations from "./dbc-model";
 
 function frame(lineNumber: number, physical: number | null, unit = "V"): FrameJson {
   return {
@@ -13,12 +14,12 @@ function frame(lineNumber: number, physical: number | null, unit = "V"): FrameJs
 }
 
 const views: TraceView[] = [];
-async function open(frames: FrameJson[], binary = false) {
+async function open(frames: FrameJson[], binary = false, dbc?: DbcInfo) {
   const index = new CanViewIndex({});
   index.appendFrom(frames);
   const { count, lastIndex } = index.groups[0];
   const closed = vi.fn(), reveal = vi.fn(), current = vi.fn(() => true);
-  const view = new TraceView({ index, count, lastIndex, binary, selected: 0, current, closed, reveal });
+  const view = new TraceView({ index, count, lastIndex, binary, dbc, selected: 0, current, closed, reveal });
   views.push(view);
   await new Promise(requestAnimationFrame);
   const root = document.querySelector<HTMLDialogElement>(".can-trace")!;
@@ -38,6 +39,7 @@ async function open(frames: FrameJson[], binary = false) {
 afterEach(() => {
   for (const view of views.splice(0)) view.close();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 describe("CAN trace dialog", () => {
@@ -312,5 +314,74 @@ describe("CAN trace dialog", () => {
     current.mockReturnValue(false);
     button("reveal").click();
     expect(reveal).not.toHaveBeenCalled();
+  });
+});
+
+describe("declared DBC limits", () => {
+  const message = { id: 291, line: 2, transmitter: "ECU", dlc: 4, name: "Drive", signalCount: 74 };
+  const dbc = { dbcId: 0, version: "", nodeCount: 1, messages: [{ ...message, id: 0x80000123 }, message], errors: [] };
+  const rows = [
+    { ...frame(1, 0), msgName: "Drive", signals: [] },
+    { ...frame(2, 2), msgName: "Drive", signals: [
+      { name: "Range", raw: 1, physical: 1, unit: "V" },
+      { name: "Range", raw: 4, physical: 4, unit: "V", dbcIndex: 73 },
+    ] },
+  ];
+  function page(minimum: string, maximum: string, position = 73) {
+    const signal = { message: 1, position, name: "Range", unit: "V", minimum, maximum, line: 120 } as declarations.DbcSignal;
+    return { count: 74, limit: 60, offset: position, rows: [signal] };
+  }
+
+  it("previews the exact declaration only on demand without overwriting manual settings or running a scan", async () => {
+    const read = vi.spyOn(declarations, "readSignals").mockResolvedValue(page("-.2500", "2.5e0"));
+    const { root, button, select } = await open(rows, false, dbc);
+    const input = (name: string) => root.querySelector<HTMLInputElement>("[name=" + name + "]")!;
+    const fill = root.querySelector<HTMLButtonElement>("[data-limit=dbc]")!;
+    await select("field", "s73");
+    expect(read).not.toHaveBeenCalled();
+    button("limits").click();
+    input("min-frames").value = "3";
+    input("lower").value = "11";
+    await vi.waitFor(() => expect(fill.hidden).toBe(false));
+    expect(read).toHaveBeenCalledWith(0, { message: 1, offset: 73, category: "all", text: "" });
+    expect(input("lower").value).toBe("11");
+    expect(root.querySelector(".tl-declared")!.textContent).toContain("第 120 行 · -.2500 ～ 2.5e0 V");
+    fill.click();
+    expect([input("lower").value, input("upper").value, input("min-frames").value]).toEqual(["-.2500", "2.5e0", "3"]);
+    expect(root.querySelector<HTMLElement>(".tl-summary")!.hidden).toBe(true);
+    expect(document.activeElement).toBe(root.querySelector("[data-limit=run]"));
+    await select("field", "b0");
+    button("limits").click();
+    expect(root.querySelector<HTMLElement>(".tl-declared")!.hidden).toBe(true);
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects invalid or imprecise declarations, allows equal bounds with a warning, and ignores late requests", async () => {
+    let resolve!: (data: ReturnType<typeof page>) => void;
+    const read = vi.spyOn(declarations, "readSignals").mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+    const { root, button, select } = await open(rows, false, dbc);
+    const fill = root.querySelector<HTMLButtonElement>("[data-limit=dbc]")!;
+    const decl = root.querySelector<HTMLElement>(".tl-declared")!;
+    button("limits").click();
+    await select("field", "s73");
+    read.mockResolvedValueOnce(page("0", "0"));
+    button("limits").click();
+    await vi.waitFor(() => expect(decl.textContent).toContain("占位"));
+    resolve(page("1", "9", 0));
+    await new Promise(requestAnimationFrame);
+    expect(decl.textContent).toContain("占位");
+    fill.click();
+    const lower = root.querySelector<HTMLInputElement>("[name=lower]")!;
+    expect(lower.value).toBe("0");
+    for (const invalid of [page("1", "0"), page("NaN", "2"), page("1", "1e500"),
+      page("0", "18446744073709551615"), page("18446744073709551615", "18446744073709551614"),
+      page("1", "2", 0)]) {
+      button("limits").click();
+      read.mockResolvedValueOnce(invalid);
+      button("limits").click();
+      await vi.waitFor(() => expect(decl.textContent).toContain("可手动设置"));
+      expect(fill.hidden).toBe(true);
+      expect(lower.value).toBe("0");
+    }
   });
 });

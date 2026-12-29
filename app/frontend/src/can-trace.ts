@@ -1,5 +1,5 @@
 import { kindLabel } from "./canseries";
-import { IpcError } from "./ipc";
+import { IpcError, type DbcInfo } from "./ipc";
 import { exportTrace, traceText, type TraceFile, type TraceRange } from "./can-trace-export";
 import { collectGroup, compactNumber, frameAt, fullSpan, readValues, slideSpan, timeDelta, zoomSpan,
   type Group, type Span, type TraceSeries, type TraceSource } from "./can-trace-data";
@@ -13,6 +13,7 @@ export interface TraceHost extends TraceSource {
   field?: string;
   binary: boolean;
   file?: TraceFile;
+  dbc?: DbcInfo;
   current(): boolean;
   reveal(row: number): void;
   closed(): void;
@@ -113,7 +114,7 @@ export class TraceView {
     this.step = this.get("[name=step]");
     this.input = this.get("[name=cursor]");
     this.limits = new LimitPanel(this.get(".tr-limits"), this.button("limits"), {
-      binary: host.binary, canExport: !!host.file, active: () => this.active,
+      binary: host.binary, dbc: host.dbc, canExport: !!host.file, active: () => this.active,
       range: () => ({ group: this.group, ...this.primary, span: this.span }),
       cursor: () => this.cursor, seek: index => this.seek(index),
       zoom: (span, peak) => { this.cursor = peak; this.setSpan(span); },
