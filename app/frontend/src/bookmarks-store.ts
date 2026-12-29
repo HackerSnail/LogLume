@@ -16,6 +16,15 @@ export function cleanBookmarks(lines: readonly unknown[], total = Number.MAX_SAF
   return [...clean].sort((a, b) => a - b);
 }
 
+/** Add a reviewed batch atomically. Truncation would lose existing marks. */
+export function mergeBookmarks(existing: number[], added: number[]): number[] {
+  const lines = new Set([...existing, ...added]);
+  if (lines.size > BOOKMARKS_PER_DOC_MAX) {
+    throw new Error(`合计 ${lines.size.toLocaleString()} 条，超过 ${BOOKMARKS_PER_DOC_MAX} 条上限。请减少勾选或移除部分书签`);
+  }
+  return cleanBookmarks([...lines]);
+}
+
 /** path → 1-based line numbers, ascending, deduped. */
 export type BookmarkStore = Record<string, number[]>;
 

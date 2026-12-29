@@ -4,7 +4,7 @@
 use crate::dto::IpcError;
 use crate::export_file::{reject_open_target, ExportFile};
 use crate::state::AppDocs;
-use lumelog_core::doc::{RecordSelection, RecordTarget};
+use lumelog_core::doc::{DocFile, RecordPrefix, RecordSelection, RecordTarget};
 use lumelog_core::error::CoreError;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -21,6 +21,7 @@ pub struct SelectionRequest {
     revision: u64,
     encoding: String,
     ranges: Vec<[u32; 2]>,
+    prefix: Option<RecordPrefix>,
 }
 
 #[derive(Debug, Serialize)]
@@ -68,6 +69,14 @@ fn worker_error(e: impl std::fmt::Display) -> IpcError {
 }
 
 impl SelectionRequest {
+    fn current(&self, doc: &DocFile) -> bool {
+        doc.encoding().as_str() == self.encoding
+            && match &self.prefix {
+                Some(prefix) => prefix.revision == self.revision && prefix.matches(doc),
+                None => doc.revision() == self.revision,
+            }
+    }
+
     fn prepare(&self, docs: &AppDocs) -> Result<RecordSelection, IpcError> {
         if self.ranges.len() > MAX_INTERVALS {
             return Err(IpcError::new(
@@ -77,10 +86,14 @@ impl SelectionRequest {
         }
         let doc = docs.get(self.doc_id).ok_or_else(changed)?;
         let doc = doc.lock().map_err(|_| changed())?;
-        if doc.revision() != self.revision || doc.encoding().as_str() != self.encoding {
+        if !self.current(&doc) {
             return Err(changed());
         }
-        doc.select_records(&self.ranges).map_err(read_error)
+        match &self.prefix {
+            Some(prefix) => doc.select_record_prefix(&self.ranges, prefix),
+            None => doc.select_records(&self.ranges),
+        }
+        .map_err(read_error)
     }
 }
 
@@ -231,7 +244,7 @@ fn export(
         reject_open_target(docs, selection.doc_id, path)?;
         let doc = docs.get(selection.doc_id).ok_or_else(changed)?;
         let doc = doc.lock().map_err(|_| changed())?;
-        if doc.revision() != selection.revision || doc.encoding().as_str() != selection.encoding {
+        if !selection.current(&doc) {
             return Err(changed());
         }
         drop(doc);
@@ -286,6 +299,7 @@ mod tests {
         let file = DocFile::open(path, u64::MAX).unwrap();
         let revision = file.revision();
         SelectionRequest {
+            prefix: None,
             encoding: file.encoding().as_str().to_owned(),
             doc_id: docs.insert(file),
             revision,
@@ -408,6 +422,45 @@ mod tests {
     }
 
     #[test]
+    fn frozen_alert_exports_survive_append_but_reject_reopening_same_path() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let docs = AppDocs::default();
+        let source = dir.path().join("tail.log");
+        let target = dir.path().join("selected.log");
+        fs::write(&source, b"ERROR A").unwrap();
+        let mut req = register(&docs, &source);
+        let id = req.doc_id;
+        let live = docs.get(id).unwrap();
+        let prefix = live.lock().unwrap().record_prefix();
+        req.prefix = Some(prefix.clone());
+        let mut wrote = false;
+        assert!(
+            export(&docs, req, &target, &AtomicBool::new(false), |_, _| {
+                if !wrote {
+                    wrote = true;
+                    let mut file = fs::OpenOptions::new().append(true).open(&source).unwrap();
+                    file.write_all(b" updated\nnext\n").unwrap();
+                    live.lock().unwrap().try_append().unwrap();
+                }
+            })
+            .unwrap()
+        );
+        assert_eq!(fs::read(&target).unwrap(), b"ERROR A");
+        let current = live.lock().unwrap().revision();
+        assert!(docs.replace(id, current, DocFile::open(&source, u64::MAX).unwrap()));
+        let stale = SelectionRequest {
+            doc_id: id,
+            revision: prefix.revision,
+            encoding: "UTF-8".into(),
+            prefix: Some(prefix),
+            ranges: vec![[0, 0]],
+        };
+        assert!(export(&docs, stale, &target, &AtomicBool::new(false), |_, _| {}).is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"ERROR A");
+    }
+
+    #[test]
     fn selection_export_protects_hard_links_other_tabs_and_stale_revisions() {
         let dir = tempfile::tempdir().unwrap();
         let docs = AppDocs::default();
@@ -421,6 +474,7 @@ mod tests {
         let req = register(&docs, &source);
         let save = |path: &Path, revision: u64| {
             let sel = SelectionRequest {
+                prefix: None,
                 encoding: req.encoding.clone(),
                 doc_id: req.doc_id,
                 revision,

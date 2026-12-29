@@ -11,7 +11,7 @@ chardetng = { workspace = true }
 regex = { workspace = true }
 thiserror = { workspace = true }
 chrono = { workspace = true }
-serde = "1"
+serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 same-file = "1"
 sha2 = "0.10"

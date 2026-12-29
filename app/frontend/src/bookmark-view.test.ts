@@ -5,13 +5,13 @@ import { RowIndex } from "./queryindex";
 import { BookmarkDialog } from "./bookmark-view";
 
 const io = vi.hoisted(() => ({
-  save: vi.fn(), export: vi.fn(), preview: vi.fn(), read: vi.fn(), copy: vi.fn(), stream: vi.fn(),
+  save: vi.fn(), export: vi.fn(), preview: vi.fn(), read: vi.fn(), copy: vi.fn(), stream: vi.fn(), inspect: vi.fn(),
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ save: io.save }));
 vi.mock("./ipc", () => ({
   docLinesAt: io.preview, docSelectionText: io.read, exportText: io.export, IpcError: class extends Error {},
 }));
-vi.mock("./recordview", () => ({ saveRecords: io.stream }));
+vi.mock("./recordview", () => ({ saveRecords: io.stream, showRecord: io.inspect }));
 const el = (s: string) => document.querySelector<HTMLElement>(".bookmark-dialog " + s)!;
 const act = (name: string) => el(`[data-action=${name}]`) as HTMLButtonElement;
 const field = (name: string) => el(`[data-field=${name}]`) as HTMLInputElement;
@@ -50,6 +50,78 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.resetAllMocks();
   document.body.replaceChildren();
+});
+
+describe("extracting an in-memory alert snapshot", () => {
+  function alerts() {
+    const mark = vi.fn(() => "新增书签");
+    const jump = vi.fn();
+    const create = vi.fn().mockResolvedValue(true);
+    const valid = vi.fn(() => true);
+    const prefix = { origin: 1, revision: 8, records: 30, size: 8000, head: Array(8).fill(0), tail: Array(8).fill(0), digest: Array(32).fill(0) };
+    const values = ["较早", "<img src=x>", "列".repeat(110) + "🚙", "最后"];
+    const hits = [1, 3, 20, 30].map((line, i) => ({
+      line, column: i + 10, length: 3, level: null, text: values[i] + "ERR",
+      mark: [values[i].length, values[i].length + 3] as [number, number],
+    })).reverse();
+    const dialog = BookmarkDialog.fromAlerts({ id: 17, name: "step.log", path: "step.log", encoding: "GBK",
+      current: 20, hits, prefix, mark, jump, valid, create, closed: vi.fn() });
+    return { dialog, prefix, mark, jump, valid, create, hits };
+  }
+
+  it("uses ordered frozen samples, positions the chosen hit and passes its original boundary to full row inspection", async () => {
+    const { hits, prefix } = alerts();
+    expect(hits[0].line).toBe(30);
+    expect(io.preview).not.toHaveBeenCalled();
+    expect(el(".current").dataset.line).toBe("20");
+    expect(el(".current mark").textContent).toBe("ERR");
+    expect(el(".current code").textContent).toBe("…列列列列列列🚙ERR");
+    expect(el(".current code").title).toBe(hits[1].text);
+    expect(document.querySelector("img")).toBeNull();
+    expect(el(".bm-snapshot").textContent).toContain("第 30 行");
+    expect(act("remove").hidden).toBe(true);
+    act("inspect").click();
+    await until(() => expect(io.inspect).toHaveBeenCalledWith(
+      { docId: 17, revision: 8, encoding: "GBK", ranges: [[19, 19]], prefix },
+      "step.log", { column: 12, length: 3, expected: "ERR" }));
+  });
+
+  it("merges context at both file edges and never leaks filtered rows into marks or output", async () => {
+    const { prefix, mark, create } = alerts();
+    input("1", "before");
+    input("2", "after");
+    expect(el(".bm-count").textContent).toContain("11 行");
+    input("最后");
+    act("mark").click();
+    expect(mark).toHaveBeenCalledWith([30]);
+    act("export").click();
+    await until(() => expect(io.stream).toHaveBeenCalledWith({
+      docId: 17, revision: 8, encoding: "GBK", ranges: [[28, 29]], prefix,
+    }, "step-提醒.log", expect.any(Function)));
+    input("");
+    key(" ");
+    act("mark").click();
+    expect(mark).toHaveBeenLastCalledWith([1, 3, 20]);
+    key("c", { ctrlKey: true, shiftKey: true });
+    await until(() => expect(io.copy).toHaveBeenCalledWith("完整行"));
+    expect(io.read).toHaveBeenCalledWith({
+      docId: 17, revision: 8, encoding: "GBK", ranges: [[0, 4], [18, 21]], prefix,
+    }, true);
+    act("extract").click();
+    await until(() => expect(create).toHaveBeenCalledWith("完整行", "step-提醒.txt"));
+  });
+
+  it("disables stale output, navigation and marking even when a read is in flight", async () => {
+    const { valid, mark, jump } = alerts();
+    act("copy").click();
+    valid.mockReturnValue(false);
+    await until(() => expect(notice()).toContain("已更换"));
+    expect(io.copy).not.toHaveBeenCalled();
+    for (const button of ["mark", "inspect", "jump", "export", "copy", "extract"]) expect(act(button).disabled).toBe(true);
+    key("Enter");
+    expect(mark).not.toHaveBeenCalled();
+    expect(jump).not.toHaveBeenCalled();
+  });
 });
 
 describe("bookmark list", () => {

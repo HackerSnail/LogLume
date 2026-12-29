@@ -97,6 +97,20 @@
 }
 .bm-list .bm-goto { color: transparent; font-size: 17px; }
 .bm-list :is([role=option]:hover, .current) .bm-goto { color: var(--accent); }
+.bookmark-dialog .bm-snapshot {
+  background: var(--bg-panel);
+  font-size: 12px;
+  color: var(--muted);
+  padding: 5px 14px;
+  border-top: 1px solid var(--border);
+}
+.bm-list code mark {
+  color: inherit;
+  background: color-mix(in srgb, var(--warn) 26%, transparent);
+  border-bottom: 1px solid var(--warn);
+}
+.bm-list code mark:empty { border-left: 2px solid var(--warn); }
+.bookmark-dialog .bm-heading [data-action=mark] { color: var(--accent); border-color: var(--border); }
 .bookmark-dialog .bm-options { font-size: 12px; gap: 5px; }
 .bookmark-dialog .bm-count { margin-left: auto; font-weight: 500; }
 .bookmark-dialog .bm-message { display: flex; align-items: center; gap: 8px; padding: 0 14px 8px; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }

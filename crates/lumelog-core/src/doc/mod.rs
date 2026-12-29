@@ -17,6 +17,6 @@ pub use line_index::{build, build_aligned, LineIndex, LineIndexBuilder};
 pub use output::OutputTarget;
 pub use records::{DecodedLine, RecordReader};
 pub use selection::{LinePage, RecordBucket, RecordSelection, RecordTarget};
-pub use source::ReadSnapshot;
+pub use source::{ReadSnapshot, RecordPrefix};
 pub use text::{TextWindow, MAX_TEXT_BYTES};
 pub use save::{detect_eol, save_text, EolStyle, OverwritePolicy, SaveOptions, SaveReport};

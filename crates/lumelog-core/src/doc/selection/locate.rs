@@ -184,10 +184,9 @@ impl RecordSelection {
             }
             column = next;
         }
-        if !keep_going(pos, length) {
+        if !keep_going(pos, length) || !self.verify_while(|| keep_going(pos, length))? {
             return Ok(None);
         }
-        source.verify()?;
         Ok(Some(buckets))
     }
 }

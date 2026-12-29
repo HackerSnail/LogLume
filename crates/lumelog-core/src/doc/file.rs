@@ -31,6 +31,8 @@ static NEXT_REVISION: AtomicU64 = AtomicU64::new(1);
 /// A document opened from disk.
 pub struct DocFile {
     revision: u64,
+    /// Stable across pure appends, renewed on reopen and reinterpretation.
+    pub(super) origin: u64,
     file: File,
     path: PathBuf,
     index: LineIndex,
@@ -155,8 +157,10 @@ impl DocFile {
         let sig = head_sig(&head[..sig_len]);
         let tail_sig = sample_tail(&mut file, size)?;
 
+        let revision = NEXT_REVISION.fetch_add(1, Ordering::Relaxed);
         Ok(DocFile {
-            revision: NEXT_REVISION.fetch_add(1, Ordering::Relaxed),
+            revision,
+            origin: revision,
             file,
             path: path.to_path_buf(),
             index: LineIndex::empty(),
@@ -237,6 +241,18 @@ impl DocFile {
         Some(state.clone().finalize().into())
     }
 
+    pub fn record_prefix(&self) -> super::RecordPrefix {
+        super::RecordPrefix {
+            origin: self.origin,
+            revision: self.revision,
+            size: self.size,
+            records: self.record_count() as u64,
+            head: self.head_sig.to_le_bytes(),
+            tail: self.tail_sig.map(u64::to_le_bytes),
+            digest: self.indexed_digest(),
+        }
+    }
+
     pub(crate) fn matches_source(
         &self,
         handle: &same_file::Handle,
@@ -255,7 +271,8 @@ impl DocFile {
     }
     /// Indexed records, excluding the editor's empty last line at EOF.
     pub fn record_count(&self) -> usize {
-        let empty_last = self.index.offsets().next_back() == Some(self.index.file_size());
+        let empty_last = self.index.file_size() == self.bom_len as u64
+            || self.index.offsets().next_back() == Some(self.index.file_size());
         self.line_count() - usize::from(empty_last)
     }
     pub fn size(&self) -> u64 {
@@ -365,10 +382,14 @@ impl DocFile {
         if let Some(index) = replacement {
             self.index = index;
         }
+        let revision = NEXT_REVISION.fetch_add(1, Ordering::Relaxed);
+        if label != self.label || self.bom_len != encoding::leading_bom_len(label, head) {
+            self.origin = revision;
+        }
         self.label = label;
         self.invalidate_tail(before);
         self.file = probe;
-        self.revision = NEXT_REVISION.fetch_add(1, Ordering::Relaxed);
+        self.revision = revision;
         self.size = new_size;
         self.indexed_bytes = new_size;
         self.indexed_content = content;
@@ -441,6 +462,7 @@ impl DocFile {
         }
         self.eol_style = detect_eol(&encoding::decode_all(label, &head).text);
         self.bom_len = encoding::leading_bom_len(label, &head);
+        self.origin = NEXT_REVISION.fetch_add(1, Ordering::Relaxed);
         self.label = label;
         self.explicit_encoding = true;
         self.cache.clear();

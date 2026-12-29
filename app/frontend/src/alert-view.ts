@@ -6,6 +6,7 @@ import { AlertPresetDialog } from "./alert-preset-dialog";
 import { AlertBinding } from "./alert-binding";
 import { SESSION_DOCS_MAX } from "./session";
 import { labels } from "./issuemodel";
+import { markedPreview } from "./marked-preview";
 import "./alert-view.css";
 
 interface PanelHost extends AlertHost {
@@ -15,6 +16,7 @@ interface PanelHost extends AlertHost {
   presetsChanged(): void;
   copy(tsv: string): void;
   export(tsv: string): void;
+  extract(current?: number): void;
   focusLog(): void;
 }
 
@@ -79,6 +81,7 @@ export class AlertPanel {
         <button data-action="remember" aria-pressed="false" hidden>随会话恢复</button>
         <button data-action="retry" hidden>重试</button>
         <button data-action="latest" title="定位最新一条">最新</button>
+        <button data-action="extract" title="勾选最近命中，提取完整行和前后文，或加入书签">提取命中…</button>
         <button data-action="copy" title="复制列表中的预览，附原始行列号">复制预览</button>
         <button data-action="export" title="导出最近 200 条命中预览，UTF-8">导出 TSV</button>
         <button data-action="clear" title="清空累计统计和列表，仅跟踪后续更新">清空</button>
@@ -122,6 +125,7 @@ export class AlertPanel {
     this.button("clear", () => this.tracker.clear());
     this.button("latest", () => this.choose(0, true));
     this.button("close", () => this.hide());
+    this.button("extract", () => host.extract(this.selected));
     this.button("copy", () => host.copy(alertTsv(this.tracker.history.rows)));
     this.button("export", () => host.export(alertTsv(this.tracker.history.rows)));
     this.pattern.addEventListener("input", () => this.edit());
@@ -353,6 +357,7 @@ export class AlertPanel {
       setText(this.remember, !bound ? "随会话恢复" : this.sessionWarning ? "恢复未保存" : "✓ 随会话恢复");
     }
     this.retry.hidden = !t.error || !t.enabled;
+    this.button("extract").disabled = !rows.length || !t.prefix;
     for (const action of ["copy", "export", "latest"]) this.button(action).disabled = !rows.length;
     const waiting = t.scanning && t.progress?.waiting;
     const largeScan = t.scanning && !waiting && (t.progress?.total ?? 0) >= 1024 * 1024;
@@ -392,14 +397,7 @@ export class AlertPanel {
     const level = document.createElement("b");
     level.textContent = row.level ? labels[row.level] : "匹配";
     const code = document.createElement("code");
-    const mark = document.createElement("mark");
-    const [from, to] = row.mark;
-    mark.textContent = row.text.slice(from, to);
-    // Keep the match visible in narrow panels, even when a 500-byte
-    // backend preview ends at the far end of a very long line.
-    const before = row.text.slice(0, from);
-    const lead = Array.from(before);
-    code.append(lead.length > 14 ? "…" + lead.slice(-14).join("") : before, mark, row.text.slice(to));
+    markedPreview(code, row.text, row.mark);
     item.append(line, level, code);
     item.title = `第 ${row.line} 行，第 ${row.column} 列\n${row.text}`;
     return item;

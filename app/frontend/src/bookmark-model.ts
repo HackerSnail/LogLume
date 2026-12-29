@@ -10,6 +10,7 @@ export interface BookmarkRow {
   line: number;
   sample?: string;
   clipped?: boolean;
+  mark?: [number, number];
 }
 
 export interface BookmarkRange {

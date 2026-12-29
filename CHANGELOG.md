@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-30 — 从实时提醒勾选命中，提取完整原文和前后文并批量添加书签
+
+**Files:** `app/frontend/src/{alert-model,alert-model.test,alert-view,alert-view.test,bookmark-list,bookmark-model,bookmark-view,bookmark-view.test,bookmarks-store,bookmarks-store.test,ipc,main,marked-preview}.ts`、`bookmark-view.css`、`app/src-tauri/src/{monitor_alert,selection}.rs`、`crates/lumelog-core/Cargo.toml`、`crates/lumelog-core/src/doc/{mod,file,source,selection,selection/locate}.rs`、`README.md`、`docs/features.md`。
+**Why:** 监控仍在写入时固定上次完成扫描的字节范围，保留未写完的末行，过滤后仅处理勾选的命中，按原行号合并前后文。支持长行分页和定位、原编码流式导出、带行号复制、提取到新文档和书签去重。轮转和重载使旧快照失效。校验来源、首尾样本及不超过 200 MiB 时的整段摘要。排除仅含 BOM 的占位记录。
+**验证:** `npm --prefix app/frontend test -- src/bookmark-view.test.ts src/bookmark-model.test.ts src/bookmarks-store.test.ts src/source-positions.test.ts src/listview.test.ts src/virtualscroll.test.ts src/monitor-report.test.ts src/monitor-overview.test.ts src/alert-presets.test.ts src/alert-model.test.ts src/alert-view.test.ts src/ipc-doc.test.ts src/monitor.test.ts src/monitor-poll.test.ts src/keymap.test.ts src/menu-contract.test.ts src/tabs.test.ts src/statusbar.test.ts src/listview-dom.test.ts src/recordview.test.ts src/navigation.test.ts src/session.test.ts` 259 通过，`vitest run --maxWorkers=3 --minWorkers=1` 1093 通过，`npm --prefix app/frontend run build` 通过。`cargo test --locked --workspace` 976 通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings` 通过。`cargo test --locked -p lumelog-core --lib doc::selection::` 13 通过，`cargo test --locked -p lumelog-app --lib selection::` 6 通过。Windows WebView2 实测 UTF-16 LE 追加 205 行后仍从原先 4 个命中提取重叠上下文共 8 行，书签 4 条，导出 148142 字节与预期逐字节相同。GBK 原编码、UTF-8 轮转禁用、停止后提取新文档、禁止覆盖源文件、长行第 3 页和 436 像素窗口高亮通过。
+
 ## 2026-12-30 — 批量启用提醒预设，保护各标签已有的提醒、草稿和命中历史
 
 **Files:** `app/frontend/src/{monitor-batch,monitor-overview,monitor-overview.test,monitor-report,alert-model,alert-view,alert-view.test,main}.ts`、`monitor-batch.css`、`README.md`、`docs/features.md`。

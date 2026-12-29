@@ -89,6 +89,44 @@ describe("incremental log alert history", () => {
 });
 
 describe("alert scheduling", () => {
+  it("keeps the boundary and rows together and rejects mixed or incomplete snapshots before applying them", async () => {
+    const { tracker, scan, source } = setup();
+    const prefix = { origin: 1, revision: 1, records: 100, size: 300, head: Array(8).fill(1), tail: null, digest: Array(32).fill(2) };
+    scan.mockResolvedValueOnce(report(100, [3, 100], { prefix }));
+    await tracker.start(rule, "all");
+    expect(tracker.prefix).toEqual(prefix);
+    source(101, 2);
+    const valid = { ...prefix, revision: 2, records: 101, size: 304 };
+    for (const bad of [{ head: [1] }, { tail: [300] }, { digest: [0] }, { revision: 3 }, { origin: 2 },
+      { size: 299 }, { records: 100 }, { records: 102 }]) {
+      scan.mockResolvedValueOnce(report(101, [101], { scanned: 2, prefix: { ...valid, ...bad } }));
+      tracker.append();
+      await Promise.resolve();
+      expect(tracker.error).toMatch(/不完整|不符/);
+      expect(tracker.prefix).toEqual(prefix);
+      expect(tracker.history.rows.map(r => r.line)).toEqual([100, 3]);
+    }
+    scan.mockResolvedValueOnce(report(101, [101], { scanned: 2, prefix: valid }));
+    tracker.append();
+    await Promise.resolve();
+    tracker.stop();
+    expect(tracker.prefix).toEqual(valid);
+    expect(tracker.history.rows.map(r => r.line)).toEqual([101, 3]);
+    tracker.replace("rotation");
+    expect(tracker.prefix).toBeUndefined();
+    expect(tracker.history.rows).toEqual([]);
+  });
+
+  it("captures recent rows excluding an empty final placeholder and drops the boundary on clear", async () => {
+    const { tracker, scan } = setup();
+    const prefix = { origin: 1, revision: 1, records: 99, size: 750, head: Array(8).fill(2), tail: Array(8).fill(3), digest: null };
+    scan.mockResolvedValueOnce(report(100, [99], { scanned: 99, prefix }));
+    await tracker.start(rule, "recent");
+    expect(tracker.prefix).toEqual(prefix);
+    tracker.clear();
+    expect(tracker.prefix).toBeUndefined();
+  });
+
   it("starts on subsequent changes and coalesces rapid appends into a suffix catch-up pass", async () => {
     const { tracker, scan, source } = setup();
     await tracker.start(rule, "new");

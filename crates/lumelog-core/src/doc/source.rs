@@ -10,6 +10,31 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+/// An alert's exact byte boundary, retained without a file handle or line
+/// index. Serialize signature bytes losslessly through the JS bridge.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RecordPrefix {
+    pub(super) origin: u64,
+    pub revision: u64,
+    pub size: u64,
+    pub records: u64,
+    pub(super) head: [u8; 8],
+    pub(super) tail: Option<[u8; 8]>,
+    pub(super) digest: Option<[u8; 32]>,
+}
+
+impl RecordPrefix {
+    pub fn matches(&self, doc: &DocFile) -> bool {
+        self.origin == doc.origin
+            && doc.index_done()
+            && self.revision <= doc.revision()
+            && self.size <= doc.size()
+            && self.size >= doc.bom_len() as u64
+            && self.records <= doc.record_count() as u64
+            && (self.size > super::MAX_TEXT_BYTES || self.digest.is_some())
+    }
+}
+
 #[derive(Debug)]
 pub struct ReadSnapshot {
     pub(crate) file: File,
@@ -69,12 +94,21 @@ fn matches_meta(meta: &std::fs::Metadata, expected: (u64, SystemTime), growing: 
     if growing {
         meta.len() >= expected.0
     } else {
-        meta.len() == expected.0
-            && meta.modified().unwrap_or(SystemTime::UNIX_EPOCH) == expected.1
+        meta.len() == expected.0 && meta.modified().unwrap_or(SystemTime::UNIX_EPOCH) == expected.1
     }
 }
 
 impl ReadSnapshot {
+    pub(super) fn restrict(&mut self, prefix: &RecordPrefix) -> Result<(), CoreError> {
+        self.meta.0 = prefix.size;
+        self.signature = (
+            u64::from_le_bytes(prefix.head),
+            prefix.tail.map(u64::from_le_bytes),
+        );
+        self.indexed_digest = prefix.digest;
+        self.verify_source(true)
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -159,12 +193,20 @@ impl ReadSnapshot {
         &mut self,
         running: impl FnMut() -> bool,
     ) -> Result<(), CoreError> {
+        self.verify_selection(false, running)
+    }
+
+    pub(super) fn verify_selection(
+        &mut self,
+        growing: bool,
+        running: impl FnMut() -> bool,
+    ) -> Result<(), CoreError> {
         if let Some(expected) = self.indexed_digest {
             if file_digest_while(&self.file, self.size(), running)? != expected {
                 return Err(changed());
             }
         }
-        self.verify()
+        self.verify_source(growing)
     }
 
     pub fn verify(&mut self) -> Result<(), CoreError> {

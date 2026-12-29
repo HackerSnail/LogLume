@@ -1,5 +1,6 @@
 import type { BookmarkRow } from "./bookmark-model";
 import { VirtualScroll } from "./virtualscroll";
+import { markedPreview } from "./marked-preview";
 
 const ROW = 34;
 
@@ -111,7 +112,10 @@ export class BookmarkList {
       item.children[1].textContent = String(row.line);
       const text = row.sample === undefined ? "等待索引…" : row.sample === "" ? "（空行）" :
         row.sample + (row.clipped ? "…" : "");
-      item.children[2].textContent = text;
+      if (row.mark && row.sample !== undefined) {
+        markedPreview(item.children[2], row.sample, row.mark);
+        if (!row.sample) item.children[2].append(text);
+      } else item.children[2].textContent = text;
       item.children[2].setAttribute("title", text);
       item.classList.toggle("faint", !row.sample);
       frag.append(item);

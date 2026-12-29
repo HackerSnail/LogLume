@@ -151,7 +151,7 @@ import { openCommandList } from "./palette-view";
 import { showContextMenu, type CtxRow } from "./contextmenu";
 import { fieldClipboardRows } from "./field-clipboard";
 import { isLogDocument } from "./docKind";
-import { BOOKMARK_LIMIT_MESSAGE, parseBookmarkStore, serializeBookmarkStore, type BookmarkStore } from "./bookmarks-store";
+import { BOOKMARK_LIMIT_MESSAGE, mergeBookmarks, parseBookmarkStore, serializeBookmarkStore, type BookmarkStore } from "./bookmarks-store";
 import type { FormatCommand } from "./format-plan";
 import { macroForAccel, parseMacroBindings, serializeMacroBindings, type MacroBindings } from "./macrokeys";
 import { LaunchInbox } from "./launch";
@@ -1779,7 +1779,7 @@ function invalidateDocumentTools(id: number, change: SourceChange = "replace"): 
   if (editBar?.id === id) editBar.close();
   aiPanel?.cancelPreparation("文档已变化，未发送", id);
   scriptModal?.invalidateSource(id);
-  if (bookmarkDialog?.id === id) bookmarkDialog.invalidate();
+  if (bookmarkDialog?.id === id && (change !== "append" || !bookmarkDialog.fromAlerts)) bookmarkDialog.invalidate();
   if (replaceDialog?.id === id) replaceDialog.invalidate();
   compareDialog?.invalidate(id);
   timingDialog?.invalidate(id);
@@ -4172,16 +4172,18 @@ let bookmarkStore: BookmarkStore = (() => {
   }
 })();
 
-function rememberBookmarks(path: string, lines: number[]): void {
-  if (isDraft(path)) return;
+function rememberBookmarks(path: string, lines: number[]): boolean {
+  if (isDraft(path)) return false;
   const current = bookmarkStore[path] ?? [];
-  if (lines.length === current.length && lines.every((value, i) => value === current[i])) return;
+  if (lines.length === current.length && lines.every((value, i) => value === current[i])) return true;
   if (lines.length) bookmarkStore[path] = lines;
   else delete bookmarkStore[path];
   try {
     localStorage.setItem(BOOKMARK_KEY, serializeBookmarkStore(bookmarkStore));
+    return true;
   } catch {
     toastMsg("本机存储不可用，书签更改仅在本次运行中保留");
+    return false;
   }
 }
 
@@ -4888,7 +4890,7 @@ function mountList(info: DocInfo, path: string, opts?: OpenOptions): void {
     }),
     onSubsetChange: () => {
       logFindBars.get(info.docId)?.scopeChanged();
-      if (bookmarkDialog?.id === info.docId) bookmarkDialog.invalidate();
+      if (bookmarkDialog?.id === info.docId && !bookmarkDialog.fromAlerts) bookmarkDialog.invalidate();
     },
     onLocationMismatch: () => toastMsg("此行内容与查找结果不同，请重新查找"),
     onInspectLine: (line) => void recordAction(recordSnapshot(info.docId, [[line, line]], 1), "inspect"),
@@ -5526,7 +5528,7 @@ async function handleReadonlyAppend(docId: number, path: string): Promise<void> 
     ds.totalLines = r.totalLines;
     indexed.set(docId, r.totalLines);
     const tracker = alertPanels.get(docId)?.tracker;
-    if (firstWrite) tracker?.replace("firstWrite");
+    if (firstWrite || encodingChanged) tracker?.replace("firstWrite");
     else tracker?.append();
     if (encodingChanged) refreshSidebar();
     preserveFollow(docId, () => {
@@ -5722,8 +5724,49 @@ async function exportAlerts(path: string, text: string): Promise<void> {
   } catch (error) { reportError(error); }
 }
 
-function jumpToAlert(id: number, hit: AlertHit, point?: RecordPoint): void {
-  const owns = () => !!alertPanels.get(id)?.tracker.history.rows.includes(hit);
+async function extractAlerts(id: number, current?: number): Promise<void> {
+  const list = lists.get(id);
+  const panel = alertPanels.get(id);
+  const ds = docStates.get(id);
+  if (!list || !panel || !ds || bookmarkDialog) return;
+  const { history, prefix } = panel.tracker;
+  const hits = history.rows;
+  if (!prefix || !hits.length) return;
+  const encoding = ds.encoding;
+  const valid = () => activeBookmarkView() === list && docStates.get(id) === ds && ds.encoding === encoding &&
+    alertPanels.get(id) === panel && panel.tracker.history === history;
+  try {
+    const { BookmarkDialog } = await import("./bookmark-view");
+    if (!valid() || bookmarkDialog || document.querySelector("dialog[open]")) return;
+    bookmarkDialog = BookmarkDialog.fromAlerts({
+      id, name: basenameOf(ds.path), path: ds.path, encoding, current: current ?? hits[0].line,
+      hits, prefix, valid, create: newDraft,
+      mark: selected => {
+        const existing = list.bookmarkLines();
+        const lines = mergeBookmarks(existing, selected);
+        const added = lines.length - existing.length;
+        if (!added) return "所选命中行都已有书签";
+        list.loadBookmarkLines(lines);
+        const saved = rememberBookmarks(ds.path, lines);
+        return `新增 ${added} 条书签，共 ${lines.length.toLocaleString()} 条` + (saved ? "" : "，更改仅在本次运行中保留");
+      },
+      jump: line => {
+        const hit = hits.find(h => h.line === line);
+        if (!hit || !valid()) return;
+        if (history.rows.includes(hit)) panel.locate(hit);
+        else {
+          jumpToAlert(id, hit, undefined, valid);
+          toastMsg("命中预览已更新，已定位到原行号");
+        }
+        list.root.focus({ preventScroll: true });
+      },
+      closed: () => { bookmarkDialog = undefined; },
+    });
+  } catch (error) { reportError(error); }
+}
+
+function jumpToAlert(id: number, hit: AlertHit, point?: RecordPoint,
+  owns = () => !!alertPanels.get(id)?.tracker.history.rows.includes(hit)): void {
   if (id !== tabs.active()?.info.docId || !owns()) return;
   const state = followStates.get(id);
   if (state?.on && !state.paused) {
@@ -5776,6 +5819,7 @@ async function ensureAlertPanel(docId: number, restoring = false): Promise<impor
     scan: monitorAlertScan,
     copy: text => copyText(text, "已复制提醒预览"),
     export: text => void exportAlerts(ds.path, text),
+    extract: current => void extractAlerts(docId, current),
     jump: (hit, point) => jumpToAlert(docId, hit, point),
     clearPoint: point => lists.get(docId)?.clearPoint(point),
     focusLog: () => lists.get(docId)?.root.focus(),

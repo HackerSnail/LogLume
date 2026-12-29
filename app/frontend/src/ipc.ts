@@ -526,7 +526,19 @@ export function logFindClose(docId: number, requestId: number): Promise<void> {
   return call("log_find_close", { docId, requestId });
 }
 
+/** Indexed byte boundary of a completed monitor scan. Kept in memory only. */
+export interface RecordPrefix {
+  origin: number;
+  revision: number;
+  size: number;
+  records: number;
+  head: number[];
+  tail: number[] | null;
+  digest: number[] | null;
+}
+
 export interface RecordSelection {
+  prefix?: RecordPrefix;
   docId: number;
   revision: number;
   encoding: string;
@@ -1932,6 +1944,7 @@ export interface AlertHit {
 }
 
 export interface AlertBatch {
+  prefix?: RecordPrefix;
   firstLine: number;
   lastLine: number;
   scanned: number;

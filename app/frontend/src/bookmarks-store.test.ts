@@ -1,9 +1,18 @@
 import { describe, expect, it } from "vitest";
 import {
+  mergeBookmarks,
   parseBookmarkStore,
   serializeBookmarkStore,
   BOOKMARKS_PER_DOC_MAX,
 } from "./bookmarks-store";
+
+it("merges marked hits without truncating existing rows at the limit", () => {
+  const marks = Array.from({ length: BOOKMARKS_PER_DOC_MAX - 1 }, (_, i) => i + 2);
+  expect(mergeBookmarks(marks, [4, 2, 1, 1])).toEqual([1, ...marks]);
+  expect(() => mergeBookmarks(marks, [1, 4, 3000])).toThrow("超过 2000");
+  expect(marks[0]).toBe(2);
+  expect(marks.length).toBe(BOOKMARKS_PER_DOC_MAX - 1);
+});
 
 describe("parseBookmarkStore", () => {
   it("returns {} for null/corrupt input", () => {

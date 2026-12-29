@@ -1,4 +1,4 @@
-import type { AlertBatch, AlertHit, AlertRequest, AlertRule, AlertProgress } from "./ipc";
+import type { AlertBatch, AlertHit, AlertRequest, AlertRule, AlertProgress, RecordPrefix } from "./ipc";
 import { labels } from "./issuemodel";
 
 export const ALERT_LIMIT = 200;
@@ -32,6 +32,13 @@ function check(batch: AlertBatch, first: number, end: number): void {
       batch.scanned < end - first || batch.scanned > end - first + 1 ||
       batch.matched + batch.skipped > batch.scanned || (batch.skippedTail && !batch.skipped) ||
       batch.rows.length !== Math.min(ALERT_LIMIT + 1, batch.matched)) throw bad();
+  const p = batch.prefix;
+  const bytes = (data: number[], length: number) =>
+    Array.isArray(data) && data.length === length && data.every(n => natural(n) && n <= 255);
+  if (p !== undefined && (!p || !natural(p.origin) || !p.origin || !natural(p.size) ||
+      !natural(p.revision) || p.records !== first + batch.scanned - 1 ||
+      !bytes(p.head, 8) || (p.tail !== null && !bytes(p.tail, 8)) ||
+      (p.digest !== null && !bytes(p.digest, 32)))) throw bad();
   let prev = first - 1;
   for (const row of batch.rows) {
     if (!natural(row.line) || row.line <= prev || row.line >= first + batch.scanned ||
@@ -91,6 +98,7 @@ export class AlertTracker {
   enabled = false;
   private pending?: PendingRule;
   private revision?: number;
+  prefix?: RecordPrefix;
   staleTail?: number;
   validationError = "";
   error = "";
@@ -165,6 +173,7 @@ export class AlertTracker {
     this.recent = scope === "recent";
     this.history = new AlertHistory(scope === "new" ? last : 1);
     this.revision = undefined;
+    this.prefix = undefined;
     this.staleTail = undefined;
     this.waitingForIndex = this.enabled && !source ? { scope, note } : undefined;
     this.note = this.waitingForIndex ? "等待索引完成" : note;
@@ -265,6 +274,10 @@ export class AlertTracker {
       }, job.signal);
       if (job !== this.job) return;
       if (!result) throw new Error("扫描中断，请重试");
+      if (result.prefix && (result.prefix.revision !== request.revision ||
+          (this.prefix && (result.prefix.origin !== this.prefix.origin || result.prefix.size < this.prefix.size)))) {
+        throw new Error("提醒结果与当前日志不符，请重新开始提醒");
+      }
       if (request.first === null) {
         if (result.scanned > 1000 || result.scanned < Math.min(1000, end - 1)) {
           throw new Error("末尾提醒范围不完整，请重试");
@@ -274,6 +287,7 @@ export class AlertTracker {
         this.history = history;
         this.recent = false;
       } else this.history.apply(result, end);
+      this.prefix = result.prefix;
       this.revision = request.revision;
     } catch (error) {
       if (job === this.job) this.error = alertError(error);

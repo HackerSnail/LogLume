@@ -17,10 +17,10 @@ function setup() {
   const scan = vi.fn<AlertHost["scan"]>().mockResolvedValueOnce(batch(3, 2, [1, 2]));
   const validate = vi.fn(async () => {});
   const copy = vi.fn(), jump = vi.fn(), focusLog = vi.fn(), send = vi.fn(), changed = vi.fn();
-  const clearPoint = vi.fn();
+  const clearPoint = vi.fn(), extract = vi.fn();
   const remember = vi.fn((_id?: string) => true);
   const panel = new AlertPanel(0, {
-    clearPoint, remember, presetsChanged: () => panel.presetsChanged(),
+    clearPoint, extract, remember, presetsChanged: () => panel.presetsChanged(),
     source: () => ({ ...source }), validate, scan, copy, jump, focusLog, export: send, changed,
   });
   const el = panel.root;
@@ -32,12 +32,36 @@ function setup() {
   const list = el.querySelector<HTMLElement>(".alert-rows")!;
   const key = (target: HTMLElement, key: string, ctrlKey = false) =>
     target.dispatchEvent(new KeyboardEvent("keydown", { key, ctrlKey, bubbles: true, cancelable: true }));
-  return { source, scan, validate, clearPoint, remember, panel, el, btn, scope, mode, pattern, list, copy, jump, focusLog, send, key };
+  return { source, scan, validate, clearPoint, extract, remember, panel, el, btn, scope, mode, pattern, list, copy, jump, focusLog, send, key };
 }
 
 afterEach(() => { document.body.textContent = ""; localStorage.clear(); });
 
 describe("live log alerts", () => {
+  it("offers extraction only for a completed prefix and passes the highlighted preview", async () => {
+    const { panel, btn, key, list, extract, scan, scope } = setup();
+    panel.show();
+    scope.value = "all";
+    expect(btn("extract").disabled).toBe(true);
+    btn("start").click();
+    await vi.waitFor(() => expect(list.children.length).toBe(2));
+    expect(btn("extract").disabled).toBe(true);
+    scan.mockResolvedValueOnce({ ...batch(3, 2, [1, 2]), prefix: {
+      origin: 1, revision: 1, records: 2, size: 40, head: Array(8).fill(0), tail: null, digest: Array(32).fill(0),
+    } });
+    btn("stop").click();
+    btn("start").click();
+    await vi.waitFor(() => expect(btn("extract").disabled).toBe(false));
+    key(list, "End");
+    btn("extract").click();
+    expect(extract).toHaveBeenCalledWith(1);
+    btn("stop").click();
+    expect(btn("extract").disabled).toBe(false);
+    btn("clear").click();
+    expect(btn("extract").disabled).toBe(true);
+    panel.destroy();
+  });
+
   it("starts from a selection, matches with the chosen flags, escapes previews and locates the exact row", async () => {
     const { panel, mode, scope, pattern, btn, list, copy, send, key, validate, jump } = setup();
     panel.show("error");

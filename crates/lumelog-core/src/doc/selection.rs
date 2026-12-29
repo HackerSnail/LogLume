@@ -1,7 +1,7 @@
 //! Read the selected records with an independent file cursor. The UI supplies
 //! sorted inclusive line intervals, never a list of every line in a large drag.
 
-use super::source::{changed, ReadSnapshot};
+use super::source::{changed, ReadSnapshot, RecordPrefix};
 use super::DocFile;
 use crate::encoding::{self, EncodingLabel};
 use crate::error::CoreError;
@@ -29,6 +29,7 @@ struct Interval {
 pub struct RecordSelection {
     source: ReadSnapshot,
     ranges: Vec<Interval>,
+    growing: bool,
 }
 
 #[derive(Debug)]
@@ -46,12 +47,34 @@ pub struct LinePage {
 
 impl DocFile {
     pub fn select_records(&self, ranges: &[[u32; 2]]) -> Result<RecordSelection, CoreError> {
+        self.select_in(ranges, None)
+    }
+
+    /// Select from a previously scanned log. Completed record offsets
+    /// remain valid across appends. Clamp the old unterminated row as well.
+    pub fn select_record_prefix(
+        &self,
+        ranges: &[[u32; 2]],
+        prefix: &RecordPrefix,
+    ) -> Result<RecordSelection, CoreError> {
+        if !prefix.matches(self) {
+            return Err(changed());
+        }
+        self.select_in(ranges, Some(prefix))
+    }
+
+    fn select_in(
+        &self,
+        ranges: &[[u32; 2]],
+        prefix: Option<&RecordPrefix>,
+    ) -> Result<RecordSelection, CoreError> {
         if ranges.is_empty() || self.is_draft() {
             return Err(CoreError::LineOutOfRange);
         }
         let mut intervals: Vec<Interval> = Vec::with_capacity(ranges.len());
         for &[first, last] in ranges {
             if first > last
+                || prefix.is_some_and(|p| u64::from(last) >= p.records)
                 || (!self.index_done() && last as usize >= self.line_count() - 1)
                 || intervals.last().is_some_and(|prev| first <= prev.last)
             {
@@ -63,6 +86,10 @@ impl DocFile {
             let (_, end) = self
                 .line_byte_range(last as usize)
                 .ok_or(CoreError::LineOutOfRange)?;
+            let end = end.min(prefix.map_or(self.size(), |p| p.size));
+            if end < start || (prefix.is_some() && end == start) {
+                return Err(changed());
+            }
             if let Some(prev) = intervals.last_mut().filter(|prev| first == prev.last + 1) {
                 prev.last = last;
                 prev.end = end;
@@ -76,9 +103,14 @@ impl DocFile {
             }
         }
 
+        let mut source = self.capture_source(prefix.is_some())?;
+        if let Some(prefix) = prefix {
+            source.restrict(prefix)?;
+        }
         Ok(RecordSelection {
-            source: self.read_snapshot()?,
+            source,
             ranges: intervals,
+            growing: prefix.is_some(),
         })
     }
 }
@@ -132,8 +164,18 @@ impl RecordSelection {
         if !keep_going(written) {
             return Ok(false);
         }
-        self.source.verify()?;
-        Ok(true)
+        self.verify_while(|| keep_going(written))
+    }
+
+    fn verify_while(&mut self, running: impl FnMut() -> bool) -> Result<bool, CoreError> {
+        if !self.growing {
+            self.source.verify()?;
+            return Ok(true);
+        }
+        match self.source.verify_selection(true, running) {
+            Err(CoreError::Io(err)) if err.kind() == io::ErrorKind::Interrupted => Ok(false),
+            result => result.map(|_| true),
+        }
     }
 
     /// Complete records for the clipboard or a new buffer. Never return a
@@ -184,7 +226,7 @@ impl RecordSelection {
                 return Err(changed());
             }
         }
-        self.source.verify()?;
+        self.verify_while(|| true)?;
         Ok(result)
     }
 
@@ -230,7 +272,7 @@ impl RecordSelection {
         let file_offset = origin + start;
         let raw = read(&mut self.source.file, file_offset, (end - start) as usize)?;
         let decoded = encoding::decode_region(self.source.label, &raw);
-        self.source.verify()?;
+        self.verify_while(|| true)?;
         Ok(LinePage {
             text: decoded.text,
             page,
@@ -314,6 +356,88 @@ mod tests {
         f.write_all(&encode_all(label, text).bytes).unwrap();
         let doc = DocFile::open_with_encoding(f.path(), u64::MAX, label).unwrap();
         (f, doc)
+    }
+
+    #[test]
+    fn frozen_log_ranges_include_only_the_previous_partial_record_across_appends() {
+        for label in [Utf8, Utf8Bom, Utf16Le, Utf16Be, Gbk, Gb18030] {
+            let (mut file, mut doc) = source(label, "skip\n电流\r\nignore\nERROR 过载");
+            let prefix = doc.record_prefix();
+            assert_eq!(prefix.records, 4);
+            let json = serde_json::to_string(&prefix).unwrap();
+            let saved = serde_json::from_str::<RecordPrefix>(&json).unwrap();
+            assert_eq!(saved, prefix);
+            let extra = encode_all(label, "解除\r\n下一行\r\n").bytes;
+            file.write_all(&extra[doc.bom_len()..]).unwrap();
+            file.flush().unwrap();
+            doc.try_append().unwrap();
+            let mut frozen = doc.select_record_prefix(&[[1, 1], [3, 3]], &saved).unwrap();
+            let mut ordinary = doc.select_records(&[[3, 3]]).unwrap();
+            assert!(doc.select_record_prefix(&[[4, 4]], &saved).is_err());
+            file.write_all(&extra[doc.bom_len()..]).unwrap();
+            file.flush().unwrap();
+            assert!(ordinary.text(false, 1024).is_err());
+            assert_eq!(frozen.text(true, 1024).unwrap(), "2\t电流\n4\tERROR 过载");
+            let mut out = vec![];
+            assert!(frozen.write_to(&mut out, |_| true).unwrap());
+            assert_eq!(out, encode_all(label, "电流\r\nERROR 过载").bytes);
+            let mut row = doc.select_record_prefix(&[[3, 3]], &saved).unwrap();
+            assert_eq!(row.page(0).unwrap().text, "ERROR 过载");
+            assert!(row
+                .locate(RecordTarget::Literal("解除"), |_, _| true)
+                .unwrap()
+                .unwrap()
+                .is_empty());
+        }
+    }
+
+    #[test]
+    fn frozen_ranges_detect_a_middle_overwrite_and_reject_another_open_or_encoding() {
+        let long = format!("start\n{}\nERROR\n{}\n", "a".repeat(620), "b".repeat(710));
+        let (mut file, mut doc) = source(Utf8, &long);
+        let prefix = doc.record_prefix();
+        assert_eq!(prefix.records, 4);
+        assert!(doc.select_record_prefix(&[[4, 4]], &prefix).is_err());
+        let mut selected = doc.select_record_prefix(&[[2, 2]], &prefix).unwrap();
+        file.seek(SeekFrom::Start(627)).unwrap();
+        file.write_all(b"FAULT").unwrap();
+        file.flush().unwrap();
+        assert!(selected.text(false, 100).is_err());
+        assert!(selected.write_to(&mut Vec::new(), |_| true).is_err());
+        let new = DocFile::open_with_encoding(file.path(), u64::MAX, Utf8).unwrap();
+        assert!(!prefix.matches(&new));
+        doc.set_encoding(Gbk).unwrap();
+        doc.set_encoding(Utf8).unwrap();
+        assert!(!prefix.matches(&doc));
+    }
+
+    #[test]
+    fn empty_files_and_bom_only_logs_have_no_extractable_records() {
+        for label in [Utf8, Utf8Bom, Utf16Le, Utf16Be] {
+            let (_file, doc) = source(label, "");
+            assert_eq!(doc.line_count(), 1);
+            assert_eq!(doc.record_count(), 0);
+            assert_eq!(doc.record_prefix().records, 0);
+        }
+    }
+
+    #[test]
+    fn frozen_verification_is_cancellable_and_an_invalid_boundary_cannot_panic() {
+        let (_file, doc) = source(Utf8Bom, "hello\nworld\n");
+        let mut prefix = doc.record_prefix();
+        let mut selected = doc.select_record_prefix(&[[0, 1]], &prefix).unwrap();
+        let mut checks = 0;
+        assert!(!selected
+            .write_to(&mut vec![], |_| {
+                checks += 1;
+                checks <= 2
+            })
+            .unwrap());
+        prefix.size = 1;
+        assert!(doc.select_record_prefix(&[[0, 0]], &prefix).is_err());
+        prefix.size = doc.size();
+        prefix.digest = None;
+        assert!(doc.select_record_prefix(&[[0, 0]], &prefix).is_err());
     }
 
     #[test]

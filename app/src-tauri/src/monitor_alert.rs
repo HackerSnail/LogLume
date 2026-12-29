@@ -4,6 +4,7 @@
 use crate::dto::{ExportProgress, IpcError};
 use crate::state::AppDocs;
 use lumelog_core::alerts::{Alert, AlertRule, AlertScan, AlertStats};
+use lumelog_core::doc::RecordPrefix;
 use lumelog_core::error::CoreError;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -44,6 +45,7 @@ struct Prepared {
     first_line: u64,
     rule: Rule,
     job: AlertScan,
+    prefix: RecordPrefix,
 }
 
 #[derive(Deserialize)]
@@ -104,6 +106,7 @@ impl From<Alert> for Hit {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Summary {
+    prefix: RecordPrefix,
     first_line: u64,
     last_line: u64,
     scanned: u64,
@@ -120,7 +123,7 @@ fn stale() -> IpcError {
 }
 
 fn prepare(docs: &AppDocs, request: Request) -> Result<Prepared, IpcError> {
-    let (first_line, job) = {
+    let (first_line, job, prefix) = {
         let doc = docs.get(request.doc_id).ok_or_else(stale)?;
         let doc = doc.lock().map_err(|_| stale())?;
         if doc.revision() != request.revision
@@ -136,6 +139,7 @@ fn prepare(docs: &AppDocs, request: Request) -> Result<Prepared, IpcError> {
         (
             first,
             AlertScan::capture(&doc, first).map_err(IpcError::from_core)?,
+            doc.record_prefix(),
         )
     };
     Ok(Prepared {
@@ -143,6 +147,7 @@ fn prepare(docs: &AppDocs, request: Request) -> Result<Prepared, IpcError> {
         first_line,
         rule: request.rule,
         job,
+        prefix,
     })
 }
 
@@ -156,6 +161,7 @@ fn execute(
         first_line,
         rule,
         job,
+        prefix,
     } = prepared;
     let rule = rule.compile()?;
     let mut rows = VecDeque::with_capacity(RECENT);
@@ -175,6 +181,7 @@ fn execute(
         return Err(stale());
     }
     Ok(result.map(|stats| Summary {
+        prefix,
         first_line,
         last_line: stats.last_line,
         scanned: stats.scanned,
