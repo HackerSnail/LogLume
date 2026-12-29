@@ -128,6 +128,7 @@ import { refreshSyntax, registerPluginLanguages, selectedSyntax, syntaxModes } f
 import type { SyntaxReport } from "./syntax-report";
 import { initTheme } from "./theme";
 import { InspectorGit } from "./inspector-git";
+import { InspectorDetails } from "./inspector-details";
 import {
   makeResizable,
   loadFlag,
@@ -172,7 +173,8 @@ interface DocState {
   mode: "edit" | "readonly";
   /** Unmappable bytes in the last decoded window (spec §5.4 persistent ⚠). */
   invalid: number;
-  /** Open-time file size / mtime (Plan 33 inspector rows); stale after tail growth. */
+  partialIndex?: boolean;
+  /** Last known disk metadata, including completed tail refreshes. */
   size: number;
   mtime: number;
 }
@@ -272,7 +274,7 @@ let sidebarListEl: HTMLElement | null = null;
 let sidebarCountEl: HTMLElement | null = null;
 let sidebarHandleEl: HTMLElement | null = null;
 let inspectorEl: HTMLElement | null = null;
-let inspectorBodyEl: HTMLElement | null = null;
+let inspectorDetails: InspectorDetails | null = null;
 let inspectorGit: InspectorGit | null = null;
 let inspectorHandleEl: HTMLElement | null = null;
 let sidebarCollapsed = false;
@@ -510,9 +512,9 @@ function layout(): void {
   inspTitle.textContent = "文档信息";
   const scroll = document.createElement("div");
   scroll.className = "insp-body";
-  inspectorBodyEl = document.createElement("div");
+  inspectorDetails = new InspectorDetails(buildTagBlock, summary => copyText(summary, "已复制文档属性"));
   inspectorGit = new InspectorGit({ toast: toastMsg, error: reportError });
-  scroll.append(inspectorBodyEl, inspectorGit.root);
+  scroll.append(inspectorDetails.root, inspectorGit.root);
   insp.append(inspTitle, scroll);
 
   const center = document.createElement("div");
@@ -1320,57 +1322,26 @@ function installContextMenus(): void {
   });
 }
 
-/** Fill the inspector with the active document's metadata (spec §5.4 ⚠ detail)
- *  plus per-path tags (Plan 33, NoteLume-style sections). */
-function updateInspector(docId: number | null, refreshGit = false): void {
-  const body = inspectorBodyEl;
-  if (!body) return;
-  body.textContent = "";
-  const ds = docId != null ? docStates.get(docId) : undefined;
-  inspectorGit?.setFile(ds && !isDraft(ds.path) ? ds.path : null, refreshGit);
-  if (!ds) {
-    const empty = document.createElement("div");
-    empty.className = "insp-empty";
-    empty.textContent = "无打开文档";
-    body.append(empty);
-    return;
-  }
-  body.append(inspSection("文档属性"));
-  const rows: [string, string, boolean?][] = [
-    ["模式", ds.mode === "edit" ? "编辑（可修改）" : "只读（大文件）"],
-    ["大小", isDraft(ds.path) ? "未保存" : humanSize(ds.size)],
-    ["修改时间", isDraft(ds.path) ? "—" : formatSavedAt(ds.mtime)],
-    ["编码", ds.encoding],
-    ["行尾", ds.eol],
-    ["总行数", String(ds.totalLines)],
-    ["已索引", String(indexed.get(docId ?? 0) ?? ds.totalLines)],
-    ["无法映射字符", String(ds.invalid), ds.invalid > 0],
-    ["路径", isDraft(ds.path) ? "尚未保存到磁盘" : ds.path],
-  ];
-  for (const [key, value, warn] of rows) {
-    const row = document.createElement("div");
-    row.className = "insp-row";
-    const k = document.createElement("span");
-    k.className = "insp-key";
-    k.textContent = key;
-    const v = document.createElement("span");
-    v.className = warn ? "insp-val warn" : "insp-val";
-    v.textContent = value;
-    if (key === "路径") v.title = value;
-    row.append(k, v);
-    body.append(row);
-  }
-
-  if (isDraft(ds.path)) return;
-  body.append(inspSection("标签"));
-  body.append(buildTagBlock(ds.path));
+function bufferInfo(handle: EditorHandle) {
+  const doc = handle.view.state.doc;
+  return { lines: doc.lines, length: doc.length, eol: handle.eol(), dirty: handle.isDirty() };
 }
 
-function inspSection(title: string): HTMLElement {
-  const el = document.createElement("div");
-  el.className = "insp-section";
-  el.textContent = title;
-  return el;
+function updateInspector(docId: number | null, refreshGit = false): void {
+  const ds = docId !== null ? docStates.get(docId) : undefined;
+  const path = ds && !isDraft(ds.path) ? ds.path : null;
+  inspectorGit?.setFile(path, refreshGit);
+  if (!ds || docId === null) {
+    inspectorDetails?.show();
+    return;
+  }
+  const handle = editors.get(docId);
+  inspectorDetails?.show({
+    id: docId, path, size: ds.size, mtime: ds.mtime, encoding: ds.encoding, invalid: ds.invalid,
+    eol: ds.eol, totalLines: ds.totalLines, indexed: indexed.get(docId) ?? ds.totalLines,
+    indexing: indexing.has(docId), incomplete: ds.partialIndex,
+    buffer: handle ? bufferInfo(handle) : undefined,
+  });
 }
 
 /** Chips + input for one document's tags; add/remove re-renders the block. */
@@ -3416,6 +3387,7 @@ function onIndexProgress(p: IndexProgress): void {
   if (p.done || p.error) {
     indexing.delete(p.docId);
     ds.totalLines = p.indexedLines;
+    ds.partialIndex = !!p.error;
     if (!p.error) list.loadBookmarkLines(list.bookmarkLines().filter(n => n <= p.indexedLines));
     if (bookmarkDialog?.id === p.docId) {
       if (p.error) bookmarkDialog.invalidate();
@@ -3442,6 +3414,7 @@ function onIndexProgress(p: IndexProgress): void {
   const now = Date.now();
   if (p.docId === tabs.active()?.info.docId && now - lastIndexRefresh >= 120) {
     lastIndexRefresh = now;
+    updateInspector(p.docId);
     list.refreshTail(previous);
     if (bookmarkDialog?.id === p.docId) bookmarkDialog.indexed();
   }
@@ -4506,6 +4479,7 @@ async function reloadDocFromDisk(docId: number, path: string, discard?: EditorSn
         else list.setScrollTop(scroll);
       }
     }
+    ds.partialIndex = false;
     indexing.delete(docId);
     pendingTail.delete(docId);
     invalidateDocumentTools(docId);
@@ -4577,6 +4551,7 @@ async function mountDoc(info: DocInfo, path: string): Promise<void> {
       if (!editorRef) return;
       invalidateDocumentTools(info.docId, true);
       state.totalLines = editorRef.view.state.doc.lines;
+      inspectorDetails?.edit(info.docId, bufferInfo(editorRef));
       if (editorRef.isDirty()) scheduleRecovery(info.docId);
       else cancelRecovery(info.docId);
     },
@@ -4892,6 +4867,7 @@ async function changeEncoding(label: string): Promise<void> {
     ds.eol = updated.eol || ds.eol;
     ds.totalLines = total;
     ds.invalid = content?.invalidCount ?? 0;
+    ds.partialIndex = false;
     indexing.delete(docId);
     indexed.set(docId, total);
     if (handle && content) {
@@ -5075,6 +5051,7 @@ function removeDocument(docId: number): void {
   invalidateCan(docId);
   navigation.drop(docId);
   tabs.remove(docId);
+  inspectorDetails?.forget(docId);
   docStates.delete(docId);
   compareDialog?.invalidate(docId);
   timingDialog?.invalidate(docId);

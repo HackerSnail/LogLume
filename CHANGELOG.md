@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-29 — 实时显示文档属性和只读索引进度，保留未提交的标签输入
+
+**Files:** `app/frontend/src/{main,inspector-details,inspector-details.test}.ts`、`styles.css`、`README.md`、`docs/features.md`。
+**Why:** 编辑后信息栏仍显示打开时的行数，刷新属性会丢失标签输入。将磁盘元数据与缓冲区长度、行数、行尾和未保存状态分开，只改动变化的字段。只读模式标明估算与中断状态。支持复制属性和路径，未提交标签按打开的文件保留，关闭时清除。
+**验证:** `npm --prefix app/frontend test -- src/inspector-details.test.ts src/inspector-git.test.ts src/gitpanel.test.ts src/statusbar.test.ts src/tabs.test.ts` 55 通过，`vitest run --maxWorkers=3 --minWorkers=1` 839 通过，`npm --prefix app/frontend run build` 通过。Windows WebView2 实测本地样例编辑 4 → 6 行与撤销，切换标签保留输入，未重建 Git。核对草稿中文与 emoji 长度、切换 CRLF，模拟剪贴板核对摘要和字节数。
+
 ## 2026-12-29 — 新增自然与精确数值排序、按重复次数筛行及分侧清理空白
 
 **Files:** `app/frontend/src/{decimal,parser-results,editorops,editortools,line-commands,line-commands.test,line-view,line-plan.test,main}.ts`、`README.md`、`docs/features.md`。
