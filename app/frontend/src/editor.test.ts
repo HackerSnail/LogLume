@@ -51,6 +51,20 @@ function flush(): Promise<void> {
 }
 
 describe("EditorHandle parity commands (Plan 27)", () => {
+  it("reserves vertical space only with wrap enabled and releases it on toggle", async () => {
+    const h = await openEditable({ parent: document.body, info: info(), ext: "txt", wrap: false },
+      { text: "x".repeat(200000), invalidCount: 0 });
+    try {
+      const height = () => h.view.contentDOM.querySelector<HTMLElement>(".cm-line")!.style.minHeight;
+      expect(height()).toBe("");
+      h.setWrap(true);
+      expect(parseFloat(height())).toBeGreaterThan(20000);
+      h.setWrap(false);
+      expect(height()).toBe("");
+      expect(h.isDirty()).toBe(false);
+    } finally { h.destroy(); }
+  });
+
   it("treats imported draft text as unsaved until the first successful save", async () => {
     const parent = document.createElement("div");
     document.body.append(parent);

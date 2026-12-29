@@ -339,6 +339,7 @@ let compactPane: "sidebar" | "inspector" | null = null;
 const tabs = new TabStrip(tabsEl, {
   beforeSwitch: id => navigation.remember(id),
   onActivate: (id) => {
+    editors.get(id)?.revealRestoredCursor();
     aiPanel?.cancelPreparation("切换了文档，取样已取消，未发送");
     if (bookmarkDialog && bookmarkDialog.id !== id) bookmarkDialog.close();
     if (editBar && editBar.id !== id) editBar.close();
@@ -4196,7 +4197,7 @@ function restoreLocation(id: number, place: FileLocation): void {
     const doc = h.view.state.doc;
     const line = doc.line(Math.min(doc.lines, place.line));
     const at = line.from + columnOffset(line.text, place.column);
-    h.view.dispatch({ selection: { anchor: at }, scrollIntoView: true });
+    h.restoreCursor(at);
   } else if (place.line > 1 && place.monitor !== "follow") {
     pendingSourceLines.set(id, { line: place.line, restore: true });
     pendingSourceLines.resume(id);

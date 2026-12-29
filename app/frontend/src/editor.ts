@@ -82,6 +82,7 @@ import {
   FONT_BASE,
   type LineOp,
 } from "./editorops";
+import { editorWrap } from "./editor-wrap";
 import { mountOverview } from "./overview";
 import {
   inverseRows, largeLineEdit, lineEdit, lineScope, mapRowPosition, workerLineEdit, type LineScope, type LineTask, type RowMove,
@@ -657,7 +658,7 @@ export async function openEditable(
     },
     setWrap: (on: boolean) => {
       wrapOn = on;
-      view.dispatch({ effects: wrapConf.reconfigure(on ? EditorView.lineWrapping : []) });
+      view.dispatch({ effects: wrapConf.reconfigure(on ? editorWrap : []) });
     },
     isWrap: () => wrapOn,
     lineOp: (op: LineOp) => {
@@ -934,7 +935,7 @@ function buildState(
       // otherwise the multi range selection will be collapsed to main by the state update.
       EditorState.allowMultipleSelections.of(true),
       crosshairCursor(),
-      wrapConf.of(wrap ? EditorView.lineWrapping : []),
+      wrapConf.of(wrap ? editorWrap : []),
       selectionHighlight.of(highlightSelectionMatches()),
       bookmarksPos,
       bookmarkDeco,

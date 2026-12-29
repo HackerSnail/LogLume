@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { EditorSelection, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { JumpHistory, Navigation, type Place } from "./navigation";
+import { editorWrap } from "./editor-wrap";
 import { editorNavigation } from "./editor-navigation";
 import { ListView } from "./listview";
 
@@ -89,6 +90,54 @@ function fixture() {
   const current = () => [id, editors[id]?.state.selection.main.head];
   return { nav, editors, list, jump, activate, current, notify, showLine };
 }
+
+describe("restoring an editor session", () => {
+  it("keeps a hidden wrapped line virtual and scrolls only once after activation, using the mapped selection", () => {
+    const seen: boolean[] = [];
+    const view = new EditorView({ doc: "start\n" + "中🚗".repeat(120000),
+      extensions: [editorWrap, EditorView.updateListener.of(u => {
+        for (const tr of u.transactions) seen.push(tr.scrollIntoView);
+      })] });
+    cleanup.push(() => view.destroy());
+    const nav = editorNavigation(view);
+    view.dom.hidden = true;
+    nav.restoreCursor(250002);
+    expect(view.state.selection.main.head).toBe(250002);
+    nav.revealRestoredCursor();
+    expect(seen).toEqual([false]);
+    expect(view.contentDOM.textContent!.length).toBeLessThan(50000);
+    view.dispatch({ changes: { from: 0, insert: "abc" } });
+    view.dom.hidden = false;
+    nav.revealRestoredCursor();
+    nav.revealRestoredCursor();
+    expect(view.state.selection.main.head).toBe(250005);
+    expect(seen).toEqual([false, false, true]);
+  });
+
+  it("reserves the initial height of a wrapped record only while it is large", () => {
+    const view = new EditorView({ doc: "first\n" + "x".repeat(100000), extensions: [editorWrap] });
+    cleanup.push(() => view.destroy());
+    const heights = () => [...view.contentDOM.querySelectorAll<HTMLElement>(".cm-line")].map(el => el.style.minHeight);
+    expect(heights()[0]).toBe("");
+    expect(parseFloat(heights()[1])).toBeGreaterThan(10000);
+    view.dispatch({ changes: { from: 6, to: view.state.doc.length, insert: "short" } });
+    expect(heights()).toEqual(["", ""]);
+  });
+
+  it("restores visible tabs immediately and never replays a previous hidden location", () => {
+    const view = new EditorView({ doc: "012345" });
+    cleanup.push(() => view.destroy());
+    const nav = editorNavigation(view);
+    const calls = vi.spyOn(view, "dispatch");
+    view.dom.hidden = true;
+    nav.restoreCursor(1);
+    view.dom.hidden = false;
+    nav.restoreCursor(3);
+    nav.revealRestoredCursor();
+    expect(calls).toHaveBeenCalledTimes(2);
+    expect(calls).toHaveBeenLastCalledWith({ selection: { anchor: 3 }, scrollIntoView: true });
+  });
+});
 
 describe("navigation between open documents", () => {
   it("returns across tabs in one step and restores the search selection with its direction", () => {

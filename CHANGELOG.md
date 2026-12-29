@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-30 — 恢复含超长行的会话时避免首次切换标签卡住
+
+**Files:** `app/frontend/src/{editor-navigation,editor-wrap,editor,editor.test,main,navigation.test}.ts`、`docs/features.md`。
+**Why:** 隐藏标签立即请求定位会让自动换行按零高度测量，首次可见时横向占位又可能被测成两行，导致整行进入排版。后台先恢复光标，激活时只滚动一次，使用最新映射位置。首次换行测量仅对视口内超长行预留高度，显示后移除，不修改内容或历史。
+**验证:** `npm --prefix app/frontend test -- src/navigation.test.ts src/session.test.ts src/tabs.test.ts src/editor.test.ts src/jump.test.ts src/editor-find.test.ts src/findtabs.test.ts src/replace-batch.test.ts src/bookmark-view.test.ts` 140 通过，`vitest run --maxWorkers=3 --minWorkers=1` 1149 通过，`npm --prefix app/frontend run build` 通过。Windows WebView2 合成 CRLF 单行 904 万 UTF-16 码元含中文和表情，首次点击后台标签从约 15.3 秒降至 0.063 秒。实测首行、行中、末尾、前台恢复、632 至 1600 像素窗口及切换换行，光标可见且临时高度清除。2040 万码元样本恢复至行中用时 0.11 秒。
+
 ## 2026-12-30 — 书签和提醒可分块导出含行号原文，解除编辑器另存的 16 MiB 限制
 
 **Files:** `app/frontend/src/{bookmark-view,bookmark-view.test,find-extract,find-report,find-report.test}.ts`、`README.md`、`docs/features.md`。
