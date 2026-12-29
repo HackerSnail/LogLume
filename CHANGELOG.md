@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-30 — 多日志监控总览，筛选异常、跨文件定位和导出命中预览
+
+**Files:** `app/frontend/src/{monitor-report,monitor-overview,alert-view,keymap}.ts` 及对应测试、`monitor-overview.css`、`alert-model.ts`、`main.ts`、`app/src-tauri/src/menu.rs`、`README.md`、`docs/features.md`。
+**Why:** 同时监控多份日志时可以按异常、更新和命中情况筛选，快速定位原文。总览只读内存中的状态，可固定当前画面并保持后台监控，刷新时保留所选文件，轮转后拒绝旧预览。复制统计省略条件与日志内容，导出 TSV 携带完整路径，复用表格公式防护和源文件保护。
+**验证:** `npm --prefix app/frontend test -- src/monitor-report.test.ts src/monitor-overview.test.ts src/alert-presets.test.ts src/alert-model.test.ts src/alert-view.test.ts src/ipc-doc.test.ts src/monitor.test.ts src/monitor-poll.test.ts src/keymap.test.ts src/menu-contract.test.ts src/tabs.test.ts src/statusbar.test.ts src/listview-dom.test.ts src/recordview.test.ts src/navigation.test.ts src/session.test.ts` 192 通过，`vitest run --maxWorkers=3 --minWorkers=1` 1070 通过，`npm --prefix app/frontend run build` 通过。`cargo test --locked --workspace` 968 通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings` 通过。Windows WebView2 三标签实测，模拟文件对话框与剪贴板，实际写入并校验跨文件 UTF-8 BOM TSV、阻止覆盖原文、固定画面后台追加、436 像素布局、跨文件定位第 403 行和第 6 行、文件失踪后由 UTF-16 切换 UTF-8 并拒绝旧预览。另运行 `cargo test --locked --release -p lumelog-core --test cli_smoke open_1gb_wall_time -- --ignored --nocapture` 通过，971,234,620 字节、16,777,217 行，打开耗时约 616 毫秒。
+
 ## 2026-12-29 — 分段写入 BOM 时修正监控编码，桌面与命令行都不漏首行
 
 **Files:** `crates/lumelog-core/src/{doc/file,encoding/mod,bin/lumelog/watch}.rs`、`crates/lumelog-core/tests/cli_watch.rs`、`app/src-tauri/src/{commands,dto}.rs`、`app/frontend/src/{main,ipc}.ts`、`docs/features.md`、`docs/log-watch.md`。

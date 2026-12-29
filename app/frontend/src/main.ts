@@ -160,6 +160,7 @@ import { ALERT_PRESET_KEY } from "./alert-id";
 import { ClosedFiles, historyKey, parseSession, serializeSession, StartupPlan, type FileLocation, type MonitorMode } from "./session";
 import { MonitorPoll, monitorNotice, type MonitorProblem } from "./monitor-poll";
 import { FollowActions, monitorMode, monitorTitle, resumeTail, tailState, trackAppend, type TailState } from "./monitor";
+import type { MonitorEntry, MonitorRow } from "./monitor-report";
 import {
   addTag,
   parseTagStore,
@@ -726,6 +727,7 @@ function industrialRows(): MenuRow[] {
     { label: "打开并监控日志…", hint: "实时跟随", run: () => void openFile(true) },
     { label: monitorTitle(monitoring()), run: () => void toggleMonitor() },
     { label: "日志实时提醒…", hint: "关键词 / 错误", run: () => void openAlerts() },
+    { label: "日志监控总览…", hint: "跨文件", run: () => void openMonitorOverview() },
     "sep",
     { label: "分隔符表格…", hint: "CSV / TSV", run: () => void openTable() },
     { label: "离线错误汇总…", hint: "告警 / 错误", run: () => void openIssues() },
@@ -5565,6 +5567,66 @@ async function handleReadonlyAppend(docId: number, path: string): Promise<void> 
 
 // ---- live log alerts --------------------------------------------------------
 
+function monitoredLogs(): MonitorEntry[] {
+  const entries: MonitorEntry[] = [];
+  const active = tabs.active()?.info.docId;
+  for (const { docId: id, path } of tabs.list()) {
+    const ds = docStates.get(id);
+    const state = followStates.get(id);
+    const mode = monitorMode(ds?.monitor, state);
+    if (!ds || !mode || !lists.has(id)) continue;
+    const panel = alertPanels.get(id);
+    const t = panel?.tracker;
+    const h = t?.history;
+    entries.push({
+      id, path, active: id === active, mode, changes: state?.changes, problem: ds.monitorProblem,
+      encoding: ds.encoding, lines: indexed.get(id) ?? ds.totalLines, size: ds.size, modified: ds.mtime,
+      indexing: indexing.has(id), incomplete: ds.partialIndex,
+      alerts: t?.enabled && t.rule && h ? {
+        rule: t.rule, matched: h.matched, rows: h.rows, skipped: h.skipped, invalid: h.invalid, scanning: t.scanning,
+      } : undefined,
+      error: t?.error || panel?.bindingError || t?.validationError,
+      restoring: t?.validating || (!!ds.alertPreset && !panel),
+    });
+  }
+  return entries;
+}
+
+function visitMonitor(row: MonitorRow, action: import("./monitor-overview").MonitorAction): void {
+  const { id } = row;
+  if (!monitoring(id) || docStates.get(id)?.path !== row.path || !lists.has(id)) return;
+  tabs.activate(id);
+  if (action === "alerts") return void openAlerts();
+  if (action === "latest" && row.latest) alertPanels.get(id)?.locate(row.latest);
+  if (action === "change") jumpToTailChange(id);
+  if (action === "follow") {
+    if (row.mode === "paused") resumeFollow(id);
+    else setFollow(true, id);
+  }
+  lists.get(id)?.root.focus({ preventScroll: true });
+}
+
+async function openMonitorOverview(): Promise<void> {
+  try {
+    const { MonitorOverview } = await import("./monitor-overview");
+    if (document.querySelector("dialog[open]")) return;
+    new MonitorOverview({
+      read: monitoredLogs, go: visitMonitor, add: () => void openFile(true),
+      copy: text => navigator.clipboard.writeText(text),
+      export: async text => {
+        const target = await save({
+          title: "导出监控日志命中预览",
+          defaultPath: "monitor-alerts.tsv",
+          filters: [{ name: "TSV", extensions: ["tsv"] }],
+        });
+        if (!target) return;
+        await exportText(target, "\ufeff" + text);
+        return basenameOf(target);
+      },
+    }).open();
+  } catch (error) { reportError(error); }
+}
+
 function syncAlerts(id: number): void {
   const panel = alertPanels.get(id);
   const tracker = panel?.tracker;
@@ -5997,6 +6059,7 @@ const ACTION_DEFS: ActionDef[] = [
   { id: "open-monitor", title: "打开并监控日志…", run: () => void openFile(true) },
   { id: "toggle-monitor", title: "切换当前日志监控", run: () => void toggleMonitor() },
   { id: "monitor-alerts", title: "日志实时提醒…", run: () => void openAlerts() },
+  { id: "monitor-overview", title: "日志监控总览…", run: () => void openMonitorOverview() },
   { id: "open-mf4", title: "打开 MF4 测量数据…", run: () => void openMf4File() },
   { id: "viewer", title: "查看文档（XLSX / XLSM / DOCX / PDF / PPTX）…", run: () => void openViewerFile() },
   { id: "can-trace", title: "CAN 趋势图（选中报文或首个可见组）…", run: openCurrentTrace },

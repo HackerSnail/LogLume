@@ -1,0 +1,150 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { MonitorOverview } from "./monitor-overview";
+import type { MonitorEntry } from "./monitor-report";
+
+function log(id: number, active = false): MonitorEntry {
+  return { id, path: `/log/分组${id}/app.log`, active, size: 400, mode: "follow", lines: 12, encoding: "UTF-8", modified: 1234,
+    alerts: { rule: { mode: "error", pattern: "", word: false, caseSensitive: false },
+      rows: id === 0 ? [] : [{ text: "ERROR <img>", column: 1, mark: [0, 5], length: 5, level: "error", line: id }],
+      matched: id, skipped: 0, invalid: false, scanning: false },
+  };
+}
+function setup(logs = [log(0), log(1, true), log(2)]) {
+  vi.useFakeTimers();
+  const read = vi.fn(() => logs);
+  const go = vi.fn(), add = vi.fn();
+  const copy = vi.fn(async (_text: string) => {});
+  const save = vi.fn(async (_text: string) => "all.tsv");
+  const view = new MonitorOverview({ read, go, add, copy, export: save });
+  view.open();
+  const el = view.root;
+  const btn = (name: string) => el.querySelector<HTMLButtonElement>(`[data-mo="${name}"]`)!;
+  const list = el.querySelector<HTMLElement>(".mo-list")!;
+  const input = el.querySelector<HTMLInputElement>("input")!;
+  const filter = el.querySelector<HTMLSelectElement>(".mo-filter")!;
+  const order = el.querySelector<HTMLSelectElement>(".mo-order")!;
+  const set = (control: HTMLSelectElement | HTMLInputElement, value: string) => {
+    control.value = value;
+    control.dispatchEvent(new Event(control === input ? "input" : "change"));
+  };
+  const key = (target: HTMLElement, key: string) => target.dispatchEvent(new KeyboardEvent("keydown", { key, cancelable: true }));
+  const tick = () => vi.advanceTimersByTime(800);
+  const selected = () => list.querySelector<HTMLElement>('[aria-selected="true"]');
+  return { logs, read, go, add, copy, save, view, el, btn, list, input, filter, order, set, key, tick, selected };
+}
+
+afterEach(() => {
+  document.querySelector("dialog")?.dispatchEvent(new Event("cancel"));
+  vi.useRealTimers();
+  document.body.replaceChildren();
+});
+
+describe("monitor overview", () => {
+  it("opens from an empty workspace and disposes polling on add or close", () => {
+    const { el, add, btn, read, tick } = setup([]);
+    expect(el.textContent).toContain("还没有监控日志");
+    for (const key of ["copy", "export", "open", "follow", "latest", "change", "alerts"]) expect(btn(key).disabled).toBe(true);
+    btn("add").click();
+    tick();
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(add).toHaveBeenCalledOnce();
+    expect(el.isConnected).toBe(false);
+  });
+
+  it("preserves active identity, focus and DOM rows when counts and sort order change", () => {
+    const { logs, el, list, input, order, set, tick, selected, key, go } = setup();
+    expect(document.activeElement).toBe(input);
+    const initial = selected()!;
+    expect(el.querySelector("img")).toBeNull();
+    expect(el.querySelector(".mo-detail")!.textContent).toContain("分组1");
+    set(order, "hits");
+    key(input, "ArrowDown");
+    expect(document.activeElement).toBe(list);
+    logs[1].alerts!.matched += 5;
+    tick();
+    expect(selected()).toBe(initial);
+    expect(list.firstChild).toBe(initial);
+    expect(list.getAttribute("aria-activedescendant")).toBe(initial.id);
+    expect(document.activeElement).toBe(list);
+    key(list, "End");
+    key(list, "ArrowUp");
+    expect(selected()?.dataset.id).toBe("2");
+    key(list, "Home");
+    key(list, "ArrowDown");
+    key(list, "Enter");
+    expect(go).toHaveBeenCalledWith(expect.objectContaining({ id: 2 }), "open");
+    expect(el.isConnected).toBe(false);
+  });
+
+  it("never switches actions silently to a different log when a filter match expires", () => {
+    const { logs, filter, tick, set, btn, selected, list, go } = setup();
+    set(filter, "hits");
+    logs[1].alerts = undefined;
+    tick(); tick();
+    expect(selected()).toBeNull();
+    expect(btn("open").disabled).toBe(true);
+    btn("open").click();
+    expect(go).not.toHaveBeenCalled();
+    (list.firstChild as HTMLElement).click();
+    btn("alerts").click();
+    expect(go).toHaveBeenCalledWith(expect.objectContaining({ id: 2 }), "alerts");
+  });
+
+  it("freezes previews independently of background activity and rejects replaced hits", async () => {
+    const { logs, el, btn, tick, go, read, save } = setup();
+    btn("freeze").click();
+    const old = logs[1].alerts!;
+    old.rows = [{ ...old.rows[0], text: "replacement" }];
+    tick();
+    expect(read).toHaveBeenCalledOnce();
+    btn("export").click();
+    await Promise.resolve();
+    expect(save.mock.calls[0][0]).not.toContain("replacement");
+    btn("latest").click();
+    expect(el.isConnected).toBe(true);
+    expect(go).not.toHaveBeenCalled();
+    expect(el.querySelector(".mo-feedback")?.textContent).toContain("已变化");
+    btn("freeze").click();
+    btn("latest").click();
+    expect(go).toHaveBeenCalledWith(expect.objectContaining({ latest: old.rows[0] }), "latest");
+  });
+
+  it("rejects a different rotation even when the first changed line number is identical", () => {
+    const entry = log(4);
+    entry.mode = "paused";
+    entry.changes = { first: 3, added: 1, bytes: 9 };
+    const { btn, tick, go } = setup([entry]);
+    entry.changes = { ...entry.changes };
+    btn("change").click();
+    expect(go).not.toHaveBeenCalled();
+    tick();
+    entry.changes.added++;
+    btn("change").click();
+    expect(go).toHaveBeenCalledWith(expect.objectContaining({ id: 4 }), "change");
+  });
+
+  it("limits copies and exports to the visible logs and reports failures without closing", async () => {
+    const { el, input, btn, set, copy, save } = setup();
+    set(input, "missing");
+    expect(btn("export").disabled).toBe(true);
+    btn("reset").click();
+    set(input, "分组2");
+    btn("copy").click();
+    await Promise.resolve();
+    expect(copy.mock.calls[0][0].split("\r\n")).toHaveLength(2);
+    expect(copy.mock.calls[0][0]).toContain("/log/分组2/app.log");
+    save.mockRejectedValueOnce({ zh: "不能覆盖已打开的文档" });
+    btn("export").click();
+    expect(btn("copy").disabled).toBe(true);
+    await Promise.resolve();
+    expect(el.querySelector(".mo-feedback")?.textContent).toContain("不能覆盖");
+    expect(btn("copy").disabled).toBe(false);
+    btn("export").click();
+    await Promise.resolve();
+    expect(save.mock.calls[1][0].split("\r\n")).toHaveLength(2);
+    expect(el.querySelector(".mo-feedback")?.textContent).toContain("all.tsv");
+    btn("close").click();
+    expect(el.isConnected).toBe(false);
+  });
+});

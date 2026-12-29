@@ -69,6 +69,23 @@ describe("live log alerts", () => {
     panel.destroy();
   });
 
+  it("locates a live overview hit without reopening the panel and ignores a stale preview", async () => {
+    const { panel, btn, scope, jump, clearPoint, el } = setup();
+    scope.value = "all";
+    btn("start").click();
+    await vi.waitFor(() => expect(panel.tracker.history.matched).toBe(2));
+    const row = panel.tracker.history.rows[0];
+    panel.hide();
+    panel.locate(row);
+    expect(el.hidden).toBe(true);
+    expect(jump).toHaveBeenCalledWith(row, { column: 4, length: 5, expected: "ERROR" });
+    panel.tracker.clear();
+    expect(clearPoint).toHaveBeenCalledOnce();
+    panel.locate(row);
+    expect(jump).toHaveBeenCalledOnce();
+    panel.destroy();
+  });
+
   it("updates hidden monitors without taking focus, retaining separate stop and clear actions", async () => {
     const { panel, source, scan, el, btn, scope, key, list, focusLog } = setup();
     scope.value = "all";

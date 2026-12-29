@@ -420,16 +420,20 @@ export class AlertPanel {
     this.selected = hit.line;
     this.list.focus({ preventScroll: true });
     option.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-    if (reveal) {
-      const { history, staleTail } = this.tracker;
-      if (hit.line === staleTail) {
-        this.clearLocation();
-        this.host.jump(hit);
-      } else {
-        const point = pointOf(hit);
-        this.located = { history, line: hit.line, point, provisional: hit.line === history.first };
-        this.host.jump(hit, point);
-      }
+    if (reveal) this.locate(hit);
+  }
+
+  /** An overview action may target a collapsed panel or an expired preview. */
+  locate(hit: AlertHit): void {
+    const { history, staleTail } = this.tracker;
+    if (!history.rows.includes(hit)) return;
+    if (hit.line === staleTail) {
+      this.clearLocation();
+      this.host.jump(hit);
+    } else {
+      const point = pointOf(hit);
+      this.located = { history, line: hit.line, point, provisional: hit.line === history.first };
+      this.host.jump(hit, point);
     }
   }
 

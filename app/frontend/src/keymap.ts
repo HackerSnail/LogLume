@@ -42,6 +42,7 @@ export const ACTION_IDS = [
   "open-monitor",
   "toggle-monitor",
   "monitor-alerts",
+  "monitor-overview",
   "viewer",
   "can-trace",
   "can-export-csv",

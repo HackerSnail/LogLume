@@ -274,11 +274,16 @@ export class AlertTracker {
   }
 }
 
+export function alertCell(value: string): string {
+  const text = value.replace(/[\t\r\n]+/g, " ");
+  return /^[=+\-@]/.test(text.trimStart()) ? "'" + text : text;
+}
+
+export function alertFields(row: AlertHit): string {
+  return [row.line, row.column, row.level ? labels[row.level] : "匹配", alertCell(row.text)].join("\t");
+}
+
 export function alertTsv(rows: AlertHit[]): string {
-  const data = rows.map(row => {
-    const text = row.text.replace(/[\t\r\n]+/g, " ");
-    const safe = /^[=+\-@]/.test(text.trimStart()) ? "'" + text : text;
-    return [row.line, row.column, row.level ? labels[row.level] : "匹配", safe].join("\t");
-  });
+  const data = rows.map(alertFields);
   return ["行号\t列号\t级别\t命中预览", ...data].join("\r\n");
 }
