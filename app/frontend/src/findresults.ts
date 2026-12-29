@@ -1,5 +1,6 @@
 import type { FifBatch, FifHit } from "./ipc";
 import { VirtualScroll } from "./virtualscroll";
+import { tabBadge } from "./findtabs";
 
 const HEIGHT = 50;
 const positive = (n: number) => Number.isSafeInteger(n) && n > 0;
@@ -43,6 +44,7 @@ export class FindResults {
     activate: () => void,
     actions: (e: MouseEvent) => void,
     copy: () => void,
+    private usable: (hit: FifHit) => boolean = () => true,
   ) {
     this.pad = document.createElement("div");
     this.rows = document.createElement("div");
@@ -100,7 +102,7 @@ export class FindResults {
   }
 
   append(part: FifBatch, max: number): void {
-    for (const { rows, path, absolute, encoding } of part.files) {
+    for (const { rows, path, absolute, encoding, tab } of part.files) {
       if (!path || !absolute || !encoding || rows.length + this.total > max) throw new Error("查找结果数量异常");
       for (const h of rows) {
         const [a, b] = h.mark;
@@ -108,7 +110,7 @@ export class FindResults {
             !Number.isInteger(a) || !Number.isInteger(b) || a < 0 || b < a || b > h.text.length || b - a > h.length) {
           throw new Error("查找结果位置异常");
         }
-        const hit = { path, absolute, encoding, ...h };
+        const hit = { path, absolute, encoding, tab, ...h };
         this.hits.push(hit);
         if (this.filter && this.matches(hit)) this.visible.push(hit);
       }
@@ -167,6 +169,18 @@ export class FindResults {
     if (this.count) this.select((this.selected + step + this.count) % this.count);
   }
 
+  /** Skip stale references in one pass, with at most one repaint. */
+  seek(step: number, advance: boolean): boolean {
+    for (let i = 0; i < this.count; i++) {
+      const at = (this.selected + (i + Number(advance)) * step + this.count) % this.count;
+      if (this.usable(this.visible[at])) {
+        this.select(at);
+        return true;
+      }
+    }
+    return false;
+  }
+
   private paint(): void {
     if (this.scroll.height > 0) this.lastHeight = this.scroll.height;
     const first = Math.max(0, Math.floor(this.scroll.top / HEIGHT) - 3);
@@ -196,7 +210,9 @@ export class FindResults {
       const pos = document.createElement("b");
       pos.textContent = `${item.line}:${item.column}`;
       const codec = document.createElement("small");
-      codec.textContent = item.encoding;
+      const stale = !this.usable(item);
+      row.classList.toggle("ff-stale", stale);
+      codec.textContent = (stale ? "已过期 · " : "") + (item.tab ? tabBadge(item.tab) + " · " : "") + item.encoding;
       label.append(path, pos, codec);
       const line = document.createElement("code");
       const [a, b] = item.mark;

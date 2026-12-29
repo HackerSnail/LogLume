@@ -2364,7 +2364,22 @@ export interface FifRow {
   mark: [number, number];
 }
 
+/** Display and lifetime information only. Never retain an editor buffer
+ * in result rows or a remembered query. */
+export interface FifTab {
+  docId: number;
+  position: number;
+  name: string;
+  path: string;
+  kind: "draft" | "edited" | "file" | "monitor";
+  encoding: string;
+  revision: number;
+  version: number;
+  lines: number;
+}
+
 interface FifSource {
+  tab?: FifTab;
   path: string;
   absolute: string;
   encoding: string;
@@ -2407,6 +2422,13 @@ export function fifRun(
   progress: (state: FifProgress) => void, signal?: AbortSignal,
 ): Promise<FifStats> {
   return orderedBatches("fif_run", { request }, batch, progress, signal);
+}
+
+export function fifDocument(
+  request: FifRequest, document: { docId: number; name: string; input: LineInput; probe?: boolean },
+  batch: (part: FifBatch) => void, progress: (state: FifProgress) => void, signal: AbortSignal,
+): Promise<FifStats> {
+  return orderedBatches("fif_run", { request, document }, batch, progress, signal);
 }
 
 // ---- Delimited records. All view offsets are zero-based and half-open. --------

@@ -3,9 +3,11 @@ import { ENCODINGS } from "./encoding-menu";
 import { fifRun, IpcError, type FifHit, type FifRequest, type FifStats } from "./ipc";
 import { humanSize } from "./recovery";
 import { containingFolder, FindResults, formatHit } from "./findresults";
+import { inScope, scopeNames, searchTabs, type TabScope, type TabSearch } from "./findtabs";
 import "./findfiles.css";
 
 interface Host {
+  tabs?: TabSearch;
   currentPath(): string;
   reveal(hit: FifHit): Promise<boolean>;
   create(text: string, name: string): Promise<boolean>;
@@ -25,6 +27,7 @@ export class FindFiles {
   private opening = false;
   private visited?: FifHit;
   private last?: FifRequest;
+  private lastScope?: TabScope;
   private description = "";
 
   constructor(private host: Host) {
@@ -34,16 +37,24 @@ export class FindFiles {
     d.setAttribute("aria-labelledby", "ff-title");
     d.innerHTML = `
       <header>
-        <strong id="ff-title">在文件中查找</strong><span>搜索磁盘文件，每行显示首处匹配</span>
+        <strong id="ff-title">在文件中查找</strong><span>每行显示首处匹配</span>
         <button type="button" data-act="close" title="关闭并保留结果（Esc）" aria-label="关闭">×</button>
       </header>
       <form>
         <fieldset>
-          <div class="ff-line">
-            <label for="ff-root">目录</label>
-            <input type="text" id="ff-root" data-key="root" placeholder="选择或输入目录" spellcheck="false" required>
-            <button type="button" data-act="current">当前目录</button>
-            <button type="button" data-act="browse">浏览…</button>
+          <div class="ff-line ff-scope">
+            <select data-key="scope" aria-label="查找范围">
+              <option value="">磁盘目录</option>
+              <option value="open">已打开文档</option>
+              <option value="unsaved">仅未保存</option>
+              <option value="monitors">监控日志</option>
+            </select>
+            <div class="ff-line ff-directory">
+              <input type="text" id="ff-root" data-key="root" placeholder="选择或输入目录" aria-label="目录" spellcheck="false" required>
+              <button type="button" data-act="current">当前目录</button>
+              <button type="button" data-act="browse">浏览…</button>
+            </div>
+            <span class="ff-tab-hint" hidden></span>
           </div>
           <div class="ff-line">
             <label for="ff-pattern">查找</label>
@@ -107,7 +118,7 @@ export class FindFiles {
     }
     this.results = new FindResults(
       this.get(".ff-list"), () => this.sync(), () => void this.reveal(),
-      e => this.menu(e), () => void this.share("copy"),
+      e => this.menu(e), () => void this.share("copy"), hit => this.usable(hit),
     );
     const menu = this.get(".ff-menu");
     d.addEventListener("pointerdown", e => {
@@ -139,6 +150,12 @@ export class FindFiles {
     };
     d.onkeydown = e => this.key(e);
     this.get<HTMLFormElement>("form").onsubmit = e => { e.preventDefault(); void this.run(); };
+    if (!host.tabs) {
+      const select = this.get<HTMLSelectElement>('[data-key="scope"]');
+      select.length = 1;
+      select.disabled = true;
+    }
+    this.input("scope").onchange = () => this.setScope();
     this.input("narrow").oninput = () => this.results.narrow(this.input("narrow").value);
     this.input("recursive").onchange = () => { this.input("hidden").disabled = !this.input("recursive").checked; };
     this.get("form").oninput = () => this.status();
@@ -148,17 +165,52 @@ export class FindFiles {
     this.status();
   }
 
-show(initial?: string): void {
+  private get scope(): TabScope | undefined {
+    return (this.input("scope").value || undefined) as TabScope | undefined;
+  }
+
+  private usable(hit: FifHit): boolean {
+    return !hit.tab || !!this.host.tabs?.current(hit.tab, hit.line);
+  }
+
+  private setScope(): void {
+    const scope = this.scope;
+    const tabs = this.host.tabs;
+    const active = !!scope && !!tabs;
+    this.get(".ff-directory").hidden = active;
+    this.input("root").required = !active;
+    for (const key of ["recursive", "hidden"]) this.input(key).parentElement!.hidden = active;
+    this.input("encoding").hidden = active;
+    const summary = this.get(".ff-tab-hint");
+    summary.hidden = !active;
+    if (scope && tabs) {
+      const n = inScope(tabs.list(), scope).length;
+      const label = scope === "monitors" ? "按各标签编码查找完整日志" : "含草稿和未保存的修改，沿用各标签编码";
+      summary.textContent = `${n} 个文档 · ${label}`;
+    }
+    this.input("exclude").placeholder = active ? "如 *_bak.*" : "如 backup;*_bak.*";
+    const hint = this.get(".ff-limits span");
+    if (!hint.dataset.default) hint.dataset.default = hint.title;
+    hint.title = active ? "只匹配文件名，忽略大小写。单文件上限按磁盘或编辑器 UTF-8 字节计算。" : hint.dataset.default;
+    hint.textContent = active ? "按文件名筛选，用分号分隔，支持 * 和 ?" : "用分号分隔，支持 *、? 和 **/";
+    this.status();
+  }
+
+  show(initial?: string, scope?: TabScope): void {
     const d = this.dialog;
     const folder = containingFolder(this.host.currentPath());
     if (!d.isConnected) document.body.append(d);
-    if (!this.task && (!this.input("root").value || initial)) this.input("root").value = folder || this.input("root").value;
+    if (!this.task && (!this.input("root").value || (initial && !scope && !this.scope))) {
+      this.input("root").value = folder || this.input("root").value;
+    }
     this.button("current").disabled = !folder;
     this.button("current").title = folder || "当前文档没有磁盘路径";
     if (initial && !this.task) {
       this.input("pattern").value = initial;
       this.input("regex").checked = false;
     }
+    if (!this.task && scope && this.host.tabs) this.input("scope").value = scope;
+    this.setScope();
     if (!d.open) d.showModal();
     this.results.refresh();
     this.results.select(this.results.position - 1);
@@ -215,16 +267,16 @@ show(initial?: string): void {
   private request(): FifRequest {
     const input = this.input;
     return {
-      root: input("root").value.trim(),
+      root: this.scope ? "" : input("root").value.trim(),
       pattern: input("pattern").value,
       mode: input("regex").checked ? "regex" : "literal",
       caseSensitive: input("case").checked,
       word: input("word").checked,
-      recursive: input("recursive").checked,
-      hiddenDirs: input("hidden").checked && input("recursive").checked,
+      recursive: !this.scope && input("recursive").checked,
+      hiddenDirs: !this.scope && input("hidden").checked && input("recursive").checked,
       include: input("include").value.trim(),
       exclude: input("exclude").value.trim(),
-      encoding: input("encoding").value || undefined,
+      encoding: this.scope ? undefined : input("encoding").value || undefined,
       maxHits: Number(input("limit").value),
       maxMib: input("size").value ? input("size").valueAsNumber : undefined,
     };
@@ -239,10 +291,10 @@ show(initial?: string): void {
 
   private status(): void {
     if (this.task) return;
-    const changed = this.last && JSON.stringify(this.request()) !== JSON.stringify(this.last);
+    const changed = this.last && (this.scope !== this.lastScope || JSON.stringify(this.request()) !== JSON.stringify(this.last));
     const status = this.get(".ff-status");
     status.textContent = (changed ? "条件已更改 · 上次结果  " : "") + (this.description || "就绪");
-    status.title = this.last ? `${this.last.root}\n${this.last.pattern}\n${status.textContent}` : "";
+    status.title = this.last ? `${this.lastScope ? scopeNames[this.lastScope] : this.last.root}\n${this.last.pattern}\n${status.textContent}` : "";
   }
 
   private sync(): void {
@@ -257,12 +309,18 @@ show(initial?: string): void {
     for (const act of ["open", "copy", "path", "all", "draft", "prev", "next"]) {
       this.button(act).disabled = !r.count || this.opening;
     }
+    const draft = r.current?.tab?.kind === "draft";
+    for (const act of ["path", "context-path"]) {
+      this.button(act).disabled = !r.count || this.opening || draft;
+      this.button(act).title = draft ? "草稿尚无磁盘路径" : "复制完整路径";
+    }
     this.button("clear").disabled = !!this.task || !this.last;
     this.get(".ff-counter").textContent = `${count(r.position)} / ${count(r.count)}`;
   }
 
   private clear(): void {
     this.last = undefined;
+    this.lastScope = undefined;
     this.visited = undefined;
     this.description = "";
     this.tell();
@@ -274,7 +332,7 @@ show(initial?: string): void {
 
   private async share(kind: string): Promise<void> {
     const h = this.results.current;
-    if (!h) return;
+    if (!h || (kind === "path" && h.tab?.kind === "draft")) return;
     try {
       const text = kind === "path" ? h.absolute : kind === "copy" ? formatHit(h) : this.results.listing();
       if (kind === "draft") {
@@ -294,8 +352,11 @@ show(initial?: string): void {
       this.show();
       return;
     }
-    if (this.visited === this.results.current || (step < 0 && this.results.position === 1)) {
-      this.results.cycle(step);
+    const advance = this.visited === this.results.current || (step < 0 && this.results.position === 1);
+    if (!this.results.seek(step, advance)) {
+      this.show();
+      this.tell("当前结果的原标签已关闭或内容已变化，请重新查找", true);
+      return;
     }
     await this.reveal();
   }
@@ -303,6 +364,11 @@ show(initial?: string): void {
   private async reveal(): Promise<void> {
     const hit = this.results.current;
     if (!hit || this.opening) return;
+    if (!this.usable(hit)) {
+      this.results.refresh();
+      this.tell("原标签已关闭或内容已变化，请重新查找", true);
+      return;
+    }
     this.opening = true;
     this.sync();
     this.hide();
@@ -342,20 +408,23 @@ show(initial?: string): void {
     this.get("summary").textContent = reasons.join(" · ");
     this.get("pre").textContent = stats.issues.length
       ? stats.issues.join("\n") + (stats.errors + stats.longLines > stats.issues.length ? "\n仅列出前 20 项" : "")
-      : "二进制及超限文件会跳过。解码异常时可指定文件编码后重试。";
+      : this.lastScope ? "超限文档会跳过。解码异常时请在对应标签检查编码。" : "二进制及超限文件会跳过。解码异常时可指定文件编码后重试。";
     const result = this.last?.maxHits === 0 ? stats.hits : this.results.total;
     const lead = stopped ? "已停止 · " : stats.truncated ? "达到上限，已截断 · " : "";
-    const files = stopped ? "" : `，分布在 ${count(stats.matchedFiles)} 个文件`;
+    const unit = this.lastScope ? "个文档" : "个文件";
+    const files = stopped ? "" : `，分布在 ${count(stats.matchedFiles)} ${unit}`;
     const skipped = stats.skipped ? ` · 跳过 ${count(stats.skipped)} 个` : "";
-    this.description = `${lead}命中 ${count(result)} 行${files} · 已扫 ${count(stats.files)} 个文件 · ${humanSize(stats.bytes)}${skipped}`;
+    const source = this.lastScope ? scopeNames[this.lastScope] + " · " : "";
+    this.description = `${lead}${source}命中 ${count(result)} 行${files} · 已扫 ${count(stats.files)} ${unit} · ${humanSize(stats.bytes)}${skipped}`;
   }
 
-private async run(): Promise<void> {
+  private async run(): Promise<void> {
     if (this.task || this.opening) return;
     const request = this.request();
-    if (!request.root || !request.pattern) {
-      this.tell("请选择目录并输入查找内容", true);
-      this.input(request.root ? "pattern" : "root").focus();
+    const scope = this.scope;
+    if ((!scope && !request.root) || !request.pattern) {
+      this.tell(scope ? "请输入查找内容" : "请选择目录并输入查找内容", true);
+      this.input(scope || request.root ? "pattern" : "root").focus();
       return;
     }
     const status = this.get(".ff-status");
@@ -371,6 +440,7 @@ private async run(): Promise<void> {
     const begin = () => {
       if (this.last === request) return;
       this.last = request;
+      this.lastScope = scope;
       this.visited = undefined;
       this.description = "";
       this.get("details").hidden = true;
@@ -378,13 +448,16 @@ private async run(): Promise<void> {
       this.results.reset();
     };
     try {
-      const stats = await fifRun(request, part => {
+      const scan: typeof fifRun = scope && this.host.tabs
+        ? (q, send, progress) => searchTabs(this.host.tabs!, scope, q, send, progress, task.signal)
+        : fifRun;
+      const stats = await scan(request, part => {
         if (task.signal.aborted) return;
         begin();
         this.results.append(part, request.maxHits);
       }, p => {
         if (task.signal.aborted) return;
-        status.textContent = `查找中 · 命中 ${count(p.hits)} 行 · 已扫 ${count(p.files)} 个文件 · ${humanSize(p.bytes)}`;
+        status.textContent = `查找中 · 命中 ${count(p.hits)} 行 · 已扫 ${count(p.files)} ${scope ? "个文档" : "个文件"} · ${humanSize(p.bytes)}`;
         info.textContent = info.title = p.path;
       }, task.signal);
       const stopped = task.signal.aborted || stats.cancelled;

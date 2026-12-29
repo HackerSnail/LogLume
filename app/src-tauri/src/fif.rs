@@ -1,11 +1,12 @@
-//! Directory search over disk files, independent of open document lifetimes.
+//! Search a directory or a single open document chosen by the frontend.
 //! Keep paths once per file in each batch. The final reply includes the
 //! expected number of batches so the UI can detect a late or missing delivery.
 use crate::dto::IpcError;
+use crate::input::LineInput;
 use crate::state::AppDocs;
 use lumelog_core::encoding::EncodingLabel;
 use lumelog_core::error::CoreError;
-use lumelog_core::fif::{scan, Event, FifHit, FifMatcher, FifStats, Masks, Options};
+use lumelog_core::fif::{scan, Event, FifHit, FifMatcher, FifStats, Masks, OpenDocument, Options};
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::Path;
@@ -17,6 +18,44 @@ const MAX_RESULTS: usize = 50_000;
 const BATCH_SIZE: usize = 192;
 const ISSUE_LIMIT: usize = 20;
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(90);
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Document {
+    #[serde(default)]
+    probe: bool,
+    doc_id: u64,
+    name: String,
+    input: LineInput,
+}
+
+fn source_error(reason: impl Into<String>) -> IpcError {
+    IpcError::new("search_source", reason)
+}
+
+impl Document {
+    fn source(self, docs: &AppDocs) -> Result<(String, OpenDocument), IpcError> {
+        if self.name.is_empty() {
+            return Err(invalid("缺少文档名称"));
+        }
+        let doc = docs
+            .get(self.doc_id)
+            .ok_or_else(|| source_error("文档已关闭"))?;
+        let doc = doc.lock().map_err(|_| source_error("文档暂不可读"))?;
+        if doc.revision() != self.input.revision
+            || (self.input.text.is_none() && self.input.encoding != doc.encoding().as_str())
+        {
+            return Err(source_error("文档或编码已变化，请重新查找"));
+        }
+        let source = match self.input.text {
+            Some(text) => OpenDocument::Editor(text),
+            None if doc.is_draft() => return Err(source_error("缺少草稿内容")),
+            None => OpenDocument::capture(&doc)
+                .map_err(|e| source_error(format!("无法读取原文，{e}")))?,
+        };
+        Ok((self.name, source))
+    }
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -165,6 +204,7 @@ impl Request {
 
     fn run(
         &self,
+        document: Option<(&AppDocs, Document)>,
         request_id: u64,
         cancel: &AtomicBool,
         mut send: impl FnMut(Batch) -> io::Result<()>,
@@ -187,35 +227,41 @@ impl Request {
         let mut batch = Batch::default();
         let mut issues = Vec::new();
         let mut last_tick = None::<Instant>;
-        let s = scan(
-            Path::new(&self.root),
-            &matcher,
-            &options,
-            |event| {
-                match event {
-                    Event::Hit(hit) => {
-                        batch.push(hit);
-                        if batch.len >= BATCH_SIZE {
-                            batch.flush(&mut send)?;
-                        }
-                    }
-                    Event::Issue { path, reason } if issues.len() < ISSUE_LIMIT => {
-                        issues.push(format!("{path} · {reason}"));
-                    }
-                    Event::Progress { path, stats }
-                        if last_tick.is_none_or(|t| t.elapsed() >= PROGRESS_INTERVAL) =>
-                    {
+        let events = |event: Event<'_>| {
+            match event {
+                Event::Hit(hit) => {
+                    batch.push(hit);
+                    if batch.len >= BATCH_SIZE {
                         batch.flush(&mut send)?;
-                        progress(path, stats)?;
-                        last_tick = Some(Instant::now());
                     }
-                    _ => {}
                 }
-                Ok(())
-            },
-            || cancel.load(Ordering::Relaxed),
-        )
-        .map_err(error)?;
+                Event::Issue { path, reason } if issues.len() < ISSUE_LIMIT => {
+                    issues.push(format!("{path} · {reason}"));
+                }
+                Event::Progress { path, stats }
+                    if last_tick.is_none_or(|t| t.elapsed() >= PROGRESS_INTERVAL) =>
+                {
+                    batch.flush(&mut send)?;
+                    progress(path, stats)?;
+                    last_tick = Some(Instant::now());
+                }
+                _ => {}
+            }
+            Ok(())
+        };
+        let stopped = || cancel.load(Ordering::Relaxed);
+        let s = if let Some((docs, requested)) = document {
+            if !self.root.is_empty() || self.encoding.is_some() {
+                return Err(invalid("查找已打开文档时使用当前编码，无需目录"));
+            }
+            let probe = requested.probe;
+            let (name, source) = requested.source(docs)?;
+            source
+                .scan(&name, &matcher, &options, probe, events, stopped)
+                .map_err(|e| source_error(format!("文档读取失败或已变化，{e}")))?
+        } else {
+            scan(Path::new(&self.root), &matcher, &options, events, stopped).map_err(error)?
+        };
         batch.flush(&mut send).map_err(|e| error(e.into()))?;
         Ok(Summary {
             files: s.files,
@@ -240,12 +286,16 @@ impl Request {
 pub async fn fif_run(
     app: AppHandle,
     request: Request,
+    document: Option<Document>,
     on_batch: Channel<Batch>,
     on_progress: Channel<Progress>,
 ) -> Result<Summary, IpcError> {
     let (id, cancel) = app.state::<AppDocs>().begin_search();
+    let handle = app.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
+        let docs = handle.state::<AppDocs>();
         request.run(
+            document.map(|d| (&*docs, d)),
             id,
             &cancel,
             |part| {
@@ -299,6 +349,7 @@ mod tests {
         let mut ticks = vec![];
         let summary = request(temp.path())
             .run(
+                None,
                 31,
                 &AtomicBool::new(false),
                 |part| {
@@ -344,6 +395,7 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let result = req
             .run(
+                None,
                 1,
                 &cancel,
                 |_| panic!(),
@@ -356,6 +408,7 @@ mod tests {
         assert!(result.cancelled && result.batches == 0 && result.files == 0);
         cancel.store(false, Ordering::Relaxed);
         let bad = req.run(
+            None,
             1,
             &cancel,
             |_| Err(io::Error::other("disconnected")),
@@ -363,8 +416,96 @@ mod tests {
         );
         assert_eq!(bad.unwrap_err().code, "io");
         req.max_hits = 0;
-        let stats = req.run(1, &cancel, |_| panic!(), |_| Ok(())).unwrap();
+        let stats = req.run(None, 1, &cancel, |_| panic!(), |_| Ok(())).unwrap();
         assert_eq!((stats.batches, stats.hits), (0, 456));
+    }
+
+    #[test]
+    fn open_search_reads_the_requested_editor_even_when_disk_text_differs() {
+        use lumelog_core::doc::DocFile;
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("same.log");
+        fs::write(&path, "DTC disk\n").unwrap();
+        let docs = AppDocs::default();
+        let mut req = request(Path::new(""));
+        let file = DocFile::open(&path, u64::MAX).unwrap();
+        let revision = file.revision();
+        let id = docs.insert(file);
+        let make = |text: Option<String>| Document {
+            probe: false,
+            doc_id: id,
+            name: "same.log".into(),
+            input: LineInput {
+                revision,
+                encoding: "UTF-8".into(),
+                text,
+            },
+        };
+        let run = |req: &Request, document: Document| {
+            let mut rows = vec![];
+            let stats = req.run(
+                Some((&docs, document)),
+                77,
+                &AtomicBool::new(false),
+                |b| {
+                    for file in b.files {
+                        rows.extend(file.rows.into_iter().map(|r| r.text));
+                    }
+                    Ok(())
+                },
+                |_| Ok(()),
+            )?;
+            Ok::<_, IpcError>((stats, rows))
+        };
+        let (stats, rows) = run(&req, make(Some("DTC edited\n".repeat(577)))).unwrap();
+        assert_eq!((stats.files, stats.hits, stats.batches), (1, 577, 4));
+        assert!(rows.iter().all(|row| row == "DTC edited"));
+        assert_eq!(run(&req, make(None)).unwrap().1, ["DTC disk"]);
+        assert_eq!(run(&req, make(Some(String::new()))).unwrap().0.hits, 0);
+        let mut stale = make(None);
+        stale.input.revision += 1;
+        assert_eq!(run(&req, stale).unwrap_err().code, "search_source");
+        let mut wrong_codec = make(None);
+        wrong_codec.input.encoding = "GBK".into();
+        assert_eq!(run(&req, wrong_codec).unwrap_err().code, "search_source");
+        let mut other = make(None);
+        other.doc_id = u64::MAX;
+        assert_eq!(run(&req, other).unwrap_err().code, "search_source");
+        req.root = tmp.path().display().to_string();
+        assert_eq!(run(&req, make(None)).unwrap_err().code, "invalid_argument");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "DTC disk\n");
+    }
+
+    #[test]
+    fn drafts_require_explicit_editor_input_and_never_open_a_display_name() {
+        use lumelog_core::doc::DocFile;
+        let docs = AppDocs::default();
+        let file = DocFile::draft("original", u64::MAX).unwrap();
+        let revision = file.revision();
+        let id = docs.insert(file);
+        let make = |text: Option<String>| Document {
+            probe: false,
+            doc_id: id,
+            name: "未命名.txt".into(),
+            input: LineInput {
+                revision,
+                encoding: "UTF-8".into(),
+                text,
+            },
+        };
+        let req = request(Path::new(""));
+        let scan = |document| {
+            req.run(
+                Some((&docs, document)),
+                1,
+                &AtomicBool::new(false),
+                |_| Ok(()),
+                |_| Ok(()),
+            )
+        };
+        assert_eq!(scan(make(None)).unwrap_err().code, "search_source");
+        let stats = scan(make(Some("dtc\n".into()))).unwrap();
+        assert_eq!((stats.files, stats.hits), (1, 1));
     }
 
     #[test]
@@ -385,7 +526,7 @@ mod tests {
         req.mode = "regex".into();
         req.pattern = "(".into();
         let err = req
-            .run(1, &AtomicBool::new(false), |_| panic!(), |_| Ok(()))
+            .run(None, 1, &AtomicBool::new(false), |_| panic!(), |_| Ok(()))
             .unwrap_err();
         assert_eq!(err.code, "invalid_argument");
         assert!(err.message.contains("正则"));

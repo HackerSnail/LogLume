@@ -76,6 +76,12 @@ dialog.ff {
 }
 .ff label { white-space: nowrap; gap: 6px; min-width: 0; }
 .ff-line input, .ff-masks input, .ff-tools input { flex: 1; }
+.ff-scope select { flex: none; }
+.ff-directory { flex: 1; min-width: 0; }
+.ff-tab-hint { color: var(--ff-muted); font-size: 12px; }
+.ff .ff-file small { flex: none; }
+.ff .ff-stale small { color: var(--warn); }
+.ff .ff-stale code { opacity: .65; }
 .ff-flags, .ff-limits { flex-wrap: wrap; font-size: 12px; }
 .ff .ff-flags { gap: 7px 15px; padding-left: 34px; }
 .ff-flags select { margin-left: auto; }
@@ -184,6 +190,11 @@ dialog.ff {
   .ff footer { gap: 5px; }
   .ff button { padding-inline: 6px; }
   dialog.ff { width: calc(100vw - 12px); height: calc(100vh - 12px); }
+}
+@media (max-width: 520px) {
+  .ff .ff-scope { flex-wrap: wrap; }
+  .ff-directory { flex-basis: 100%; }
+  .ff-tab-hint { flex: 1 1 140px; }
 }
 @media (max-width: 455px) {
   .ff-masks { grid-template-columns: 1fr; gap: 6px; }

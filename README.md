@@ -38,6 +38,7 @@ VS Code 功能全，但启动和内存开销大，打开 GB 级日志容易把�
 * **标记重要行**。在编辑器或只读日志中，单击行号旁的书签栏或按 `Ctrl+F2` 切换书签。用 `F2` 和 `Shift+F2` 循环跳转。只看查询结果时，跳过被隐藏的书签。每个文件最多 2,000 个，未保存编辑中的书签随文件保存。
 * **整理书签并提取现场片段**。`Ctrl+Shift+F2` 打开列表，按行首文字或 `#15` 精确找行。可一键标记查询直接命中、勾选书签、加入前后文并去重，再复制、提取到新文档或导出。只读日志导出保留源字节，编辑器按当前内容导出 UTF-8。
 * **定位并修改文字**。在编辑器按 `Ctrl+F`，可粘贴多行或勾选「仅选区」。`Enter` / `F3` 向下，按住 `Shift` 反向。输入命中序号直达，或用「全选命中」同时编辑最多 5,000 处。展开箭头可单次替换，`Ctrl+H` 把当前条件和范围带到替换预览。大文档按 `Enter` 开始后台查找，随时可停止。
+* **跨标签查找** 按 `Ctrl+Shift+H`，将“磁盘目录”切到“已打开文档”“仅未保存”或“监控日志”。也可以在命令面板选择“在已打开文档中查找…”。查找使用编辑器里的未保存文字和各标签的编码，按 `F4` 或 `Shift+F4` 可跳到下一处或上一处仍有效的结果。
 * **查看和提取命中**。在编辑器查找栏点“结果列表”或按 `Alt+Enter`。按上下键定位、空格勾选，按住 `Shift` 可连选。复制、提取到新文档或导出时可选完整匹配、去重后的所在行、含行列号的 TSV。未勾选时工具栏处理全部命中，也可批量加书签。
 * **提取自定义分组**。打开正则查找，输入 `ECU(?<id>\d+) RPM:(\d+)`，在结果列表选“捕获组模板”，用 `$<id>\t$2` 提取编号与转速。按 `Enter` 试取前 3 处，勾选“去重”保留首次出现的值。模板只提取，不改原文。
 * **整理 JSON 和 JSON Lines**。右键「格式化」或按 `Ctrl+Shift+P` 输入 `JSON`。格式化、压缩和校验可处理全文或多个选区，保留大整数、小数原貌、重复键和转义。JSON Lines 按非空行校验和压缩。遇到问题可跳转并复制错误位置，所有记录通过后才会修改。
@@ -335,7 +336,7 @@ macOS 上 `Ctrl` 对应 `⌘`（`app/frontend/src/keymap.ts` 里 Ctrl 同时匹�
 | `Ctrl+H` | 预览全文或多选区替换，逐项勾选后可一步撤销，也可生成新副本 |
 | `Ctrl+Shift+F` | 行过滤 / 高亮命中… |
 | `Ctrl+Shift+H` | 在文件中查找… |
-| `F4` / `Shift+F4` | 下一处 / 上一处目录查找结果 |
+| `F4` / `Shift+F4` | 下一处 / 上一处文件查找结果 |
 | `Ctrl+F2` / `F2` / `Shift+F2` | 切换书签 / 下一个 / 上一个 |
 | `Ctrl+Shift+F2` | 查看书签、批量标记查询命中、提取或导出 |
 | `Ctrl+G` | 跳到原行号、`+20` / `-5`、`50%` 或 `末行`，也可用 `行:列` 精确定位 |
@@ -400,6 +401,7 @@ The full feature list is in [docs/features.md](docs/features.md), design notes i
 * **Monitor overview** (“日志监控总览…”) shows alerts, paused updates and read errors across files. Search by path, rule or latest hit and jump to the original line. Pause or resume selected logs or start a shared alert preset on them. Freeze the view while monitoring continues, copy the filtered summary or export previews from multiple logs.
 * **Huge logs** can exceed 4 GiB. Files above 200 MiB open read-only with a compact background index and a virtualized view. Unusually long records are marked when the viewer shows only a prefix. The scrollbar and `End` reach the final row even beyond browser layout limits.
 * **Find and edit text.** In an editable tab, press `Ctrl+F`, paste multiline text or limit the search to your selections. Use `Enter` or `F3` to move forward, hold `Shift` to go back, or enter a match number. Select up to 5,000 matches for simultaneous edits. Expand the arrow to replace one match or carry the search and scope into review with `Ctrl+H`. Press `Enter` to start searching large documents. You can stop the search at any time.
+* **Search across tabs.** Press `Ctrl+Shift+H` and choose all open documents, unsaved tabs or monitored logs. Search includes draft text and unsaved edits, and uses the encoding selected in each tab. `F4` and `Shift+F4` move between valid results even when several tabs have the same file name.
 * **Browse and extract matches.** In the editor find bar, press `Alt+Enter` for the results list. Navigate with the arrow keys, check rows with Space and extend with Shift. Copy, create a draft or export the exact matches, their source lines once each, or TSV with line and column numbers. Toolbar actions use checked hits or all hits when none are checked. You can also bookmark the matching lines.
 * **Extract regex groups.** Search for `ECU(?<id>\d+) RPM:(\d+)` in regex mode, choose 捕获组模板 and enter `$<id>\t$2` to extract the ID and speed. Press `Enter` to preview up to three values. Check 去重 to keep the first occurrence of each exact value. The source remains unchanged.
 * **Find in a read-only log.** Press `Ctrl+F`, enter a pattern and press `Enter`. Toggle case sensitivity, whole words or line-based regular expressions. Use `Enter` or `F3` to move between occurrences, and hold `Shift` to go back. Browse nearby hits while counting continues or type a match number once the count is ready. In a filtered view, Find starts with visible rows only. Press `Esc` to return to the log.
@@ -687,7 +689,7 @@ Search shortcuts by action name, macro, key combination or configuration ID. Sep
 | `Ctrl+H` | Preview replacements across the file or selected ranges. Apply checked edits with one undo or create a separate draft. |
 | `Ctrl+Shift+F` | Filter / highlight lines… |
 | `Ctrl+Shift+H` | Find in files… |
-| `F4` / `Shift+F4` | Next / previous directory search result |
+| `F4` / `Shift+F4` | Next / previous file search result |
 | `Ctrl+F2` / `F2` / `Shift+F2` | Toggle a bookmark / next / previous |
 | `Ctrl+Shift+F2` | Browse bookmarks, mark query hits, extract or export rows |
 | `Ctrl+G` | Jump to an original line number, `+20` / `-5`, `50%` or `end`. Use `line:column` in editable or read-only files. |

@@ -2,11 +2,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FindFiles } from "./findfiles";
 import { containingFolder, hitSpan } from "./findresults";
-import type { FifBatch, FifHit, FifStats } from "./ipc";
+import type { TabSearch } from "./findtabs";
+import type { FifBatch, FifHit, FifStats, FifTab } from "./ipc";
 
-const io = vi.hoisted(() => ({ run: vi.fn(), browse: vi.fn() }));
+const io = vi.hoisted(() => ({ run: vi.fn(), document: vi.fn(), browse: vi.fn() }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: io.browse }));
-vi.mock("./ipc", () => ({ fifRun: io.run, IpcError: class extends Error {} }));
+vi.mock("./ipc", () => ({ fifRun: io.run, fifDocument: io.document, IpcError: class extends Error {} }));
 
 const hit: FifHit = {
   path: "logs 工位/run.log", absolute: "C:\\bench\\logs 工位\\run.log", encoding: "UTF-16 LE",
@@ -22,8 +23,9 @@ function summary(hits = 2): FifStats {
     bytes: 14583, longLines: 0, cancelled: false, errors: 0, truncated: false, issues: [], batches: 1 };
 }
 
-function setup() {
+function setup(tabs?: TabSearch) {
   const host = {
+    tabs,
     currentPath: () => "C:\\bench\\current.log", reveal: vi.fn().mockResolvedValue(true),
     copy: vi.fn().mockResolvedValue(undefined), create: vi.fn().mockResolvedValue(true),
   };
@@ -59,6 +61,80 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   vi.resetAllMocks();
+});
+
+describe("open tab search", () => {
+  function opened() {
+    const tabs: FifTab[] = (["edited", "draft", "monitor"] as const).map((kind, i) => ({
+      docId: i, position: i + 1, path: kind === "draft" ? "" : `C:/work/${i}/same.log`, name: "same.log", kind,
+      revision: 3, version: i + 1, encoding: "UTF-16 LE", lines: 11,
+    }));
+    const stale = new Set<number>();
+    io.document.mockImplementation(async (_, __, send) => {
+      send(part(1));
+      return { ...summary(1), files: 1 };
+    });
+    const host: TabSearch = {
+      list: () => tabs, current: tab => !stale.has(tab.docId),
+      input: tab => ({ encoding: tab.encoding, revision: tab.revision, text: tab.docId === 2 ? null : "🚗 DTC" }),
+    };
+    const test = setup(host);
+    const select = (name: string) => {
+      test.key("scope").value = name;
+      test.key("scope").dispatchEvent(new Event("change", { bubbles: true }));
+    };
+    return { ...test, stale, select };
+  }
+
+  it("keeps disk search settings separate and searches only unsaved tabs without a directory", async () => {
+    const { select, run, get, key, input, press, act, host, ui } = opened();
+    input("encoding", "GBK");
+    input("root", "");
+    select("unsaved");
+    expect(key("root").required).toBe(false);
+    expect(key("encoding").hidden).toBe(true);
+    expect(get(".ff-tab-hint").textContent).toContain("2 个文档");
+    await run();
+    expect(io.document).toHaveBeenCalledTimes(2);
+    expect(io.run).not.toHaveBeenCalled();
+    expect(io.document.mock.calls[0][0]).toMatchObject({ root: "", encoding: undefined, recursive: false });
+    expect(get(".ff-status").textContent).toContain("仅未保存 · 命中 2 行");
+    press("End");
+    expect(act("path").disabled).toBe(true);
+    expect(act("context-path").disabled).toBe(true);
+    expect(get(".ff-hit[aria-selected=true]").textContent).toContain("草稿");
+    press("Enter");
+    await vi.waitFor(() => expect(host.reveal).toHaveBeenCalledWith(expect.objectContaining({
+      tab: expect.objectContaining({ docId: 1, kind: "draft" }),
+    })));
+    ui.show();
+    select("");
+    expect(key("encoding").value).toBe("GBK");
+    expect(key("encoding").hidden).toBe(false);
+    expect(key("root").required).toBe(true);
+    expect(get(".ff-status").textContent).toContain("条件已更改");
+  });
+
+  it("skips stale identities when cycling and never opens them from the preview", async () => {
+    const { get, ui, stale, run, host, d } = opened();
+    ui.show("DTC", "open");
+    await run();
+    stale.add(0);
+    get(".ff-hit").click();
+    expect(get(".ff-notice").textContent).toContain("重新查找");
+    expect(get(".ff-stale").textContent).toContain("已过期");
+    expect(host.reveal).not.toHaveBeenCalled();
+    await ui.next(1);
+    expect(host.reveal.mock.calls[0][0].tab.docId).toBe(1);
+    await ui.next(-1);
+    expect(host.reveal.mock.calls[1][0].tab.docId).toBe(2);
+    stale.add(1);
+    stale.add(2);
+    await ui.next(1);
+    expect(host.reveal).toHaveBeenCalledTimes(2);
+    expect(d.open).toBe(true);
+    expect(get(".ff-notice").textContent).toContain("重新查找");
+  });
 });
 
 describe("directory search", () => {

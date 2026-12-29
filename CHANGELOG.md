@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-30 — 跨已打开标签查找未保存文字、草稿和监控日志，跳过过期位置
+
+**Files:** `app/frontend/src/{findfiles,findfiles.test,findresults,findtabs,findtabs.test,ipc,ipc-doc.test,keymap,main}.ts`、`findfiles.css`、`app/src-tauri/src/{fif,menu}.rs`、`crates/lumelog-core/src/{fif,fif/tests}.rs`、`README.md`、`docs/features.md`。
+**Why:** 磁盘查找看不到未保存文字，还可能打开同名的其他文档。新增已打开文档、仅未保存和监控日志三种范围，逐个采集编辑器或独立只读游标，按标签当前编码查找。只发布单个文档已核验的结果，限制总预览并在额外命中处停止，支持取消、按名称排除、只计数和按标签身份定位。关闭、改写或旧末行补写会标记相应位置过期，F4 自动跳过。
+**验证:** `npm --prefix app/frontend test -- src/findfiles.test.ts src/findtabs.test.ts src/ipc-doc.test.ts src/lineinput.test.ts src/navigation.test.ts src/menu-contract.test.ts src/keymap.test.ts src/source-positions.test.ts src/listview-dom.test.ts src/monitor-poll.test.ts src/session.test.ts src/tabs.test.ts src/virtualscroll.test.ts` 138 通过，`vitest run --maxWorkers=3 --minWorkers=1` 1102 通过，`npm --prefix app/frontend run build` 通过。`cargo test --locked --workspace` 985 通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings` 通过。`cargo test --locked -p lumelog-core --lib fif::` 18 通过，`cargo test --locked -p lumelog-app --lib fif::` 5 通过。Windows WebView2 实测 5 个标签查到 8 行，含两份同名文件、未保存编辑、草稿、UTF-16 监控与 GBK。F4 跳转、过期保护、切回目录、只计数、单文件大小限制、取消和 436 像素窗口通过。前两份恰好 1000 行命中，追加 82 MiB 文件首行命中后立即标记截断，报告处理量从 82 MB 降到 9.1 KB。完整搜索可定位第 85983233 列。
+
 ## 2026-12-30 — 监控脚本解锁后遵守显式起点，支持按原始行号分批检查
 
 **Files:** `crates/lumelog-core/src/bin/{lumelog,lumelog/watch}.rs`、`crates/lumelog-core/tests/cli_watch.rs`、`docs/log-watch.md`、`README.md`。

@@ -93,6 +93,7 @@ import {
   aiConfigGet,
   type AiConfigView,
   type FifHit,
+  type FifTab,
   ocrImage,
 } from "./ipc";
 import { ParserPanel, RowStore } from "./parserpanel";
@@ -178,6 +179,8 @@ const theme = initTheme();
 
 interface DocState {
   path: string;
+  /** Fresh on edits and reloads. Appends retain complete record positions. */
+  searchVersion?: number;
   revision: number;
   explicitEncoding?: string;
   syntax?: string;
@@ -1776,6 +1779,8 @@ const pendingSourceLines = new SourcePositions({
 });
 
 function invalidateDocumentTools(id: number, change: SourceChange = "replace"): void {
+  const state = docStates.get(id);
+  if (change !== "append" && state) delete state.searchVersion;
   if (editBar?.id === id) editBar.close();
   aiPanel?.cancelPreparation("文档已变化，未发送", id);
   scriptModal?.invalidateSource(id);
@@ -3830,15 +3835,53 @@ const SESSION_KEY = "lumelog.session.v1";
 
 let directorySearch: import("./findfiles").FindFiles | undefined;
 
-function openFindInFiles(initial?: string): void {
+let searchVersion = 0;
+function searchableTabs(): FifTab[] {
+  const result: FifTab[] = [];
+  for (const [i, { docId }] of tabs.list().entries()) {
+    const state = docStates.get(docId);
+    if (!state || (!editors.has(docId) && !lists.has(docId))) continue;
+    const { revision, encoding, path, totalLines } = state;
+    const kind = isDraft(path) ? "draft" : editors.get(docId)?.isDirty() ? "edited" : state.monitor ? "monitor" : "file";
+    result.push({
+      docId, revision, position: i + 1, encoding, kind, name: basenameOf(path),
+      path: kind === "draft" ? "" : path, lines: totalLines, version: state.searchVersion ??= ++searchVersion,
+    });
+  }
+  return result;
+}
+
+function currentSearchTab(tab: FifTab, line?: number): boolean {
+  const state = docStates.get(tab.docId);
+  if (!state || state.searchVersion !== tab.version || state.encoding !== tab.encoding ||
+      (tab.kind === "draft" ? !isDraft(state.path) : state.path !== tab.path)) return false;
+  if (state.revision === tab.revision) return true;
+  return tab.kind === "monitor" && !!state.monitor && (line === undefined || line < tab.lines);
+}
+
+function openFindInFiles(initial?: string, inTabs = false): void {
   void import("./findfiles").then(({ FindFiles }) => {
     directorySearch ??= new FindFiles({
       currentPath: () => docPathOf(tabs.active()?.info.docId ?? -1) ?? "",
+      tabs: {
+        list: searchableTabs, current: currentSearchTab,
+        input: tab => {
+          if (!currentSearchTab(tab)) return;
+          const state = docStates.get(tab.docId)!;
+          // Queued logs can grow while a previous tab is being read.
+          tab.revision = state.revision;
+          tab.lines = state.totalLines;
+          const editor = editors.get(tab.docId);
+          const input = lineInput(state, editor);
+          if (editor && input.text === null && modifiedDocs.has(tab.docId)) input.text = editor.snapshot().doc.toString();
+          return input;
+        },
+      },
       copy: text => navigator.clipboard.writeText(text),
       create: newDraft,
       reveal: revealFileMatch,
     });
-    directorySearch.show(initial);
+    directorySearch.show(initial, inTabs ? "open" : undefined);
   }).catch(reportError);
 }
 
@@ -3850,9 +3893,12 @@ function stepDirectoryResult(step: number): void {
 async function revealFileMatch(hit: FifHit): Promise<boolean> {
   const previous = tabs.active()?.info.docId;
   const opened = new Set(tabs.list().map(t => t.docId));
-  if (!await openPath(hit.absolute, { quiet: true })) return false;
+  if (hit.tab) {
+    if (!currentSearchTab(hit.tab, hit.line)) throw new Error("原标签已关闭或内容已变化，请重新查找");
+    tabs.activate(hit.tab.docId);
+  } else if (!await openPath(hit.absolute, { quiet: true })) return false;
   const id = tabs.active()?.info.docId;
-  if (id === undefined) return false;
+  if (id === undefined || (hit.tab && id !== hit.tab.docId)) return false;
   const state = docStates.get(id);
   if (!state) return false;
   const handle = editors.get(id);
@@ -3870,13 +3916,17 @@ async function revealFileMatch(hit: FifHit): Promise<boolean> {
       toastMsg("文件内容已变化，请重新查找");
       return true;
     }
-    navigation.arrive(previous, () => locateRecord(id, hit.line, {
+    const tab = hit.tab;
+    const current = tab ? () => currentSearchTab(tab, hit.line) : undefined;
+    if (state.monitor) pauseForLocation(id);
+    navigation.arrive(previous, () => preserveFollow(id, () => locateRecord(id, hit.line, {
       column: hit.column, length: hit.length, expected: hit.text.slice(hit.mark[0], hit.mark[1]),
-    }));
+    }, current)));
     return true;
   }
   const { hitSpan } = await import("./findresults");
   if (tabs.active()?.info.docId !== id || editors.get(id) !== handle) return true;
+  if (hit.tab && !currentSearchTab(hit.tab, hit.line)) throw new Error("原标签内容已变化，请重新查找");
   const view = handle.view;
   if (hit.line > view.state.doc.lines) {
     toastMsg("文档行数已变化，已保留当前内容，请重新查找");
@@ -3891,7 +3941,7 @@ async function revealFileMatch(hit: FifHit): Promise<boolean> {
     view.focus();
   } else {
     navigation.arrive(previous, () => handle.revealLine(hit.line));
-    toastMsg("此行内容与磁盘查找结果不同，已保留当前内容");
+    toastMsg("此行内容与查找结果不同，已保留当前内容");
   }
   return true;
 }
@@ -5768,13 +5818,17 @@ async function extractAlerts(id: number, current?: number): Promise<void> {
 function jumpToAlert(id: number, hit: AlertHit, point?: RecordPoint,
   owns = () => !!alertPanels.get(id)?.tracker.history.rows.includes(hit)): void {
   if (id !== tabs.active()?.info.docId || !owns()) return;
+  pauseForLocation(id);
+  preserveFollow(id, () => locateRecord(id, hit.line, point, owns));
+}
+
+function pauseForLocation(id: number): void {
   const state = followStates.get(id);
   if (state?.on && !state.paused) {
     state.paused = true;
     followActions.show(id, state);
     scheduleSession();
   }
-  preserveFollow(id, () => locateRecord(id, hit.line, point, owns));
 }
 
 function toggleAlertPanel(): void {
@@ -6140,8 +6194,9 @@ const ACTION_DEFS: ActionDef[] = [
   { id: "replace-preview", title: "查找并替换（预览）…", run: () => void openReplacePreview() },
   { id: "compare", title: "文件对比：并排查看差异…", run: () => void openCompare() },
   { id: "fif", title: "在文件中查找…", run: () => openFindInFiles() },
-  { id: "fif-next", title: "下一处目录查找结果", run: () => stepDirectoryResult(1) },
-  { id: "fif-prev", title: "上一处目录查找结果", run: () => stepDirectoryResult(-1) },
+  { id: "fif-tabs", title: "在已打开文档中查找…", run: () => openFindInFiles(undefined, true) },
+  { id: "fif-next", title: "下一处文件查找结果", run: () => stepDirectoryResult(1) },
+  { id: "fif-prev", title: "上一处文件查找结果", run: () => stepDirectoryResult(-1) },
   { id: "jump", title: "跳转到行…", run: () => openJumpPrompt() },
   { id: "nav-back", title: "后退到上一个位置", run: () => navigation.go("back") },
   { id: "nav-forward", title: "前进到下一个位置", run: () => navigation.go("forward") },
@@ -6666,6 +6721,7 @@ function registerShortcuts(): void {
       ACTION_DEFS.find(def => def.id === action)?.run();
     }
     else if (action === "fif") openFindInFiles();
+    else if (action === "fif-tabs") openFindInFiles(undefined, true);
     else if (action === "fif-next" || action === "fif-prev") stepDirectoryResult(action === "fif-next" ? 1 : -1);
     else if (action || e.key !== "F3" || e.altKey || e.metaKey || e.ctrlKey ||
         !queries?.cycle(tabs.active()?.info.docId ?? -1, e.shiftKey ? -1 : 1)) return;

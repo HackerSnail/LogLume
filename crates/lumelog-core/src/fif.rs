@@ -5,12 +5,12 @@ mod scope;
 pub use matcher::FifMatcher;
 pub use scope::Masks;
 
-use crate::doc::{RecordReader, MAX_TEXT_BYTES};
+use crate::doc::{DocFile, ReadSnapshot, RecordReader, MAX_TEXT_BYTES};
 use crate::encoding::{self, EncodingLabel};
 use crate::error::CoreError;
 pub(crate) use matcher::{LineSearch, Outcome};
 use std::fs::{self, File};
-use std::io::{self, Read};
+use std::io::{self, Cursor, Read, Seek};
 use std::path::{Path, PathBuf};
 
 const DETECT_HEAD: usize = 64 * 1024;
@@ -101,6 +101,7 @@ struct Search<'a, F, C> {
     root: PathBuf,
     matcher: &'a FifMatcher,
     options: &'a Options,
+    probe_only: bool,
     stats: FifStats,
     send: F,
     cancel: C,
@@ -122,6 +123,7 @@ pub fn scan(
     let root = std::path::absolute(root)?;
     let mut search = Search {
         root: root.clone(),
+        probe_only: false,
         matcher,
         options,
         stats: FifStats::default(),
@@ -256,16 +258,29 @@ where
             return Ok(());
         }
         let bom = encoding::leading_bom_len(label, &head);
-        let mut reader = match RecordReader::new(file, size, label, bom, MAX_TEXT_BYTES as usize) {
+        let reader = match RecordReader::new(file, size, label, bom, MAX_TEXT_BYTES as usize) {
             Ok(r) => r,
             Err(e) => return self.problem(relative, e),
         };
+        self.records(reader, relative, &path.to_string_lossy(), label, bom)
+    }
+
+    fn records<R: Read + Seek>(
+        &mut self,
+        mut reader: RecordReader<R>,
+        relative: &str,
+        absolute: &str,
+        label: EncodingLabel,
+        bom: usize,
+    ) -> Result<(), CoreError> {
+        let opts = self.options;
         self.stats.files += 1;
         let previous = self.stats.bytes;
         self.stats.bytes += bom as u64;
         let mut next = 1024 * 1024;
         let mut matched = false;
-        let mut search = LineSearch::new(self.matcher, label, opts.max_hits == 0);
+        let mut search =
+            LineSearch::new(self.matcher, label, self.probe_only || opts.max_hits == 0);
         while !self.stopped() {
             let part = match reader.next_fragment() {
                 Ok(Some(p)) => p,
@@ -296,7 +311,9 @@ where
                     })?;
                 }
                 Outcome::Hit(hit) => {
-                    if opts.max_hits != 0 && self.stats.hits >= opts.max_hits as u64 {
+                    if self.probe_only
+                        || (opts.max_hits != 0 && self.stats.hits >= opts.max_hits as u64)
+                    {
                         self.stats.truncated = true;
                         break;
                     }
@@ -308,7 +325,7 @@ where
                     if opts.max_hits != 0 {
                         (self.send)(Event::Hit(FifHit {
                             path: relative.to_owned(),
-                            absolute: path.to_string_lossy().into_owned(),
+                            absolute: absolute.to_owned(),
                             line: part.number,
                             column: hit.column,
                             length: hit.length,
@@ -324,6 +341,74 @@ where
             self.stats.invalid_files += 1;
         }
         Ok(())
+    }
+}
+
+/// A single open document. The caller drops the document lock as soon as
+/// the cursor has been captured. The editor snapshot is already decoded.
+pub enum OpenDocument {
+    Editor(String),
+    File(Box<ReadSnapshot>),
+}
+
+impl OpenDocument {
+    pub fn capture(doc: &DocFile) -> Result<Self, CoreError> {
+        Ok(Self::File(Box::new(doc.capture_source(true)?)))
+    }
+
+    /// The name is for display and file masks only. Never reopen it as a path.
+    /// Consumers publish rows after the scan verifies the original prefix.
+    /// If earlier tabs filled the cap, probe_only stops at the first extra
+    /// match and marks the search truncated without collecting a preview.
+    pub fn scan(
+        self,
+        name: &str,
+        matcher: &FifMatcher,
+        options: &Options,
+        probe_only: bool,
+        send: impl FnMut(Event<'_>) -> Result<(), CoreError>,
+        cancel: impl Fn() -> bool,
+    ) -> Result<FifStats, CoreError> {
+        let mut search = Search {
+            root: PathBuf::new(),
+            probe_only,
+            matcher,
+            options,
+            stats: FifStats::default(),
+            send,
+            cancel,
+        };
+        if search.stopped()
+            || !options.masks.included(name, name)
+            || options.masks.excluded(name, name, false)
+        {
+            return Ok(search.stats);
+        }
+        let size = match &self {
+            Self::Editor(text) => text.len() as u64,
+            Self::File(snapshot) => snapshot.size(),
+        };
+        if size > options.max_file_bytes {
+            search.stats.skipped += 1;
+            search.stats.oversized += 1;
+            return Ok(search.stats);
+        }
+        let limit = MAX_TEXT_BYTES as usize;
+        match self {
+            Self::Editor(text) => {
+                let label = EncodingLabel::Utf8;
+                let reader = RecordReader::new(Cursor::new(text), size, label, 0, limit)?;
+                search.records(reader, name, name, label, 0)?;
+            }
+            Self::File(mut source) => {
+                let reader = source.records(limit)?;
+                search.records(reader, name, name, source.encoding(), source.bom_len())?;
+                if !search.stats.cancelled {
+                    source.verify_source(true)?;
+                }
+            }
+        }
+        Ok(search.stats)
     }
 }
 

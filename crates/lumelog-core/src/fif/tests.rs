@@ -317,3 +317,172 @@ fn malformed_decoding_is_distinct_from_literal_replacement_characters_on_split_l
     let (s, _) = run(dir.path(), &matcher, &Options::default());
     assert_eq!((s.hits, s.invalid_files), (2, 1));
 }
+
+#[test]
+fn open_editor_is_utf8_text_including_empty_rows_and_a_literal_leading_bom() {
+    let contents = "\u{feff}新建\n\n🔋 DTC dtc\nDTCfoo\nDTC".to_owned();
+    let matcher = FifMatcher::with_words("dtc", "literal", false, true).unwrap();
+    let scan_text = |name: &str, limit, max_file_bytes| {
+        let options = Options {
+            masks: Masks::new(&["*.txt".into()], &["old*".into()]).unwrap(),
+            max_hits: limit,
+            max_file_bytes,
+            ..Options::default()
+        };
+        let mut hits = Vec::new();
+        let stats = OpenDocument::Editor(contents.clone())
+            .scan(
+                name,
+                &matcher,
+                &options,
+                false,
+                |event| {
+                    if let Event::Hit(hit) = event {
+                        hits.push((hit.line, hit.column, hit.text));
+                    }
+                    Ok(())
+                },
+                || false,
+            )
+            .unwrap();
+        (stats, hits)
+    };
+    let (stats, hits) = scan_text("未命名.TXT", 10, 1024);
+    assert_eq!(
+        hits,
+        [(3, 4, "🔋 DTC dtc".to_owned()), (5, 1, "DTC".to_owned())]
+    );
+    assert_eq!(stats.bytes, contents.len() as u64);
+    assert_eq!((stats.files, stats.matched_files, stats.hits), (1, 1, 2));
+    assert_eq!(scan_text("other.log", 1, 1024).0.files, 0);
+    assert_eq!(scan_text("old.txt", 1, 1024).0.files, 0);
+    assert!(scan_text("new.txt", 1, 1024).0.truncated);
+    assert_eq!(scan_text("new.txt", 1, 5).0.oversized, 1);
+    let (counts, hits) = scan_text("new.txt", 0, 1024);
+    assert_eq!(counts.hits, 2);
+    assert!(hits.is_empty());
+    let bom = FifMatcher::build("^\u{feff}新建$", "regex", true).unwrap();
+    let stats = OpenDocument::Editor(contents)
+        .scan(
+            "new.txt",
+            &bom,
+            &Options::default(),
+            false,
+            |_| Ok(()),
+            || false,
+        )
+        .unwrap();
+    assert_eq!(stats.hits, 1);
+}
+
+#[test]
+fn open_log_uses_selected_codec_and_exact_boundary_during_append_and_rejects_rotation() {
+    use crate::encoding::EncodingLabel::*;
+    use std::io::Write;
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("trace.log");
+    let matcher = FifMatcher::build("故障$", "regex", true).unwrap();
+    for (i, label) in [Gbk, Gb18030, Utf16Le, Utf16Be, Utf8Bom, Utf8]
+        .into_iter()
+        .enumerate()
+    {
+        let original = encoding::encode_all(label, "OK\r\n车辆 故障").bytes;
+        fs::write(&path, &original).unwrap();
+        let doc = DocFile::open_with_encoding(&path, u64::MAX, label).unwrap();
+        let source = OpenDocument::capture(&doc).unwrap();
+        let extra = encoding::encode_all(label, "解除\n另一项故障\n").bytes;
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(&extra[doc.bom_len()..])
+            .unwrap();
+        let mut hits = Vec::new();
+        let stats = source
+            .scan(
+                "trace.log",
+                &matcher,
+                &Options::default(),
+                false,
+                |event| {
+                    if let Event::Hit(hit) = event {
+                        hits.push((hit.line, hit.column, hit.text, hit.encoding));
+                    }
+                    Ok(())
+                },
+                || false,
+            )
+            .unwrap();
+        assert_eq!(hits, [(2, 4, "车辆 故障".into(), label)]);
+        assert_eq!(stats.bytes, original.len() as u64);
+        let late = OpenDocument::capture(&doc).unwrap();
+        fs::rename(&path, tmp.path().join(format!("trace.{i}"))).unwrap();
+        fs::write(&path, &original).unwrap();
+        assert!(late
+            .scan(
+                "trace.log",
+                &matcher,
+                &Options::default(),
+                false,
+                |_| Ok(()),
+                || false
+            )
+            .is_err());
+    }
+}
+
+#[test]
+fn probe_at_capacity_stops_on_the_first_extra_hit_without_returning_a_row() {
+    let matcher = FifMatcher::build("DTC", "literal", true).unwrap();
+    for (text, truncated, bytes) in [
+        ("DTC\n".to_string() + &"x".repeat(1024 * 1024), true, 4),
+        ("none\n".to_owned(), false, 5),
+    ] {
+        let s = OpenDocument::Editor(text)
+            .scan(
+                "log",
+                &matcher,
+                &Options::default(),
+                true,
+                |_| panic!("unexpected event"),
+                || false,
+            )
+            .unwrap();
+        assert_eq!((s.truncated, s.hits, s.bytes), (truncated, 0, bytes));
+    }
+}
+
+#[test]
+fn open_search_can_stop_mid_record_and_uses_the_same_chunk_boundary_matcher() {
+    use std::cell::Cell;
+    let matcher = FifMatcher::build("fault", "literal", false).unwrap();
+    let contents = "a".repeat(1024 * 1024 - 2) + "FAULT" + &"z".repeat(1024 * 1024);
+    let options = Options::default();
+    for stop in [true, false] {
+        let cancel = Cell::new(false);
+        let stats = OpenDocument::Editor(contents.clone())
+            .scan(
+                "new.txt",
+                &matcher,
+                &options,
+                false,
+                |event| {
+                    match event {
+                        Event::Progress { .. } if stop => cancel.set(true),
+                        Event::Hit(hit) => {
+                            assert!(!stop);
+                            assert_eq!(hit.column, 1024 * 1024 - 1);
+                            assert!(hit.text.contains("FAULT"));
+                        }
+                        _ => {}
+                    }
+                    Ok(())
+                },
+                || cancel.get(),
+            )
+            .unwrap();
+        assert_eq!(stats.cancelled, stop);
+        assert_eq!(stats.hits, u64::from(!stop));
+        assert_eq!(stats.bytes < contents.len() as u64, stop);
+    }
+}

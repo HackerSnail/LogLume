@@ -143,11 +143,12 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
             "在文件中查找…",
             Some("CmdOrCtrl+Shift+H"),
         )?)
-        .item(&mi(app, "menu:fif-next", "下一处目录查找结果", Some("F4"))?)
+        .item(&mi(app, "menu:fif-tabs", "在已打开文档中查找…", None)?)
+        .item(&mi(app, "menu:fif-next", "下一处文件查找结果", Some("F4"))?)
         .item(&mi(
             app,
             "menu:fif-prev",
-            "上一处目录查找结果",
+            "上一处文件查找结果",
             Some("Shift+F4"),
         )?)
         .separator()

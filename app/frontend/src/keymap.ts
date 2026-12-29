@@ -13,6 +13,7 @@ export const ACTION_IDS = [
   "replace-preview",
   "compare",
   "fif",
+  "fif-tabs",
   "fif-next",
   "fif-prev",
   "jump",

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { aiChatStream, canParse, canParseBlf, exportCsv, exportJsonl, parserRun, scriptRun } from "./ipc";
-import { logFind, logFindClose, logFindPage, docMonitorProbe, docTailAppend, monitorAlertValidate, monitorAlertScan, docOpen, recentCatalog, recentPin, recentRemove, recentClear, docLinesAt, fifRun, type FifRequest, filterRun, exportLines, type QueryRequest, type QueryBatch, docSelectionExport, docSelectionText, docLinePage, loadAllText, loadWindow, ocrImage, type ChunkPayload, type OcrProgress } from "./ipc";
+import { logFind, logFindClose, logFindPage, docMonitorProbe, docTailAppend, monitorAlertValidate, monitorAlertScan, docOpen, recentCatalog, recentPin, recentRemove, recentClear, docLinesAt, fifDocument, fifRun, type FifRequest, filterRun, exportLines, type QueryRequest, type QueryBatch, docSelectionExport, docSelectionText, docLinePage, loadAllText, loadWindow, ocrImage, type ChunkPayload, type OcrProgress } from "./ipc";
 
 const ipc = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({
@@ -313,6 +313,19 @@ describe("directory search IPC", () => {
     root: "C:\\logs", pattern: "DTC", mode: "literal", word: true, caseSensitive: false, recursive: true,
     hiddenDirs: false, include: "*.log", exclude: "cache", maxHits: 10000,
   };
+  it("sends one open tab and a genuinely empty editor independently from its search settings", async () => {
+    const document = { docId: 27, name: "same.log", input: { revision: 3, encoding: "GBK", text: "" } };
+    const q = { ...request, root: "" };
+    ipc.invoke.mockImplementationOnce(async (name, args) => {
+      expect(name).toBe("fif_run");
+      expect(args.request).toBe(q);
+      expect(args.document).toEqual(document);
+      return { batches: 0, cancelled: false };
+    });
+    const result = await fifDocument(q, document, vi.fn(), vi.fn(), new AbortController().signal);
+    expect(result.cancelled).toBe(false);
+  });
+
   it("waits for the last group after the command resolves and rejects gaps", async () => {
     vi.useFakeTimers();
     const batch = vi.fn();
