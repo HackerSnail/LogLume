@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-29 — 按选区处理整行，排序去重后保留末尾换行、光标和书签
+
+**Files:** `app/frontend/src/{editor,editorops,line-edit,editor.test,line-edit.test}.ts`、`README.md`、`docs/features.md`。
+**Why:** 行操作曾只处理主选区，选到下一行开头会多改一行，末尾换行也会被当作空行参与排序。按相邻行分组并保持分离选区独立，去重后的光标和书签跟随保留行，空块连同分隔符一起删除。一次撤销还原原文、方向和书签。
+**验证:** `npm --prefix app/frontend test -- src/line-edit.test.ts src/editor.test.ts src/editorops.test.ts src/editortools.test.ts` 76 通过，含 300 组随机行变换对照。`vitest run --maxWorkers=3 --minWorkers=1` 809 通过，`npm --prefix app/frontend run build` 通过。Windows WebView2 实测反向选区、两组独立去重、撤销以及 15 万行打散后排序，核对光标、首尾行和末尾换行。
+
 ## 2026-12-29 — 按需加载 Git 检查器，保留日志滚动时的输入并按路径找最近一次修改
 
 **Files:** `app/src-tauri/src/{commands,gitinfo}.rs`、`app/frontend/src/{main,inspector-git,inspector-git.test,gitpanel,gitpanel.test,ipc}.ts`、`styles.css`、`README.md`、`docs/features.md`。

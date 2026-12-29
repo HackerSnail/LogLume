@@ -1,5 +1,5 @@
 // Line/case transforms for the editor parity commands (Plan 27) — pure and
-// DOM-free so every rule is unit-testable. `transformLines` in editor.ts turns
+// DOM-free so every rule is unit-testable. `lineEdit` in line-edit.ts turns
 // these into a single undoable dispatch over the selection's line range.
 
 export type LineOp =
@@ -13,37 +13,72 @@ export type LineOp =
   | "drop-empty"
   | "join";
 
-/** Apply one line operation; input lines are NOT mutated. */
-export function applyLineOp(lines: string[], op: LineOp): string[] {
+/** Track the new zero-based row for each source row. A null map means
+ * positions did not change. A negative entry means the row was removed. */
+export interface RowTransform {
+  lines: string[];
+  targets: Int32Array | null;
+}
+
+export function transformRows(lines: string[], op: LineOp): RowTransform {
   switch (op) {
     case "sort-asc":
-      return [...lines].sort((a, b) => a.localeCompare(b));
-    case "sort-desc":
-      return [...lines].sort((a, b) => b.localeCompare(a));
-    case "dedupe": {
-      const seen = new Set<string>();
-      const out: string[] = [];
-      for (const l of lines) {
-        if (!seen.has(l)) {
-          seen.add(l);
-          out.push(l);
-        }
+    case "sort-desc": {
+      const order = new Uint32Array(lines.length);
+      for (let i = 0; i < order.length; i++) order[i] = i;
+      const direction = op === "sort-asc" ? 1 : -1;
+      const compare = new Intl.Collator().compare;
+      order.sort((a, b) => direction * compare(lines[a], lines[b]));
+      const targets = new Int32Array(order.length);
+      const sorted = new Array<string>(order.length);
+      for (let i = 0; i < order.length; i++) {
+        targets[order[i]] = i;
+        sorted[i] = lines[order[i]];
       }
-      return out;
+      return { lines: sorted, targets };
     }
-    case "reverse":
-      return [...lines].reverse();
+    case "dedupe": {
+      const first = new Map<string, number>();
+      const targets = new Int32Array(lines.length);
+      const out: string[] = [];
+      lines.forEach((line, i) => {
+        let n = first.get(line);
+        if (n === undefined) {
+          n = out.length;
+          first.set(line, n);
+          out.push(line);
+        }
+        targets[i] = n;
+      });
+      return { lines: out, targets };
+    }
+    case "reverse": {
+      const targets = new Int32Array(lines.length);
+      for (let i = 0; i < lines.length; i++) targets[i] = lines.length - 1 - i;
+      return { lines: [...lines].reverse(), targets };
+    }
     case "upper":
-      return lines.map((l) => l.toUpperCase());
+      return { lines: lines.map(l => l.toUpperCase()), targets: null };
     case "lower":
-      return lines.map((l) => l.toLowerCase());
+      return { lines: lines.map(l => l.toLowerCase()), targets: null };
     case "trim":
-      return lines.map((l) => l.trim());
-    case "drop-empty":
-      return lines.filter((l) => l.trim() !== "");
+      return { lines: lines.map(l => l.trim()), targets: null };
+    case "drop-empty": {
+      const targets = new Int32Array(lines.length);
+      const out: string[] = [];
+      lines.forEach((line, i) => {
+        targets[i] = line.trim() ? out.length : -1;
+        if (targets[i] >= 0) out.push(line);
+      });
+      return { lines: out, targets };
+    }
     case "join":
-      return [lines.map((l) => l.trim()).filter((l) => l !== "").join(" ")];
+      return { lines: [lines.map(l => l.trim()).filter(Boolean).join(" ")], targets: new Int32Array(lines.length) };
   }
+}
+
+export function applyLineOp(lines: string[], op: LineOp): string[] {
+  return transformRows(lines, op).lines;
 }
 
 /** Editor font size bounds (Plan 27 zoom); N++-like ±1px steps. */

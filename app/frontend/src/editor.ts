@@ -38,6 +38,8 @@ import {
   deleteGroupForward,
   history,
   historyKeymap,
+  invertedEffects,
+  isolateHistory,
   indentWithTab,
   selectCharLeft,
   selectCharRight,
@@ -70,7 +72,6 @@ import { editorNavigation, type EditorNavigation } from "./editor-navigation";
 import { BOOKMARKS_PER_DOC_MAX, cleanBookmarks } from "./bookmarks-store";
 import { autoModeId, autoModeIdForPath, resolveLanguage, type ModeId } from "./language";
 import {
-  applyLineOp,
   bookmarkNext,
   bookmarkPrev,
   bookmarkToggle,
@@ -78,6 +79,7 @@ import {
   FONT_BASE,
   type LineOp,
 } from "./editorops";
+import { inverseRows, lineEdit, mapRowPosition, type RowMove } from "./line-edit";
 import {
   classifyMove,
   extractMacroOps,
@@ -141,6 +143,28 @@ function spotToRange(state: EditorState, spot: CursorSpot): { from: number; to: 
 
 /** Sorted char-offset anchors; follows edits via change mapping. */
 const setBookmarks = StateEffect.define<readonly number[]>();
+interface RowHistory {
+  moves: readonly RowMove[];
+  expected?: readonly number[];
+  restore?: readonly number[];
+}
+const moveBookmarks = StateEffect.define<RowHistory>();
+
+/** A dedupe, join or removal can collapse multiple anchors. Recover their
+ * exact offsets on undo, but keep later manual bookmark changes authoritative. */
+function movedAnchors(tr: Transaction, prev: readonly number[], effect: RowHistory): readonly number[] {
+  const { moves, expected, restore } = effect;
+  if (expected && restore && expected.length === prev.length && expected.every((v, i) => prev[i] === v)) {
+    return restore;
+  }
+  const next = new Set<number>();
+  for (const pos of prev) {
+    const target = mapRowPosition(tr.startState.doc, tr.newDoc, moves, pos);
+    if (target != null) next.add(target);
+  }
+  return [...next].sort((a, b) => a - b);
+}
+
 interface BookmarkAnchors {
   anchors: readonly number[];
   starts: ReadonlySet<number>;
@@ -149,15 +173,25 @@ const bookmarksPos = StateField.define<BookmarkAnchors>({
   create: () => ({ anchors: [], starts: new Set() }),
   update(value, tr) {
     const replacement = tr.effects.find((effect) => effect.is(setBookmarks));
-    if (!replacement && (!tr.docChanged || !value.anchors.length)) return value;
+    const move = tr.effects.find((effect) => effect.is(moveBookmarks));
+    if (!replacement && !move && (!tr.docChanged || !value.anchors.length)) return value;
     // Keep the original character as the anchor. If a prefix is typed and
     // Enter follows in a separate transaction, the bookmark follows the text.
     // Two anchors on a joined line draw one marker but can split again on undo.
-    const anchors = replacement?.value ?? [...new Set(value.anchors.map(p => tr.changes.mapPos(p, 1)))];
+    const anchors = replacement?.value ?? (move ? movedAnchors(tr, value.anchors, move.value)
+      : [...new Set(value.anchors.map(p => tr.changes.mapPos(p, 1)))]);
     const starts = new Set<number>();
     for (const p of anchors) starts.add(tr.newDoc.lineAt(p).from);
     return { anchors, starts };
   },
+});
+const rowHistory = invertedEffects.of(tr => {
+  const move = tr.effects.find(e => e.is(moveBookmarks));
+  if (!move) return [];
+  const restore = tr.startState.field(bookmarksPos).anchors;
+  return [moveBookmarks.of({
+    moves: inverseRows(move.value.moves), expected: movedAnchors(tr, restore, move.value), restore,
+  })];
 });
 const bookmarkDeco = EditorView.decorations.compute([bookmarksPos], (state) => {
   const bms = [...state.field(bookmarksPos).starts];
@@ -873,16 +907,13 @@ function applyMultiEdit(view: EditorView, edits: readonly RelativeEdit[]): void 
 
 /** One named line operation over the selection's line range (Plan 27 semantics). */
 function applyLineOpToView(view: EditorView, op: LineOp): void {
-  const { state } = view;
-  const sel = state.selection.main;
-  // Empty selection → the whole document; otherwise the covered lines.
-  const a = sel.empty ? 1 : state.doc.lineAt(sel.from).number;
-  const b = sel.empty ? state.doc.lines : state.doc.lineAt(sel.to).number;
-  const lines: string[] = [];
-  for (let n = a; n <= b; n++) lines.push(state.doc.line(n).text);
-  const out = applyLineOp(lines, op);
+  if (view.state.readOnly) return;
+  const plan = lineEdit(view.state, op);
+  if (!plan) return;
   view.dispatch({
-    changes: { from: state.doc.line(a).from, to: state.doc.line(b).to, insert: out.join("\n") },
+    changes: plan.changes, selection: plan.selection,
+    effects: moveBookmarks.of({ moves: plan.moves }),
+    userEvent: "input.lines", annotations: isolateHistory.of("full"),
   });
 }
 
@@ -940,6 +971,7 @@ function buildState(
       lineNumbers(),
       highlightActiveLine(),
       history(),
+      rowHistory,
       foldGutter(),
       drawSelection(),
       indentOnInput(),

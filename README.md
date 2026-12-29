@@ -56,6 +56,7 @@ VS Code 功能全，但启动和内存开销大，打开 GB 级日志容易把�
 * **本地图片转文字**可从工控工具或命令面板打开。Windows 使用系统 OCR，macOS 10.15 起可用 Vision，自动模式在系统引擎不可用或未识别出文字时尝试本机的 PP-ONNX 离线组件。点击原图定位识别格，核对低置信度和类型异常，勾选行列后复制，或新建 TSV、CSV、对齐文本和普通文本文档。
 * **检索与导出**：行过滤与高亮、时序筛选、目录级「在文件中查找」、替换预览、筛选片段导出、CSV / TSV 分隔表格视图。
 * **编辑体验**：CodeMirror 6 语法高亮（数十种语言）、正则查找替换、行操作与格式化、书签、宏录制与自定义快捷键、命令面板（`Ctrl+Shift+P`）。
+  右键「行操作」或从命令面板执行排序、去重、反转等。单光标处理整篇，多个光标或选区只处理触及的行。连续行一起处理，隔开的片段各自排序或去重。书签跟随原文，末尾换行保留，Ctrl+Z 一次撤销所有片段。
 * **Git 与扩展能力**：Git 状态 / 提交 / 分支 / 远端 / 冲突面板、QuickJS 逐行脚本、WASM 解析插件。
   右侧「文档信息 → Git」支持按路径和状态筛选，每页 60 项。部分暂存的文件可分别查看已暂存、未暂存和相对 HEAD 的总差异。点提交再点文件，可核对这次提交与第一父提交的差异，返回时保留文件列表页码。「复制预览」只复制预览中的补丁文本。二进制内容及超过 4 MiB 的版本会跳过，预览最多 4,000 行或 512 KiB，遇到超过 32 KiB 的行时提前停止。
   **提交范围**由提交框上方的选项决定。有暂存内容时默认只提交暂存区，保留后续改动。没有暂存内容时使用「暂存并提交全部」，包含仓库中未被忽略的未跟踪文件。筛选不缩小提交范围。提交前请先保存需要纳入的编辑，核对范围后点击按钮或按 Ctrl+Enter。
@@ -358,6 +359,7 @@ The full feature list is in [docs/features.md](docs/features.md), design notes i
 * **Offline OCR** uses the Windows OCR engine or Apple Vision on macOS 10.15 and later. Auto mode tries the local PP-ONNX component if system recognition fails or finds no text. Review recognized cells alongside the source image, flag suspicious numeric values, and extract selected rows and columns as TSV, CSV or text.
 * **Search and export**: line filtering and highlighting, time-range filtering, directory-level Find in Files, replace preview, filtered-snippet export, and CSV / TSV delimited table views.
 * **Editing**: CodeMirror 6 highlighting for dozens of languages, regex find & replace, line operations and formatters, bookmarks, macro recording with custom shortcuts, and a command palette (`Ctrl+Shift+P`).
+  Use the line operations menu or command palette to sort, deduplicate or reverse lines. A single caret targets the whole document. Multiple carets or selections target only the touched lines, with each contiguous block processed separately. Bookmarks follow their rows, the final line break stays in place and one undo restores all blocks.
 * **Git and extensions**: Git status / commit / branch / remote / conflict panels, QuickJS per-line scripts, and WASM parser plugins.
   Filter changed paths by name or status in the Git inspector, 60 per page. For partially staged files, compare staged changes, later edits or the combined diff against HEAD. Select a commit and a file to compare it with the first parent, then return to the same file page. Copy Preview copies the displayed patch text. The preview skips binary content and versions over 4 MiB. It stops at 4,000 lines, 512 KiB or a line over 32 KiB.
   **Commit scope** defaults to the index when anything is staged. Otherwise the form offers to stage and commit all changes, including untracked files outside ignore rules. Filters only affect the list. Save the edits you intend to include and review the scope before clicking Commit or pressing Ctrl+Enter.

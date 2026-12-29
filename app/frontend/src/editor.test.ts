@@ -150,6 +150,98 @@ describe("EditorHandle parity commands (Plan 27)", () => {
     handle.destroy();
   });
 
+  it("keeps the final separator out of sorting and moves the cursor and marks with their rows", async () => {
+    const h = await mount("txt");
+    h.replaceText("c\nb\na\nb\n", [1, 4, 5]);
+    h.view.dispatch({ selection: { anchor: 1 } });
+    h.lineOp("sort-asc");
+    expect(h.getText()).toBe("a\nb\nb\nc\n");
+    expect(h.bookmarkLines()).toEqual([3, 4, 5]);
+    expect(h.view.state.selection.main.head).toBe(7);
+    expect(undo(h.view)).toBe(true);
+    expect(h.getText()).toBe("c\nb\na\nb\n");
+    expect(h.bookmarkLines()).toEqual([1, 4, 5]);
+    expect(redo(h.view)).toBe(true);
+    expect(h.bookmarkLines()).toEqual([3, 4, 5]);
+    h.toggleBookmark(1);
+    undo(h.view);
+    expect(h.bookmarkLines()).toEqual([1, 3, 4, 5]);
+    h.destroy();
+  });
+
+  it("excludes a selection ending at the next line start and keeps the selection backwards", async () => {
+    const h = await mount("txt");
+    h.replaceText("zero\nb\na\n untouched \n");
+    h.view.dispatch({ selection: { anchor: 9, head: 5 } });
+    h.lineOp("reverse");
+    expect(h.getText()).toBe("zero\na\nb\n untouched \n");
+    expect(h.view.state.selection.main.anchor).toBe(9);
+    expect(h.view.state.selection.main.head).toBe(5);
+    const before = h.snapshot();
+    h.lineOp("trim");
+    expect(h.unchanged(before)).toBe(true);
+    h.lineOp("upper");
+    expect(h.getText()).toBe("zero\nA\nB\n untouched \n");
+    h.destroy();
+  });
+
+  it("applies distinct selected blocks in one undo and restores collapsed bookmarks", async () => {
+    const h = await mount("txt");
+    h.replaceText("a\na\nsep\nb\nb\nc\n", [1, 2, 3, 5, 6]);
+    const selection = EditorSelection.create([
+      EditorSelection.range(0, 4), EditorSelection.range(12, 8),
+    ], 1);
+    h.view.dispatch({ selection });
+    h.lineOp("dedupe");
+    expect(h.getText()).toBe("a\nsep\nb\nc\n");
+    expect(h.bookmarkLines()).toEqual([1, 2, 3, 4]);
+    expect(h.view.state.selection.mainIndex).toBe(1);
+    expect(h.view.state.selection.ranges.map(r => [r.anchor, r.head])).toEqual([[0, 2], [8, 6]]);
+    undo(h.view);
+    expect(h.getText()).toBe("a\na\nsep\nb\nb\nc\n");
+    expect(h.view.state.selection.eq(selection)).toBe(true);
+    expect(h.bookmarkLines()).toEqual([1, 2, 3, 5, 6]);
+    redo(h.view);
+    expect(h.bookmarkLines()).toEqual([1, 2, 3, 4]);
+    h.destroy();
+  });
+
+  it("deletes a fully empty selected block, including at an unterminated EOF", async () => {
+    const h = await mount("txt");
+    h.replaceText("keep\n  \nnext\n  ", [1, 2, 3, 4]);
+    h.view.dispatch({ selection: EditorSelection.create([EditorSelection.range(5, 8), EditorSelection.range(13, 15)]) });
+    h.lineOp("drop-empty");
+    expect(h.getText()).toBe("keep\nnext");
+    expect(h.bookmarkLines()).toEqual([1, 2]);
+    undo(h.view);
+    expect(h.getText()).toBe("keep\n  \nnext\n  ");
+    expect(h.bookmarkLines()).toEqual([1, 2, 3, 4]);
+    h.destroy();
+  });
+
+  it("edits only the lines with carets, coalesces same-line carets and skips the EOF position", async () => {
+    const h = await mount("txt");
+    h.replaceText("aB\nMiXeD\ncd\n", [1, 3]);
+    h.view.dispatch({ selection: EditorSelection.create([0, 1, 10, 12].map(p => EditorSelection.cursor(p)), 2) });
+    h.lineOp("upper");
+    expect(h.getText()).toBe("AB\nMiXeD\nCD\n");
+    expect(h.view.state.selection.ranges.map(r => r.head)).toEqual([0, 1, 10, 12]);
+    expect(h.view.state.selection.mainIndex).toBe(2);
+    expect(h.bookmarkLines()).toEqual([1, 3]);
+    h.destroy();
+  });
+
+  it("does not add undo entries or reset selection for operations with no change", async () => {
+    const h = await mount("txt");
+    h.view.dispatch({ selection: { anchor: 1 } });
+    h.lineOp("trim");
+    h.lineOp("dedupe");
+    expect(h.view.state.selection.main.head).toBe(1);
+    expect(h.isDirty()).toBe(false);
+    expect(undo(h.view)).toBe(false);
+    h.destroy();
+  });
+
   it("toggles word wrap", async () => {
     const handle = await mount("txt");
     expect(handle.isWrap()).toBe(false);
