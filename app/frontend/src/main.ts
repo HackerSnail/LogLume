@@ -4418,6 +4418,8 @@ function handleExternalEvent(e: ExternalEvent): void {
 
 /** Non-blocking bar for a dirty doc whose file changed on disk. */
 function showExtBar(docId: number, path: string): void {
+  // Repeated notifications must not replace a focused action mid-click.
+  if (extBarDocId === docId && extBarEl?.isConnected && modifiedDocs.get(docId) === path) return;
   modifiedDocs.set(docId, path);
   if (tabs.active()?.info.docId !== docId) return;
   if (extBarDocId !== null) hideExtBar(extBarDocId);
@@ -4433,6 +4435,7 @@ function showExtBar(docId: number, path: string): void {
   const keepBtn = mkBtn("保留我的修改", "黄点保留，保存时再决定", () => {
     modifiedDocs.delete(docId);
     hideExtBar(docId);
+    if (tabs.active()?.info.docId === docId) editors.get(docId)?.focus();
   });
   box.append(label, reloadBtn, keepBtn);
   document.body.append(box);

@@ -3,18 +3,18 @@
 //! watches, and the runtime watcher + 500 ms quiet-window debounce thread that
 //! turns `notify` events into `ExternalEvent`s for the front end.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager};
 
-use crate::state::AppDocs;
+use crate::state::{AppDocs, DocSnapshot};
 
 /// What a watched path's on-disk state means for an open document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -25,8 +25,7 @@ pub enum ExternalKind {
 }
 
 /// `disk` is the current on-disk `(size, mtime)`; `snapshot` is the document's
-/// recorded pair. Equal -> our own save (or no real change): ignore. Missing ->
-/// the file disappeared. Anything else is an external modification.
+/// recorded pair. Equal metadata still needs an identity and content check.
 pub fn classify(
     disk: Option<(u64, SystemTime)>,
     snapshot: (u64, SystemTime),
@@ -44,6 +43,7 @@ pub fn classify(
 pub struct WatchRegistry {
     dirs: HashMap<PathBuf, u32>,
     paths: HashMap<PathBuf, u32>,
+    events: HashMap<PathBuf, Vec<PathBuf>>,
 }
 
 impl WatchRegistry {
@@ -54,6 +54,10 @@ impl WatchRegistry {
         if *n > 1 {
             return None; // same file already open: only bump its count
         }
+        self.events
+            .entry(event_key(path))
+            .or_default()
+            .push(path.to_owned());
         let dir = parent_dir(path);
         let d = self.dirs.entry(dir.clone()).or_insert(0);
         *d += 1;
@@ -78,6 +82,13 @@ impl WatchRegistry {
             }
             None => return None,
         }
+        let key = event_key(path);
+        if let Some(paths) = self.events.get_mut(&key) {
+            paths.retain(|p| p != path);
+            if paths.is_empty() {
+                self.events.remove(&key);
+            }
+        }
         match self.dirs.get_mut(&dir) {
             Some(n) if *n > 1 => {
                 *n -= 1;
@@ -95,9 +106,75 @@ impl WatchRegistry {
         self.paths.contains_key(path)
     }
 
+    fn event_paths(&self, path: &Path) -> &[PathBuf] {
+        self.events
+            .get(&event_key(path))
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
     /// Directories currently watched (used to replay them into a new watcher).
     pub fn dirs(&self) -> Vec<PathBuf> {
         self.dirs.keys().cloned().collect()
+    }
+}
+
+/// Events may arrive with an absolute or differently cased spelling. Keep
+/// the spelling used by the open tab for the IPC notification, including
+/// after removal when canonicalize would fail.
+fn event_key(path: &Path) -> PathBuf {
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+    #[cfg(windows)]
+    {
+        let text = path.to_string_lossy().replace('/', "\\").to_lowercase();
+        if let Some(unc) = text.strip_prefix(r"\\?\unc\") {
+            return PathBuf::from(format!(r"\\{unc}"));
+        }
+        PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(&text))
+    }
+    #[cfg(not(windows))]
+    path
+}
+
+/// Reading the source to verify a notification must not schedule another
+/// verification on systems that report read-open or access-time events.
+fn may_change_file(kind: notify::EventKind) -> bool {
+    use notify::event::{AccessKind, AccessMode, MetadataKind, ModifyKind};
+    use notify::EventKind::{Access, Modify};
+    match kind {
+        Access(AccessKind::Close(AccessMode::Write)) => true,
+        Access(_) | Modify(ModifyKind::Metadata(MetadataKind::AccessTime)) => false,
+        _ => true,
+    }
+}
+
+#[derive(Default)]
+struct Pending {
+    // Absolute cap stops a continuously appended log from waiting forever.
+    paths: HashMap<PathBuf, (Instant, Instant)>,
+}
+
+impl Pending {
+    fn queue(&mut self, path: PathBuf, now: Instant) {
+        let (limit, due) = self.paths.entry(path).or_insert((now + MAX_DELAY, now));
+        *due = (*limit).min(now + DEBOUNCE);
+    }
+
+    fn earliest(&self) -> Option<Instant> {
+        self.paths.values().map(|(_, due)| *due).min()
+    }
+
+    fn ready(&mut self, now: Instant) -> Vec<PathBuf> {
+        let mut ready = Vec::new();
+        self.paths.retain(|path, (_, due)| {
+            if *due > now {
+                true
+            } else {
+                ready.push(path.clone());
+                false
+            }
+        });
+        ready
     }
 }
 
@@ -127,12 +204,13 @@ pub struct WatchStatus {
 
 /// Debounce window: emit only after this much quiet.
 const DEBOUNCE: Duration = Duration::from_millis(500);
+const MAX_DELAY: Duration = Duration::from_secs(2);
 
 #[derive(Default)]
 struct Inner {
     registry: WatchRegistry,
     channel: Option<Channel<ExternalEvent>>,
-    pending: HashSet<PathBuf>,
+    pending: Pending,
     degraded: Option<String>,
     stop: bool,
 }
@@ -182,12 +260,19 @@ impl AppWatch {
                 let shared = self.shared.clone();
                 let handler = move |res: notify::Result<notify::Event>| {
                     let Ok(ev) = res else { return };
+                    if !may_change_file(ev.kind) {
+                        return;
+                    }
                     let (lock, cv) = &*shared;
                     let mut g = lock.lock().unwrap_or_else(|p| p.into_inner());
                     let mut any = false;
+                    let now = Instant::now();
+                    let Inner {
+                        registry, pending, ..
+                    } = &mut *g;
                     for p in ev.paths {
-                        if g.registry.tracked(&p) {
-                            g.pending.insert(p);
+                        for path in registry.event_paths(&p) {
+                            pending.queue(path.clone(), now);
                             any = true;
                         }
                     }
@@ -247,7 +332,11 @@ impl AppWatch {
     pub fn unwatch_path(&self, path: &Path) {
         let dir = {
             let mut inner = self.inner();
-            inner.registry.unwatch(path)
+            let dir = inner.registry.unwatch(path);
+            if !inner.registry.tracked(path) {
+                inner.pending.paths.remove(path);
+            }
+            dir
         };
         let Some(dir) = dir else { return };
         let mut slot = self.watcher.lock().unwrap_or_else(|p| p.into_inner());
@@ -273,56 +362,66 @@ impl AppWatch {
     }
 }
 
-/// Wait for pending events, then for 500 ms of silence, then classify each path
-/// against the open docs' `(size, mtime)` and emit one event per path.
+fn check_snapshot(state: &AppDocs, mut snap: DocSnapshot) -> Option<ExternalKind> {
+    let kind = match classify(snap.disk, snap.loaded) {
+        Some(kind) => kind,
+        None => {
+            if snap
+                .source
+                .as_mut()
+                .is_some_and(|s| s.verify_indexed_contents().is_ok())
+            {
+                return None;
+            }
+            ExternalKind::Changed
+        }
+    };
+    let arc = state.get(snap.id)?;
+    let doc = arc.lock().unwrap_or_else(|p| p.into_inner());
+    (doc.revision() == snap.revision).then_some(kind)
+}
+
+fn change_for_path(state: &AppDocs, path: &Path) -> Option<ExternalKind> {
+    let mut kind = None;
+    for snapshot in state.snapshot_for_path(path) {
+        match check_snapshot(state, snapshot) {
+            Some(ExternalKind::Removed) => return Some(ExternalKind::Removed),
+            Some(changed) => kind = Some(changed),
+            None => {}
+        }
+    }
+    kind
+}
+
+/// Each path has a separate deadline. An active log must not postpone
+/// delivery of a quiet editor buffer's changes.
 fn debounce_loop(app: AppHandle, shared: Arc<(Mutex<Inner>, Condvar)>) {
     let (lock, cv) = &*shared;
     loop {
         let (batch, channel) = {
             let mut inner = lock.lock().unwrap_or_else(|p| p.into_inner());
-            while inner.pending.is_empty() && !inner.stop {
-                inner = cv.wait(inner).unwrap_or_else(|p| p.into_inner());
-            }
-            if inner.stop {
-                return;
-            }
-            // Re-armed by every new event: only a full quiet window flushes.
             loop {
-                let (guard, timeout) = cv
-                    .wait_timeout(inner, DEBOUNCE)
-                    .unwrap_or_else(|p| p.into_inner());
-                inner = guard;
                 if inner.stop {
                     return;
                 }
-                if timeout.timed_out() {
-                    break;
+                let Some(due) = inner.pending.earliest() else {
+                    inner = cv.wait(inner).unwrap_or_else(|p| p.into_inner());
+                    continue;
+                };
+                let now = Instant::now();
+                if now >= due {
+                    break (inner.pending.ready(now), inner.channel.clone());
                 }
+                let (guard, _) = cv
+                    .wait_timeout(inner, due.duration_since(now))
+                    .unwrap_or_else(|p| p.into_inner());
+                inner = guard;
             }
-            let batch: Vec<PathBuf> = inner.pending.drain().collect();
-            (batch, inner.channel.clone())
         };
         let Some(ch) = channel else { continue };
         let state = app.state::<AppDocs>();
         for path in batch {
-            let snaps = state.snapshot_for_path(&path);
-            if snaps.is_empty() {
-                continue;
-            }
-            let mut kind: Option<ExternalKind> = None;
-            for (_id, snap, disk) in snaps {
-                match classify(disk, snap) {
-                    Some(ExternalKind::Removed) => {
-                        kind = Some(ExternalKind::Removed);
-                        break;
-                    }
-                    Some(_) => {
-                        kind.get_or_insert(ExternalKind::Changed);
-                    }
-                    None => {}
-                }
-            }
-            if let Some(kind) = kind {
+            if let Some(kind) = change_for_path(&state, &path) {
                 let _ = ch.send(ExternalEvent {
                     path: path.to_string_lossy().to_string(),
                     kind,
@@ -348,8 +447,14 @@ mod tests {
 
     #[test]
     fn classify_size_or_mtime_changed() {
-        assert_eq!(classify(Some((11, t(5))), (10, t(5))), Some(ExternalKind::Changed));
-        assert_eq!(classify(Some((10, t(6))), (10, t(5))), Some(ExternalKind::Changed));
+        assert_eq!(
+            classify(Some((11, t(5))), (10, t(5))),
+            Some(ExternalKind::Changed)
+        );
+        assert_eq!(
+            classify(Some((10, t(6))), (10, t(5))),
+            Some(ExternalKind::Changed)
+        );
     }
 
     #[test]
@@ -358,10 +463,143 @@ mod tests {
     }
 
     #[test]
+    fn events_for_one_log_cannot_keep_a_quiet_file_waiting() {
+        let mut pending = Pending::default();
+        let start = Instant::now();
+        let quiet = PathBuf::from("note.txt");
+        let busy = PathBuf::from("tail.log");
+        pending.queue(quiet.clone(), start);
+        pending.queue(busy.clone(), start);
+        pending.queue(busy.clone(), start + Duration::from_millis(400));
+        assert_eq!(pending.earliest(), Some(start + DEBOUNCE));
+        assert!(pending.ready(start + Duration::from_millis(499)).is_empty());
+        assert_eq!(pending.ready(start + DEBOUNCE), vec![quiet]);
+        for ms in [800, 1200, 1600, 1900] {
+            pending.queue(busy.clone(), start + Duration::from_millis(ms));
+        }
+        assert_eq!(pending.earliest(), Some(start + MAX_DELAY));
+        assert_eq!(pending.ready(start + MAX_DELAY), vec![busy.clone()]);
+        assert_eq!(pending.earliest(), None);
+        pending.queue(busy, start + MAX_DELAY);
+        assert_eq!(pending.earliest(), Some(start + MAX_DELAY + DEBOUNCE));
+    }
+
+    #[test]
+    fn ignores_own_reads_and_maps_absolute_events_back_to_open_spelling() {
+        use notify::event::{AccessKind, AccessMode, MetadataKind, ModifyKind};
+        use notify::EventKind::{Access, Modify};
+        assert!(!may_change_file(Access(AccessKind::Read)));
+        assert!(!may_change_file(Access(AccessKind::Close(
+            AccessMode::Read
+        ))));
+        assert!(!may_change_file(Modify(ModifyKind::Metadata(
+            MetadataKind::AccessTime
+        ))));
+        assert!(may_change_file(Access(AccessKind::Close(
+            AccessMode::Write
+        ))));
+        assert!(may_change_file(Modify(ModifyKind::Any)));
+        let mut registry = WatchRegistry::default();
+        let original = PathBuf::from("note-甲.txt");
+        let absolute = std::path::absolute(&original).unwrap();
+        registry.watch(&original);
+        registry.watch(&original);
+        registry.unwatch(&original);
+        assert_eq!(
+            registry.event_paths(&absolute),
+            std::slice::from_ref(&original)
+        );
+        #[cfg(windows)]
+        {
+            let case = PathBuf::from(absolute.to_string_lossy().to_uppercase());
+            assert_eq!(registry.event_paths(&case), std::slice::from_ref(&original));
+            assert_eq!(
+                event_key(Path::new(r"\\?\C:\Work\A.txt")),
+                event_key(Path::new("c:/work/a.txt"))
+            );
+            assert_eq!(
+                event_key(Path::new(r"\\?\UNC\Host\A.txt")),
+                event_key(Path::new(r"\\host\a.txt"))
+            );
+        }
+        registry.unwatch(&original);
+        assert!(registry.event_paths(&absolute).is_empty());
+    }
+
+    #[test]
+    fn rechecks_middle_bytes_on_notifications_with_restored_times_and_drops_stale_results() {
+        use lumelog_core::doc::DocFile;
+        use std::fs;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("note.txt");
+        let mut data = vec![b'a'; 400_000];
+        fs::write(&path, &data).unwrap();
+        let state = AppDocs::default();
+        let doc = DocFile::open(&path, u64::MAX).unwrap();
+        let time = doc.mtime();
+        let rev = doc.revision();
+        let id = state.insert(doc);
+        assert_eq!(change_for_path(&state, &path), None);
+        let waiting = state.snapshot_for_path(&path).pop().unwrap();
+        data[200_000] = b'b';
+        fs::write(&path, &data).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+        assert_eq!(change_for_path(&state, &path), Some(ExternalKind::Changed));
+        assert!(state.replace(id, rev, DocFile::open(&path, u64::MAX).unwrap()));
+        assert_eq!(check_snapshot(&state, waiting), None);
+        assert_eq!(change_for_path(&state, &path), None);
+
+        // A replacement with identical bytes still leaves the editor bound
+        // to the wrong handle. A save would otherwise report a conflict.
+        fs::rename(&path, dir.path().join("old")).unwrap();
+        assert_eq!(change_for_path(&state, &path), Some(ExternalKind::Removed));
+        fs::write(&path, &data).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+        assert_eq!(change_for_path(&state, &path), Some(ExternalKind::Changed));
+        let waiting = state.snapshot_for_path(&path).pop().unwrap();
+        assert!(state.remove(id));
+        assert_eq!(check_snapshot(&state, waiting), None);
+        assert_eq!(change_for_path(&state, &path), None);
+    }
+
+    #[test]
+    fn queued_notifications_are_dropped_only_on_the_last_close() {
+        let watch = AppWatch::default();
+        let path = Path::new("a.txt");
+        watch.watch_path(path);
+        watch.watch_path(path);
+        watch
+            .inner()
+            .pending
+            .queue(path.to_path_buf(), Instant::now());
+        watch.unwatch_path(path);
+        assert!(watch.inner().pending.earliest().is_some());
+        watch.unwatch_path(path);
+        assert!(watch.inner().pending.earliest().is_none());
+    }
+
+    #[test]
     fn registry_same_dir_once() {
         let mut r = WatchRegistry::default();
-        assert_eq!(r.watch(Path::new("/logs/a.log")), Some(PathBuf::from("/logs")));
-        assert_eq!(r.watch(Path::new("/logs/b.log")), None, "dir already watched");
+        assert_eq!(
+            r.watch(Path::new("/logs/a.log")),
+            Some(PathBuf::from("/logs"))
+        );
+        assert_eq!(
+            r.watch(Path::new("/logs/b.log")),
+            None,
+            "dir already watched"
+        );
         assert!(r.tracked(Path::new("/logs/a.log")));
         assert!(!r.tracked(Path::new("/logs/c.log")));
     }
@@ -371,10 +609,18 @@ mod tests {
         let mut r = WatchRegistry::default();
         let p = Path::new("/logs/a.log");
         assert_eq!(r.watch(p), Some(PathBuf::from("/logs")));
-        assert_eq!(r.watch(p), None, "second open of the same file only bumps count");
+        assert_eq!(
+            r.watch(p),
+            None,
+            "second open of the same file only bumps count"
+        );
         assert_eq!(r.unwatch(p), None, "one reference left");
         assert!(r.tracked(p));
-        assert_eq!(r.unwatch(p), Some(PathBuf::from("/logs")), "last reference stops the dir");
+        assert_eq!(
+            r.unwatch(p),
+            Some(PathBuf::from("/logs")),
+            "last reference stops the dir"
+        );
         assert!(!r.tracked(p));
     }
 
@@ -383,9 +629,20 @@ mod tests {
         let mut r = WatchRegistry::default();
         r.watch(Path::new("/logs/a.log"));
         r.watch(Path::new("/logs/b.log"));
-        assert_eq!(r.unwatch(Path::new("/logs/a.log")), None, "one doc left in dir");
-        assert_eq!(r.unwatch(Path::new("/logs/b.log")), Some(PathBuf::from("/logs")));
-        assert_eq!(r.unwatch(Path::new("/logs/b.log")), None, "untracked is a no-op");
+        assert_eq!(
+            r.unwatch(Path::new("/logs/a.log")),
+            None,
+            "one doc left in dir"
+        );
+        assert_eq!(
+            r.unwatch(Path::new("/logs/b.log")),
+            Some(PathBuf::from("/logs"))
+        );
+        assert_eq!(
+            r.unwatch(Path::new("/logs/b.log")),
+            None,
+            "untracked is a no-op"
+        );
     }
 
     #[test]
@@ -404,8 +661,7 @@ mod tests {
         assert_eq!(v["path"], "C:/logs/a.log");
         assert_eq!(v["kind"], "changed");
 
-        let r: ExternalEvent =
-            serde_json::from_str(r#"{"path":"x","kind":"removed"}"#).unwrap();
+        let r: ExternalEvent = serde_json::from_str(r#"{"path":"x","kind":"removed"}"#).unwrap();
         assert_eq!(r.kind, ExternalKind::Removed);
     }
 

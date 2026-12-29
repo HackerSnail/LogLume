@@ -9,10 +9,17 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use lumelog_can::dbc::{Database, MessageLines};
-use lumelog_core::doc::DocFile;
+use lumelog_core::doc::{DocFile, ReadSnapshot};
 
-/// `(doc_id, doc snapshot, current disk meta)` used by the external watcher.
-pub type DocSnapshot = (u64, (u64, std::time::SystemTime), Option<(u64, std::time::SystemTime)>);
+/// Cheap checks run under the document lock. Finish the optional content
+/// comparison outside it, then discard a result superseded by a save or reload.
+pub struct DocSnapshot {
+    pub id: u64,
+    pub revision: u64,
+    pub loaded: (u64, std::time::SystemTime),
+    pub disk: Option<(u64, std::time::SystemTime)>,
+    pub source: Option<ReadSnapshot>,
+}
 
 pub struct DbcCatalog {
     pub database: Arc<Database>,
@@ -62,11 +69,8 @@ impl AppDocs {
         self.docs.lock().unwrap().remove(&id).is_some()
     }
 
-    /// `(doc_id, (size, mtime), current-disk)` for every open doc whose path
-    /// matches `path`. The disk read happens under the doc lock, so a concurrent
-    /// save (which holds that lock across write+reindex) cannot be misread as an
-    /// external change. Paths are compared canonically so case/separator
-    /// differences (Windows / notify) still match.
+    /// The watch registry maps OS notifications back to the exact path we
+    /// opened. Do not resolve every other open document on each event.
     pub fn snapshot_for_path(
         &self,
         path: &Path,
@@ -78,23 +82,24 @@ impl AppDocs {
             .iter()
             .map(|(id, arc)| (*id, arc.clone()))
             .collect();
-        let want = std::fs::canonicalize(path).ok();
         docs.into_iter()
             .filter_map(|(id, arc)| {
                 let d = arc.lock().unwrap_or_else(|p| p.into_inner());
-                let same = match &want {
-                    Some(w) => std::fs::canonicalize(d.path())
-                        .map(|p| &p == w)
-                        .unwrap_or_else(|_| d.path() == path),
-                    None => d.path() == path,
-                };
-                if !same {
+                if d.is_draft() || d.path() != path {
                     return None;
                 }
-                let disk = std::fs::metadata(path).ok().map(|m| {
-                    (m.len(), m.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH))
-                });
-                Some((id, d.disk_meta(), disk))
+                let disk = match std::fs::metadata(path) {
+                    Ok(m) => Some((m.len(), m.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH))),
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+                    Err(_) => return None,
+                };
+                let loaded = d.disk_meta();
+                let source = if disk == Some(loaded) {
+                    d.read_snapshot().ok()
+                } else {
+                    None
+                };
+                Some(DocSnapshot { id, revision: d.revision(), loaded, disk, source })
             })
             .collect()
     }
@@ -186,7 +191,7 @@ mod tests {
         let mut got: Vec<u64> = s
             .snapshot_for_path(&path)
             .into_iter()
-            .map(|(id, _, _)| id)
+            .map(|snap| snap.id)
             .collect();
         got.sort_unstable();
         let mut want = vec![a, b];

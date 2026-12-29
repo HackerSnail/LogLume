@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-29 — 外部改写按文件分别通知，核对内容并保留编辑焦点
+
+**Files:** `crates/lumelog-core/src/doc/{file,source,output}.rs`、`app/src-tauri/src/{state,watch}.rs`、`app/frontend/src/main.ts`、`README.md`、`docs/features.md`。
+**Why:** 大小和时间相同的改写会被忽略，持续写入还会推迟其他标签刷新。分别按路径合并通知，识别 Windows 路径差异并忽略读访问，锁外核对已索引可编辑文件的完整内容，丢弃保存或关闭前的旧结果。提示条收到重复通知保留按钮，保留修改后焦点回到编辑器。
+**验证:** `cargo test --locked -p lumelog-app --lib watch::` 13 通过。`npm --prefix app/frontend test -- src/save-dialog.test.ts src/save-flow.test.ts src/save-loss.test.ts src/ipc.test.ts src/tabs.test.ts src/navigation.test.ts src/editor.test.ts src/compare.test.ts src/menu-contract.test.ts` 120 通过，`vitest run --maxWorkers=3 --minWorkers=1` 951 通过，`npm --prefix app/frontend run build` 通过。`cargo test --locked --workspace` 898 通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings` 通过。Windows WebView2 在一个文件连续写入约 2.6 秒期间，另一文件只改中部并还原时间，约 0.61–0.65 秒自动刷新。未保存时提示保留两边内容，点保留后可继续输入。初测重做焦点落到页面背景，修复后重测重复通知、输入、强制保存前后的撤销和重做通过。
+
 ## 2026-12-29 — 普通保存核对可编辑文件完整内容，识别恢复修改时间的中部改写
 
 **Files:** `crates/lumelog-core/src/doc/{file,output,save}.rs`、`crates/lumelog-core/Cargo.toml`、`Cargo.lock`、`README.md`、`docs/features.md`。

@@ -1,8 +1,7 @@
 //! A checked destination for staged document saves and desktop exports.
 //! Capture before encoding or scanning, recheck just before publishing.
-use super::file::{head_sig, DocFile};
+use super::file::{file_digest, head_sig, DocFile};
 use same_file::Handle;
-use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::hash::{BuildHasher, Hash, Hasher, RandomState};
 use std::io::{self, Read, Seek, SeekFrom};
@@ -42,18 +41,7 @@ impl Existing {
     /// Use the inspected handle throughout. Another open of the same path
     /// could already refer to a replacement file.
     fn digest(&self) -> io::Result<[u8; 32]> {
-        let mut hash = Sha256::new();
-        let mut file = self.handle.as_file();
-        file.rewind()?;
-        let mut buffer = vec![0; self.len.min(128 * 1024) as usize];
-        let mut left = self.len;
-        while left > 0 {
-            let count = left.min(buffer.len() as u64) as usize;
-            file.read_exact(&mut buffer[..count])?;
-            hash.update(&buffer[..count]);
-            left -= count as u64;
-        }
-        Ok(hash.finalize().into())
+        file_digest(self.handle.as_file(), self.len)
     }
 
     fn inspect(path: &Path) -> io::Result<Option<Self>> {

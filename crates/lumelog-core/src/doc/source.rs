@@ -1,7 +1,7 @@
 //! An independent cursor over a known disk version. Whole-file jobs hold
 //! the document mutex only while capturing this handle, never during a scan.
 
-use super::file::{head_sig, sample_tail};
+use super::file::{file_digest, head_sig, sample_tail};
 use super::DocFile;
 use crate::encoding::EncodingLabel;
 use crate::error::CoreError;
@@ -16,6 +16,7 @@ pub struct ReadSnapshot {
     path: PathBuf,
     meta: (u64, SystemTime),
     signature: (u64, Option<u64>),
+    indexed_digest: Option<[u8; 32]>,
     pub(crate) label: EncodingLabel,
     pub(crate) bom_len: usize,
 }
@@ -52,6 +53,7 @@ impl DocFile {
             path: self.path().to_owned(),
             meta: self.disk_meta(),
             signature,
+            indexed_digest: self.indexed_digest(),
             label: self.encoding(),
             bom_len: self.bom_len(),
         })
@@ -109,6 +111,7 @@ impl ReadSnapshot {
             path: self.path.clone(),
             meta: self.meta,
             signature: self.signature,
+            indexed_digest: self.indexed_digest,
             label: self.label,
             bom_len: self.bom_len,
         };
@@ -117,6 +120,18 @@ impl ReadSnapshot {
         let value = read(&mut other.file)?;
         other.verify()?;
         Ok(value)
+    }
+
+    /// For external-change notifications, also check every byte of a
+    /// completely indexed editor-sized file. Page reads and streams continue
+    /// to use the inexpensive verification below.
+    pub fn verify_indexed_contents(&mut self) -> Result<(), CoreError> {
+        if let Some(expected) = self.indexed_digest {
+            if file_digest(&self.file, self.size())? != expected {
+                return Err(changed());
+            }
+        }
+        self.verify()
     }
 
     pub fn verify(&mut self) -> Result<(), CoreError> {
