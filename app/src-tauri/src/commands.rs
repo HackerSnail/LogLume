@@ -2789,27 +2789,52 @@ pub async fn git_commit_all(
     .map_err(|_| git_err("提交任务未完成，请先刷新状态".into()))?
 }
 
-/// Stage one repo-relative path (`git add <path>`).
-#[tauri::command]
-pub fn git_stage_path(root: String, path: String) -> Result<(), IpcError> {
-    crate::gitinfo::git_stage_path(Path::new(&root), &path).map_err(git_err)
+/// Keep file reads and Git index writes away from the webview thread.
+async fn git_file_task<T: Send + 'static>(
+    task: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, IpcError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        static FILE_ACTION: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = FILE_ACTION.lock().map_err(|_| "[git]文件操作已中断，请重启后重试")?;
+        task()
+    })
+    .await
+    .map_err(|_| git_err("Git 文件操作未完成，请刷新状态".into()))?
+    .map_err(git_err)
 }
 
-/// Unstage one path (`git restore --staged <path>`).
 #[tauri::command]
-pub fn git_unstage_path(root: String, path: String) -> Result<(), IpcError> {
-    crate::gitinfo::git_unstage_path(Path::new(&root), &path).map_err(git_err)
+pub async fn git_stage_path(root: String, path: String) -> Result<(), IpcError> {
+    git_file_task(move || crate::gitinfo::git_stage_path(Path::new(&root), &path)).await
 }
 
-/// Discard one worktree change. `confirmed` is mandatory: an unconfirmed call
-/// is rejected by the backend, so a wiring bug cannot silently drop edits.
 #[tauri::command]
-pub fn git_discard_path(
+pub async fn git_unstage_path(root: String, path: String) -> Result<(), IpcError> {
+    git_file_task(move || crate::gitinfo::git_unstage_path(Path::new(&root), &path)).await
+}
+
+#[tauri::command]
+pub async fn git_discard_plan(
+    root: String,
+    path: String,
+    working_only: bool,
+) -> Result<crate::gitinfo::GitDiscardPlan, IpcError> {
+    git_read(move || crate::gitinfo::git_discard_plan(Path::new(&root), &path, working_only)).await
+}
+
+/// Require confirmation of the specific disk and index versions shown in the dialog.
+#[tauri::command]
+pub async fn git_discard_path(
     root: String,
     path: String,
     confirmed: bool,
+    working_only: bool,
+    revision: String,
 ) -> Result<(), IpcError> {
-    crate::gitinfo::git_discard_path(Path::new(&root), &path, confirmed).map_err(git_err)
+    git_file_task(move || {
+        crate::gitinfo::git_discard_path(Path::new(&root), &path, confirmed, working_only, &revision)
+    })
+    .await
 }
 
 /// Local + remote branches with the current branch flagged.

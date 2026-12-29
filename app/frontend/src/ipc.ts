@@ -245,6 +245,7 @@ export type IpcErrorCode =
   | "git"
   | "git_dirty"
   | "git_unconfirmed"
+  | "git_changed"
   | "git_conflict"
   | "git_identity"
   | "git_no_remote"
@@ -298,6 +299,7 @@ const IPC_ERROR_ZH: Record<IpcErrorCode, string> = {
   git: "Git 操作失败%s",
   git_dirty: "工作区有未提交改动%s",
   git_unconfirmed: "需要确认才能丢弃文件改动%s",
+  git_changed: "Git 操作已停止%s",
   git_conflict: "存在未解决的冲突%s",
   git_identity: "缺少提交者身份%s",
   git_no_remote: "未配置 Git 远端%s",
@@ -2046,16 +2048,23 @@ export function gitUnstagePath(root: string, path: string): Promise<void> {
   return call<void>("git_unstage_path", { root, path });
 }
 
-/**
- * Discard one worktree change. `confirmed` is required by the backend: an
- * unconfirmed call is rejected, so edits can never be dropped by accident.
- */
+export interface GitDiscardPlan {
+  revision: string;
+  staged: boolean;
+  worktree: boolean;
+  bytes: number | null;
+  effect: "index" | "head" | "remove" | "unstage";
+}
+
+/** Build the confirmation against the live disk and Git versions. */
+export function gitDiscardPlan(root: string, path: string, workingOnly: boolean): Promise<GitDiscardPlan> {
+  return call<GitDiscardPlan>("git_discard_plan", { root, path, workingOnly });
+}
+
 export function gitDiscardPath(
-  root: string,
-  path: string,
-  confirmed = true,
+  root: string, path: string, confirmed: boolean, workingOnly: boolean, revision: string,
 ): Promise<void> {
-  return call<void>("git_discard_path", { root, path, confirmed });
+  return call<void>("git_discard_path", { root, path, confirmed, workingOnly, revision });
 }
 
 /** Local + remote branches, current flagged. */

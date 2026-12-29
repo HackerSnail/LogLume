@@ -124,6 +124,12 @@ describe("ipc error → Chinese text (spec §9)", () => {
     expect(ipcErrorZh("indexing")).toContain("索引");
   });
 
+  it("explains why a Git action stopped after confirmation", () => {
+    const detail = "文件、分支或暂存区已变化，未丢弃改动，请刷新后重新确认";
+    expect(ipcErrorZh("git_changed", detail)).toBe("Git 操作已停止：" + detail);
+    expect(new IpcError({ code: "git_changed", message: detail, detail }).zh).toContain("重新确认");
+  });
+
   it("unknown code falls back without throwing", () => {
     expect(ipcErrorZh("does_not_exist")).toBe("发生未知错误");
   });

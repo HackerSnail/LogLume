@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-29 — 部分暂存文件一键还原到暂存版本，确认前后核对实际内容
+
+**Files:** `app/frontend/src/{gitpanel,gitpanel.test,ipc,ipc.test}.ts`、`app/src-tauri/src/{commands,lib,gitinfo,gitinfo/paths,gitinfo/path_tests}.rs`、`README.md`、`docs/features.md`。
+**Why:** 同一文件先暂存再继续编辑时，行内还原保留暂存版本，右键可选择放弃全部。按实际目标说明恢复、删除、仅取消暂存及文件大小。单文件写操作在后台串行执行，确认前后复核磁盘内容、索引和 HEAD，状态变化时提示刷新，避免丢掉确认期间的新修改。
+**验证:** `npm --prefix app/frontend test -- src/gitpanel.test.ts src/inspector-git.test.ts src/ipc.test.ts src/menu-contract.test.ts` 64 通过，`vitest run --maxWorkers=3 --minWorkers=1` 878 通过，`npm --prefix app/frontend run build` 通过。`cargo test --locked -p lumelog-app --lib gitinfo::path_tests:: -- --nocapture` 14 通过，`cargo test --locked --workspace` 847 通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings` 通过。Windows WebView2 临时仓库实测恢复暂存、撤销全部、暂存删除后重建、取消确认及方括号文件名。通过替代确认框模拟等待期间等长、同时间戳改写，真实 Git 命令保留新内容与暂存版本并显示中文重试提示。
+
 ## 2026-12-29 — 按字面路径取消暂存与还原，保护重建文件、其他暂存条目及硬链接
 
 **Files:** `app/src-tauri/src/gitinfo.rs`、`gitinfo/{paths,path_tests,preview}.rs`、`README.md`、`docs/features.md`。

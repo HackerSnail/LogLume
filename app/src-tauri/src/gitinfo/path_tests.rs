@@ -1,9 +1,14 @@
 use super::{
-    git_discard_path, git_init, git_stage_all_and_commit, git_stage_path, git_status,
+    git_discard_plan, git_init, git_stage_all_and_commit, git_stage_path, git_status,
     git_unstage_path, open_repo,
 };
 use std::fs;
 use std::path::Path;
+
+fn git_discard_path(dir: &Path, path: &str, confirmed: bool) -> Result<(), String> {
+    let plan = git_discard_plan(dir, path, false)?;
+    super::git_discard_path(dir, path, confirmed, false, &plan.revision)
+}
 
 fn repository(names: &[&str]) -> tempfile::TempDir {
     let d = tempfile::tempdir().unwrap();
@@ -237,4 +242,93 @@ fn restore_symlinks_as_links_and_never_follow_linked_parents() {
     assert!(git_discard_path(dir, "parent/f", true).is_err());
     assert!(git_stage_path(dir, "parent/f").is_err());
     assert_eq!(fs::read(dir.join("moved/f")).unwrap(), b"keep");
+}
+
+#[test]
+fn discard_worktree_keeps_the_staged_version_for_new_and_tracked_files() {
+    let d = repository(&["old", "unrelated"]);
+    let dir = d.path();
+    for name in ["old", "new", "unrelated"] {
+        fs::write(dir.join(name), "staged").unwrap();
+        git_stage_path(dir, name).unwrap();
+        fs::write(dir.join(name), "later").unwrap();
+    }
+    fs::remove_file(dir.join("new")).unwrap();
+    let revision = git_status(dir).unwrap().revision;
+    for name in ["old", "new"] {
+        let plan = git_discard_plan(dir, name, true).unwrap();
+        assert!(plan.staged && plan.worktree);
+        assert_eq!(plan.effect, "index");
+        assert_eq!(plan.bytes, (name == "old").then_some(5));
+        super::git_discard_path(dir, name, true, true, &plan.revision).unwrap();
+        assert_eq!(staged(dir, name).unwrap(), b"staged");
+        assert_eq!(fs::read(dir.join(name)).unwrap(), b"staged");
+        assert_eq!(git_status(dir).unwrap().revision, revision);
+        assert!(git_discard_plan(dir, name, true).is_err());
+    }
+    assert_eq!(staged(dir, "unrelated").unwrap(), b"staged");
+    assert_eq!(fs::read(dir.join("unrelated")).unwrap(), b"later");
+}
+
+#[test]
+fn staged_deletion_and_recreation_have_two_distinct_restore_targets() {
+    let d = repository(&["old"]);
+    let dir = d.path();
+    fs::remove_file(dir.join("old")).unwrap();
+    git_stage_path(dir, "old").unwrap();
+    fs::write(dir.join("old"), "recreated").unwrap();
+    let partial = git_discard_plan(dir, "old", true).unwrap();
+    let full = git_discard_plan(dir, "old", false).unwrap();
+    assert_eq!(partial.effect, "remove");
+    assert_eq!(full.effect, "head");
+    assert!(super::git_discard_path(dir, "old", true, true, &full.revision).is_err());
+    assert!(super::git_discard_path(dir, "old", false, false, &full.revision).is_err());
+    assert!(super::git_discard_path(dir, "old", true, false, "").is_err());
+    assert_eq!(fs::read(dir.join("old")).unwrap(), b"recreated");
+    super::git_discard_path(dir, "old", true, true, &partial.revision).unwrap();
+    assert!(!dir.join("old").exists());
+    assert_eq!(git_status(dir).unwrap().staged, 1);
+    assert!(staged(dir, "old").is_none());
+    assert!(super::git_discard_path(dir, "old", true, false, &full.revision).is_err());
+    git_discard_path(dir, "old", true).unwrap();
+    assert_eq!(fs::read(dir.join("old")).unwrap(), b"base\n");
+}
+
+#[test]
+fn review_rejects_same_size_working_changes_even_if_mtime_is_preserved() {
+    let d = repository(&["old"]);
+    let dir = d.path();
+    for name in ["old", "untracked"] {
+        let path = dir.join(name);
+        let mut data = vec![0; 512 * 1024];
+        fs::write(&path, &data).unwrap();
+        let mtime = fs::metadata(&path).unwrap().modified().unwrap();
+        let plan = git_discard_plan(dir, name, false).unwrap();
+        data[250_000] = 1;
+        fs::write(&path, &data).unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(mtime)
+            .unwrap();
+        let err = super::git_discard_path(dir, name, true, false, &plan.revision).unwrap_err();
+        assert!(err.contains("已变化"), "{err}");
+        assert_eq!(fs::read(&path).unwrap(), data);
+    }
+}
+
+#[test]
+fn review_tracks_the_selected_path_and_unrelated_staged_changes() {
+    let d = repository(&["a", "b"]);
+    let dir = d.path();
+    for name in ["a", "b"] {
+        fs::write(dir.join(name), "next").unwrap();
+    }
+    let plan = git_discard_plan(dir, "a", false).unwrap();
+    assert!(super::git_discard_path(dir, "b", true, false, &plan.revision).is_err());
+    git_stage_path(dir, "b").unwrap();
+    assert!(super::git_discard_path(dir, "a", true, false, &plan.revision).is_err());
+    assert_eq!(fs::read(dir.join("a")).unwrap(), b"next");
+    assert_eq!(staged(dir, "b").unwrap(), b"next");
 }

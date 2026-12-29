@@ -63,7 +63,8 @@ VS Code 功能全，但启动和内存开销大，打开 GB 级日志容易把�
   右侧概览条显示非空行密度和当前视口，点击或拖动即可跳行。超过 50 万行时仍可通过视口框定位。需要更多编辑空间时，在命令面板选「切换概览条」。
 * **Git 与扩展能力**：Git 状态 / 提交 / 分支 / 远端 / 冲突面板、QuickJS 逐行脚本、WASM 解析插件。
   右侧「文档信息 → Git」支持按路径和状态筛选，每页 60 项。部分暂存的文件可分别查看已暂存、未暂存和相对 HEAD 的总差异。点提交再点文件，可核对这次提交与第一父提交的差异，返回时保留文件列表页码。「复制预览」只复制预览中的补丁文本。二进制内容及超过 4 MiB 的版本会跳过，预览最多 4,000 行或 512 KiB，遇到超过 32 KiB 的行时提前停止。
-  取消暂存只恢复所选文件的暂存版本，磁盘内容不变。文件名中的方括号等符号按原样处理。「丢弃此文件的改动」会同时放弃暂存和未暂存改动。即使暂存删除后又重建了同名文件，也会恢复 HEAD 中的版本。HEAD 中没有的新文件会从磁盘和暂存区移除，请核对后再确认。
+  取消暂存只恢复所选文件的暂存版本，磁盘内容不变。文件名中的方括号等符号按原样处理。部分暂存时，行内还原按钮「仅丢弃未暂存改动」会将磁盘文件恢复为暂存版本。如果已暂存删除又重建了同名文件，确认后会删除重建的文件。
+  右键「丢弃此文件的全部改动」可同时放弃暂存和未暂存改动，恢复 HEAD 版本。HEAD 中没有的新文件会从磁盘和暂存区移除。确认框列出影响和磁盘大小。确认前后需读取文件核对内容，大日志可能耗时。发现文件、分支或暂存区变化时，请刷新后重新核对。
   **提交范围**由提交框上方的选项决定。有暂存内容时默认只提交暂存区，保留后续改动。没有暂存内容时使用「暂存并提交全部」，包含仓库中未被忽略的未跟踪文件。筛选不缩小提交范围。提交前请先保存需要纳入的编辑，核对范围后点击按钮或按 Ctrl+Enter。
   点 Git 标题可收起整个小节。收起小节或隐藏文档信息栏后，切换文件不会再触发仓库扫描。展开后点「最近提交」查当前路径沿第一父提交的最近改动，再点提交摘要看这次差异。重命名前的路径需要单独查找。
 * **文档查看与恢复**：xlsx / docx / pdf 查看、崩溃恢复、外部修改监听、会话恢复、`.log` 文件关联与单实例启动。
@@ -374,7 +375,8 @@ The full feature list is in [docs/features.md](docs/features.md), design notes i
   Use the line operations menu or command palette to sort, deduplicate or reverse lines. A single caret targets the whole document. Multiple carets or selections target only the touched lines, with each contiguous block processed separately. Bookmarks follow their rows, the final line break stays in place and one undo restores all blocks.
 * **Git and extensions**: Git status / commit / branch / remote / conflict panels, QuickJS per-line scripts, and WASM parser plugins.
   Filter changed paths by name or status in the Git inspector, 60 per page. For partially staged files, compare staged changes, later edits or the combined diff against HEAD. Select a commit and a file to compare it with the first parent, then return to the same file page. Copy Preview copies the displayed patch text. The preview skips binary content and versions over 4 MiB. It stops at 4,000 lines, 512 KiB or a line over 32 KiB.
-  Unstage restores only the selected index entry and keeps the working copy intact. Brackets in file names are literal. Discarding all changes to a file restores HEAD in both places, including after a staged deletion and recreation. Files absent from HEAD are removed from disk and the index after confirmation.
+  Unstage restores only the selected index entry and keeps the working copy intact. Brackets in file names are literal. On partially staged rows the undo button restores the working copy from the index. If you staged a deletion and recreated the file, this removes the new copy.
+  To discard both staged and unstaged changes, use the row’s context menu. This restores HEAD on disk and in the index, removing files absent from HEAD. Check the effect and file size in the confirmation dialog. Reading the file before and after confirmation can take time for large logs. Refresh and review again if the file, branch or index changes.
   **Commit scope** defaults to the index when anything is staged. Otherwise the form offers to stage and commit all changes, including untracked files outside ignore rules. Filters only affect the list. Save the edits you intend to include and review the scope before clicking Commit or pressing Ctrl+Enter.
   Collapse Git or hide the inspector to skip repository scans while switching files. Click the current file’s 「最近提交」 button to find its last change along the first-parent history, then click the summary to inspect the patch. The lookup uses the current path and stops at renames.
 * **Viewers and recovery**: xlsx / docx / pdf viewing, crash recovery, external-change monitoring, session restore, `.log` file association and single-instance launch.

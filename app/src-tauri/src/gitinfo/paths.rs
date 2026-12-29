@@ -233,17 +233,51 @@ fn prepare(repo: &Repository, path: &Path, target: &IndexEntry) -> Result<Prepar
     Ok(Prepared { _dir: dir, file })
 }
 
-pub fn git_discard_path(root: &Path, rel: &str, confirmed: bool) -> Result<(), String> {
-    if !confirmed {
-        return Err("[git_unconfirmed]丢弃文件改动需要显式确认，已取消".into());
+#[derive(Debug, serde::Serialize)]
+pub struct GitDiscardPlan {
+    pub revision: String,
+    pub staged: bool,
+    pub worktree: bool,
+    pub bytes: Option<u64>,
+    pub effect: &'static str,
+}
+
+struct Review {
+    plan: GitDiscardPlan,
+    index_revision: String,
+    disk_stamp: Option<(u64, Option<std::time::SystemTime>, bool)>,
+    before: Option<IndexEntry>,
+    head: Option<IndexEntry>,
+}
+
+fn metadata_stamp(
+    disk: Option<&fs::Metadata>,
+) -> Option<(u64, Option<std::time::SystemTime>, bool)> {
+    disk.map(|meta| (meta.len(), meta.modified().ok(), meta.is_symlink()))
+}
+
+impl Review {
+    fn target(&self, working_only: bool) -> Option<&IndexEntry> {
+        if working_only {
+            self.before.as_ref()
+        } else {
+            self.head.as_ref()
+        }
     }
-    let repo = open_repo(root)?;
+}
+
+const CHANGED: &str = "[git_changed]文件、分支或暂存区已变化，未丢弃改动，请刷新后重新确认";
+
+/// A status code alone cannot tell two different edits apart. Compare the
+/// actual bytes as well. Hashing does not write the unstaged data into Git.
+fn inspect(repo: &Repository, rel: &str, working_only: bool) -> Result<Review, String> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
     let path = safe_rel(rel)?;
-    let disk = work_file(&repo, path)?;
-    let status = file_status(&repo, rel)?;
-    let mut index = index(&repo)?;
+    let disk = work_file(repo, path)?;
+    let status = file_status(repo, rel)?;
+    let index = index(repo)?;
     let before = literal_entry(&index, path)?;
-    let head = head_entry(&repo, path)?;
+    let head = head_entry(repo, path)?;
     if head.is_none() && before.is_none() && !status.contains(Status::WT_NEW) {
         return Err("[git]没有可丢弃的文件版本，请刷新后重试".into());
     }
@@ -251,14 +285,131 @@ pub fn git_discard_path(root: &Path, rel: &str, confirmed: bool) -> Result<(), S
         guard_file_slot(&index, path)?;
     }
     let staged = identity(before.as_ref()) != identity(head.as_ref());
-    let prepared = head.as_ref().map(|e| prepare(&repo, path, e)).transpose()?;
+    let worktree = status.intersects(
+        Status::WT_NEW
+            | Status::WT_DELETED
+            | Status::WT_MODIFIED
+            | Status::WT_TYPECHANGE
+            | Status::WT_RENAMED,
+    );
+    if working_only && !(staged && worktree) {
+        return Err("[git_changed]该文件已不是部分暂存状态，请刷新后重试".into());
+    }
+    let effect = if working_only && before.is_some() {
+        "index"
+    } else if !working_only && head.is_some() {
+        "head"
+    } else if disk.is_some() {
+        "remove"
+    } else {
+        "unstage"
+    };
+    let mut stamp = DefaultHasher::new();
+    repo.path().hash(&mut stamp);
+    rel.hash(&mut stamp);
+    working_only.hash(&mut stamp);
+    effect.hash(&mut stamp);
+    status.bits().hash(&mut stamp);
+    let index_revision = super::changes::revision(repo, &index)?;
+    index_revision.hash(&mut stamp);
+    let bytes = disk.as_ref().map(fs::Metadata::len);
+    bytes.hash(&mut stamp);
+    if let Some(meta) = &disk {
+        let full = workdir(repo)?.join(path);
+        meta.modified().ok().hash(&mut stamp);
+        meta.permissions().readonly().hash(&mut stamp);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            meta.mode().hash(&mut stamp);
+        }
+        if meta.is_symlink() {
+            fs::read_link(&full)
+                .map_err(|e| format!("[git]读取文件链接失败：{e}"))?
+                .hash(&mut stamp);
+        } else {
+            let handle = same_file::Handle::from_path(&full)
+                .map_err(|e| format!("[git]读取文件标识失败：{e}"))?;
+            handle.hash(&mut stamp);
+            Oid::hash_file(git2::ObjectType::Blob, &full)
+                .map_err(|e| format!("[git]核对文件内容失败：{e}"))?
+                .hash(&mut stamp);
+            let after = work_file(repo, path)?.ok_or(CHANGED)?;
+            if after.is_symlink()
+                || after.len() != meta.len()
+                || after.modified().ok() != meta.modified().ok()
+                || same_file::Handle::from_path(&full).map_err(|_| CHANGED)? != handle
+            {
+                return Err(CHANGED.into());
+            }
+        }
+    }
+    let plan = GitDiscardPlan {
+        revision: format!("{:016x}", stamp.finish()),
+        staged,
+        worktree,
+        bytes,
+        effect,
+    };
+    Ok(Review {
+        plan,
+        index_revision,
+        disk_stamp: metadata_stamp(disk.as_ref()),
+        before,
+        head,
+    })
+}
+
+pub fn git_discard_plan(
+    root: &Path,
+    rel: &str,
+    working_only: bool,
+) -> Result<GitDiscardPlan, String> {
+    Ok(inspect(&open_repo(root)?, rel, working_only)?.plan)
+}
+
+pub fn git_discard_path(
+    root: &Path,
+    rel: &str,
+    confirmed: bool,
+    working_only: bool,
+    revision: &str,
+) -> Result<(), String> {
+    if !confirmed || revision.is_empty() {
+        return Err("[git_unconfirmed]丢弃文件改动需要显式确认，已取消".into());
+    }
+    let repo = open_repo(root)?;
+    let path = safe_rel(rel)?;
+    let state = inspect(&repo, rel, working_only)?;
+    if state.plan.revision != revision {
+        return Err(CHANGED.into());
+    }
+    let prepared = state
+        .target(working_only)
+        .map(|e| prepare(&repo, path, e))
+        .transpose()?;
     let full = workdir(&repo)?.join(path);
+    // Checkout can take time. Re-read the index and HEAD before writing, so
+    // even an unrelated change from another Git client will not be lost.
+    let refreshed = open_repo(root)?;
+    let mut index = index(&refreshed)?;
+    if super::changes::revision(&refreshed, &index)? != state.index_revision {
+        return Err(CHANGED.into());
+    }
+    let current = work_file(&refreshed, path)?;
+    if metadata_stamp(current.as_ref()) != state.disk_stamp {
+        return Err(CHANGED.into());
+    }
+    let Review {
+        plan, before, head, ..
+    } = state;
+    let staged = plan.staged && !working_only;
     if staged {
         replace_entry(&mut index, path, head.as_ref())?;
     }
     let result = if let Some(p) = prepared {
         fs::rename(&p.file, &full)
-    } else if disk.is_some() {
+    } else if plan.bytes.is_some() {
         fs::remove_file(&full)
     } else {
         Ok(())

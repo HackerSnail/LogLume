@@ -7,6 +7,7 @@ import type {
   GitBranchInfo,
   GitCommit,
   GitDiffPreview,
+  GitDiscardPlan,
   GitFileChange,
   GitInfo,
   GitRemoteStatus,
@@ -28,7 +29,8 @@ const checkoutCommit = vi.fn<(root: string, id: string, force?: boolean) => Prom
 const revertCommit = vi.fn<(root: string, id: string) => Promise<string>>();
 const stagePath = vi.fn<(root: string, path: string) => Promise<void>>();
 const unstagePath = vi.fn<(root: string, path: string) => Promise<void>>();
-const discardPath = vi.fn<(root: string, path: string, confirmed?: boolean) => Promise<void>>();
+const discardPlan = vi.fn<(root: string, path: string, workingOnly: boolean) => Promise<GitDiscardPlan>>();
+const discardPath = vi.fn<(root: string, path: string, confirmed: boolean, workingOnly: boolean, revision: string) => Promise<void>>();
 const resolveConflict = vi.fn<(root: string, path: string, side: string) => Promise<void>>();
 const fetchRemote = vi.fn<(root: string) => Promise<string>>();
 const pullRemote = vi.fn<(root: string) => Promise<{ status: string; message: string }>>();
@@ -77,7 +79,8 @@ vi.mock("./ipc", () => ({
   gitRevertCommit: (r: string, i: string) => revertCommit(r, i),
   gitStagePath: (r: string, p: string) => stagePath(r, p),
   gitUnstagePath: (r: string, p: string) => unstagePath(r, p),
-  gitDiscardPath: (r: string, p: string, c?: boolean) => discardPath(r, p, c),
+  gitDiscardPlan: (...args: Parameters<typeof discardPlan>) => discardPlan(...args),
+  gitDiscardPath: (...args: Parameters<typeof discardPath>) => discardPath(...args),
   gitResolveConflict: (r: string, p: string, s: string) => resolveConflict(r, p, s),
   gitFetch: (r: string) => fetchRemote(r),
   gitPull: (r: string) => pullRemote(r),
@@ -184,6 +187,7 @@ beforeEach(() => {
   checkoutBranch.mockResolvedValue("main");
   stagePath.mockResolvedValue(undefined);
   unstagePath.mockResolvedValue(undefined);
+  discardPlan.mockResolvedValue({ staged: false, worktree: true, bytes: 12, effect: "head", revision: "live" });
   discardPath.mockResolvedValue(undefined);
   resolveConflict.mockResolvedValue(undefined);
   fetchRemote.mockResolvedValue("已从 origin 获取最新引用");
@@ -393,7 +397,81 @@ describe("Git panel parity", () => {
     (menu.querySelectorAll(".ctx-menu-item")[3] as HTMLButtonElement).click();
     await settle();
     expect(ask).toHaveBeenCalledOnce();
-    expect(discardPath).toHaveBeenCalledWith("/repo/", "a.log", true);
+    expect(discardPath).toHaveBeenCalledWith("/repo/", "a.log", true, false, "live");
+  });
+
+  it("keeps partial changes staged by default and puts full discard behind a distinct confirmation", async () => {
+    probe.mockResolvedValue(repoInfo());
+    status.mockResolvedValue([{ ...change("a.log", "modified", true), worktree: "modified" }]);
+    log.mockResolvedValue([]);
+    discardPlan.mockResolvedValueOnce({ staged: true, worktree: true, bytes: 22, effect: "index", revision: "partial" })
+      .mockResolvedValueOnce({ staged: true, worktree: true, bytes: 22, effect: "head", revision: "full" });
+    const { box } = mount();
+    await settle();
+    box.querySelector<HTMLButtonElement>('[title="仅丢弃未暂存改动"]')!.click();
+    await settle();
+    expect(discardPlan).toHaveBeenCalledWith("/repo/", "a.log", true);
+    expect(ask.mock.calls[0][0]).toContain("保留已暂存的改动");
+    expect(ask.mock.calls[0][0]).toContain("22 字节");
+    expect(discardPath).toHaveBeenCalledWith("/repo/", "a.log", true, true, "partial");
+    box.querySelector<HTMLElement>(".git-item")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true }));
+    const actions = [...document.querySelectorAll<HTMLButtonElement>(".ctx-menu-item.danger")];
+    expect(actions.map(b => b.textContent)).toEqual(["仅丢弃未暂存改动", "丢弃此文件的全部改动"]);
+    actions[1].click();
+    await settle();
+    expect(ask.mock.calls[1][0]).toContain("同时还原暂存区和磁盘文件");
+    expect(discardPath).toHaveBeenLastCalledWith("/repo/", "a.log", true, false, "full");
+  });
+
+  it("mentions recreated files explicitly and never discards after cancellation or panel replacement", async () => {
+    probe.mockResolvedValue(repoInfo());
+    status.mockResolvedValue([{ ...change("name.log", "deleted", true), worktree: "untracked" }]);
+    log.mockResolvedValue([]);
+    discardPlan.mockResolvedValue({ staged: true, worktree: true, bytes: 97, effect: "remove", revision: "safe" });
+    const { box } = mount();
+    await settle();
+    const remove = () => box.querySelector<HTMLButtonElement>('[title="仅丢弃未暂存改动"]')!.click();
+    ask.mockResolvedValueOnce(false);
+    remove();
+    await settle();
+    expect(ask.mock.calls[0][0]).toContain("保留暂存的删除");
+    expect(ask.mock.calls[0][1]).toMatchObject({ okLabel: "确认删除" });
+    expect(discardPath).not.toHaveBeenCalled();
+    let answer!: (v: boolean) => void;
+    ask.mockImplementationOnce(() => new Promise(resolve => { answer = resolve; }));
+    remove();
+    remove();
+    await settle();
+    expect(ask).toHaveBeenCalledTimes(2);
+    box.remove();
+    answer(true);
+    await settle();
+    expect(discardPath).not.toHaveBeenCalled();
+  });
+
+  it("refreshes a stale scope or disk version and hides discard tools for unresolved conflicts", async () => {
+    probe.mockResolvedValue(repoInfo());
+    status.mockResolvedValueOnce([change("a", "modified")])
+      .mockResolvedValueOnce([change("a", "new", true)])
+      .mockResolvedValue([change("a", "conflicted")]);
+    log.mockResolvedValue([]);
+    const plan: GitDiscardPlan = { staged: true, worktree: false, bytes: 2, effect: "remove", revision: "v1" };
+    discardPlan.mockResolvedValue(plan);
+    const { box, error } = mount();
+    await settle();
+    const discard = () => box.querySelector<HTMLButtonElement>('[title="丢弃此文件的改动"]')!.click();
+    discard();
+    await settle();
+    expect(ask).not.toHaveBeenCalled();
+    expect(discardPath).not.toHaveBeenCalled();
+    discardPath.mockRejectedValueOnce(new Error("文件已变化"));
+    discard();
+    await settle();
+    expect(error).toHaveBeenCalledOnce();
+    expect(status).toHaveBeenCalledTimes(3);
+    box.querySelector<HTMLElement>(".git-item")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true }));
+    expect(document.querySelector(".ctx-menu")!.textContent).not.toContain("丢弃");
+    expect(box.querySelector('[title="丢弃此文件的改动"]')).toBeNull();
   });
 
   it("right-click a commit row: detail / copy / checkout / revert", async () => {
@@ -600,13 +678,15 @@ describe("Git panel parity", () => {
     expect(stagePath).toHaveBeenCalledWith("/repo/", "a.log");
     expect(toast).toHaveBeenCalledWith("已暂存：a.log");
 
+    discardPlan.mockResolvedValueOnce({ staged: false, worktree: true, bytes: 21, effect: "remove", revision: "untracked" });
     // Discard asks first, then passes confirmed=true (backend second gate).
     rowFor("b.log")
       .querySelector<HTMLButtonElement>('.git-row-tool[title="丢弃此文件的改动"]')!
       .click();
     await settle();
     expect(ask).toHaveBeenCalled();
-    expect(discardPath).toHaveBeenCalledWith("/repo/", "b.log", true);
+    expect(ask.mock.calls[0][0]).toContain("删除此未跟踪文件");
+    expect(discardPath).toHaveBeenCalledWith("/repo/", "b.log", true, false, "untracked");
     expect(toast).toHaveBeenCalledWith("已丢弃改动：b.log");
 
     // Branch menu lists local branches and switches on click.

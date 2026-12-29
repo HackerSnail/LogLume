@@ -21,6 +21,7 @@ import {
   gitCommitFiles,
   gitDiffFile,
   gitDiscardPath,
+  gitDiscardPlan,
   gitFetch,
   gitInit,
   gitLog,
@@ -46,6 +47,7 @@ import {
   type GitCommit,
   type GitCommitFile,
   type GitFileChange,
+  type GitDiscardPlan,
   type GitInfo,
   type GitRemoteStatus,
 } from "./ipc";
@@ -79,6 +81,19 @@ const KIND_LABEL: Record<string, string> = {
   ignored: "忽略",
   typechange: "类型变化",
 };
+
+function discardMessage(file: string, plan: GitDiscardPlan, workingOnly: boolean): string {
+  const where = !workingOnly && plan.staged ? "同时还原暂存区和磁盘文件。" : "";
+  const effect = {
+    index: "磁盘文件将恢复到暂存版本，保留已暂存的改动。",
+    head: "将恢复到最近一次提交（HEAD）的版本。" + where,
+    remove: workingOnly ? "将删除磁盘上重新创建的文件，保留暂存的删除操作。" :
+      plan.staged ? "将从磁盘删除此文件，并移除暂存的新文件。" : "将从磁盘删除此未跟踪文件。",
+    unstage: "磁盘文件已不存在，将移除暂存区内的新增版本。",
+  }[plan.effect];
+  const size = plan.bytes === null ? "当前磁盘上没有此文件" : `磁盘大小 ${plan.bytes.toLocaleString()} 字节`;
+  return `${file}\n${size}\n\n${effect}\n此操作无法撤销。`;
+}
 
 const GW = 14; // one lane's horizontal width (NoteLume's graph)
 const FOLD_KEY = "lumelog.git-fold.";
@@ -1277,12 +1292,14 @@ export function mountGitPanel(box: HTMLElement, path: string, hooks: GitPanelHoo
             run: () => void runAction(() => gitStagePath(root, c.path), `已暂存：${c.path}`),
           });
         }
-        acts.push(
-          "sep",
-          { label: "复制路径", run: () => copy(c.path, "路径") },
-          "sep",
-          { label: "丢弃此文件的改动", danger: true, run: () => void discardChange(root, c) },
-        );
+        acts.push("sep", { label: "复制路径", run: () => copy(c.path, "路径") });
+        if (c.kind !== "conflicted") {
+          acts.push("sep");
+          if (partial) acts.push({ label: "仅丢弃未暂存改动", danger: true,
+            run: () => void discardChange(root, c, true, row) });
+          acts.push({ label: partial ? "丢弃此文件的全部改动" : "丢弃此文件的改动", danger: true,
+            run: () => void discardChange(root, c, false, row) });
+        }
         showContextMenu(e.clientX, e.clientY, acts, "文件改动");
       });
       return row;
@@ -1322,28 +1339,47 @@ export function mountGitPanel(box: HTMLElement, path: string, hooks: GitPanelHoo
         void runAction(() => gitStagePath(root, c.path), `已暂存：${c.path}`),
       );
     }
-    add("i-undo", "丢弃此文件的改动", () => void discardChange(root, c));
+    const partial = c.staged && !!c.worktree;
+    add("i-undo", partial ? "仅丢弃未暂存改动" : "丢弃此文件的改动", () => void discardChange(root, c, partial, tools));
     return tools;
   }
 
-  async function discardChange(root: string, c: GitFileChange): Promise<void> {
-    if (busy) return;
-    const deletes = c.kind === "untracked" || c.kind === "new";
-    const effect = deletes
-      ? "文件将从磁盘删除（含暂存的新文件），无法撤销。"
-      : "改动将还原为 HEAD 版本，无法撤销。";
-    const go = await ask(`丢弃 ${c.path} 的改动？\n\n${effect}`, {
-      title: "丢弃改动",
-      kind: "warning",
-      okLabel: "丢弃",
-      cancelLabel: "取消",
-    });
-    if (!go) return;
-    // The backend also requires confirmed=true; this is the second gate.
-    await runAction(
-      () => gitDiscardPath(root, c.path, true),
-      `已丢弃改动：${c.path}`,
-    );
+  async function discardChange(root: string, c: GitFileChange, workingOnly: boolean, origin: HTMLElement): Promise<void> {
+    if (busy || stale() || !origin.isConnected) return;
+    busy = true;
+    syncCommit?.();
+    const reminder = window.setTimeout(() => {
+      if (!stale() && origin.isConnected) hooks.toast("正在核对磁盘文件和暂存区…");
+    }, 400);
+    try {
+      const plan = await gitDiscardPlan(root, c.path, workingOnly);
+      window.clearTimeout(reminder);
+      if (stale() || !origin.isConnected) return;
+      if (plan.staged !== c.staged || plan.worktree !== (!c.staged || !!c.worktree)) {
+        hooks.toast("文件暂存状态已变化，请重新选择");
+        await load();
+        return;
+      }
+      const go = await ask(discardMessage(c.path, plan, workingOnly), {
+        title: workingOnly ? "仅丢弃未暂存改动" : "丢弃此文件的全部改动",
+        kind: "warning",
+        okLabel: plan.effect === "remove" ? "确认删除" : workingOnly ? "恢复暂存版本" : "确认丢弃",
+        cancelLabel: "取消",
+      });
+      if (!go || stale() || !origin.isConnected) return;
+      await gitDiscardPath(root, c.path, true, workingOnly, plan.revision);
+      hooks.toast(workingOnly ? `已丢弃未暂存改动：${c.path}` : `已丢弃改动：${c.path}`);
+      await load();
+    } catch (err) {
+      if (!stale()) {
+        hooks.error(err);
+        await load();
+      }
+    } finally {
+      window.clearTimeout(reminder);
+      busy = false;
+      syncCommit?.();
+    }
   }
 
   async function resolveConflict(

@@ -530,7 +530,7 @@ fn workdir(repo: &Repository) -> Result<std::path::PathBuf, String> {
 }
 
 mod paths;
-pub use paths::{git_discard_path, git_stage_path, git_unstage_path};
+pub use paths::{git_discard_path, git_discard_plan, git_stage_path, git_unstage_path, GitDiscardPlan};
 
 #[derive(Debug, Serialize)]
 pub struct GitBranchInfo {
@@ -1765,8 +1765,9 @@ mod tests {
         assert!(!st[0].staged);
 
         // Discard without confirmation is rejected; confirmed restores HEAD.
-        assert!(git_discard_path(dir, "a.log", false).is_err());
-        git_discard_path(dir, "a.log", true).unwrap();
+        assert!(git_discard_path(dir, "a.log", false, false, "").is_err());
+        let plan = git_discard_plan(dir, "a.log", false).unwrap();
+        git_discard_path(dir, "a.log", true, false, &plan.revision).unwrap();
         assert_eq!(read_text(&dir.join("a.log")), "one\n");
         assert!(git_status(dir).unwrap().rows.is_empty());
 
@@ -1774,7 +1775,8 @@ mod tests {
         fs::write(dir.join("b.log"), "new\n").unwrap();
         git_stage_path(dir, "b.log").unwrap();
         assert_eq!(git_status(dir).unwrap().rows.len(), 1);
-        git_discard_path(dir, "b.log", true).unwrap();
+        let plan = git_discard_plan(dir, "b.log", false).unwrap();
+        git_discard_path(dir, "b.log", true, false, &plan.revision).unwrap();
         assert!(!dir.join("b.log").exists());
         assert!(git_status(dir).unwrap().rows.is_empty());
 

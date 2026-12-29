@@ -207,6 +207,7 @@ pub fn run() {
             commands::git_commit_all,
             commands::git_stage_path,
             commands::git_unstage_path,
+            commands::git_discard_plan,
             commands::git_discard_path,
             commands::git_branches,
             commands::git_branch_create,
