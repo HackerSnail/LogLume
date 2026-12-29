@@ -389,6 +389,8 @@ pub struct GitCommitFile {
 }
 
 mod changes;
+#[cfg(test)]
+mod path_tests;
 pub use changes::{git_status, GitChanges, Selection as GitSelection};
 
 /// Walk HEAD backwards (time order), cap `limit`. Empty repo → empty list.
@@ -479,16 +481,13 @@ fn open_repo(root: &Path) -> Result<Repository, String> {
     Repository::discover(root).map_err(|e| format!("未找到 Git 仓库：{e}"))
 }
 
-/// Reject absolute paths and `..` so an IPC path can never escape the repo.
+/// Use the same slash-separated spelling that Git gives the panel.
 fn safe_rel(rel: &str) -> Result<&Path, String> {
     let p = Path::new(rel);
-    if p.is_absolute()
-        || p.components().any(|c| {
-            matches!(
-                c,
-                Component::ParentDir | Component::RootDir | Component::Prefix(_)
-            )
-        })
+    if rel.contains('\0')
+        || (cfg!(windows) && rel.contains('\\'))
+        || rel.split('/').any(|s| matches!(s, "" | "." | "..") || s.eq_ignore_ascii_case(".git"))
+        || p.components().any(|c| !matches!(c, Component::Normal(_)))
     {
         return Err(format!("[git]非法的仓库相对路径：{rel}"));
     }
@@ -530,100 +529,8 @@ fn workdir(repo: &Repository) -> Result<std::path::PathBuf, String> {
         .ok_or_else(|| "[git]仓库没有工作区（裸仓库不支持此操作）".to_string())
 }
 
-/// Stage one repo-relative path. Deleted files are removed from the index
-/// instead (libgit2's `add_path` cannot add a missing file).
-pub fn git_stage_path(root: &Path, rel: &str) -> Result<(), String> {
-    let repo = open_repo(root)?;
-    let path = safe_rel(rel)?;
-    let mut index = repo.index().map_err(|e| format!("[git]读取索引失败：{e}"))?;
-    match index.add_path(path) {
-        Ok(()) => {}
-        Err(e) if e.code() == ErrorCode::NotFound => {
-            index
-                .remove_path(path)
-                .map_err(|e| format!("[git]暂存删除失败：{e}"))?;
-        }
-        Err(e) => return Err(format!("[git]暂存失败：{e}")),
-    }
-    index.write().map_err(|e| format!("[git]写索引失败：{e}"))
-}
-
-/// Unstage one path: reset its index entry to HEAD (unborn HEAD → drop it).
-pub fn git_unstage_path(root: &Path, rel: &str) -> Result<(), String> {
-    let repo = open_repo(root)?;
-    let path = safe_rel(rel)?;
-    // Bind the peeled object before matching: the temporary must drop before
-    // `repo`, otherwise the borrow outlives the repository.
-    let head_obj = repo.head().ok().and_then(|h| h.peel(ObjectType::Commit).ok());
-    match head_obj.as_ref() {
-        Some(obj) => repo
-            .reset_default(Some(obj), [path])
-            .map_err(|e| format!("[git]取消暂存失败：{e}")),
-        None => {
-            let mut index = repo.index().map_err(|e| format!("[git]读取索引失败：{e}"))?;
-            let _ = index.remove_path(path); // not in the index: nothing to undo
-            index.write().map_err(|e| format!("[git]写索引失败：{e}"))
-        }
-    }
-}
-
-/// Discard one worktree change: untracked/staged-new → delete the file (and
-/// its index entry); tracked → write the HEAD blob back and re-add it.
-/// `confirmed` is a hard guard: an unconfirmed call is rejected, so a UI
-/// wiring bug can never throw away user edits silently.
-pub fn git_discard_path(root: &Path, rel: &str, confirmed: bool) -> Result<(), String> {
-    if !confirmed {
-        return Err("[git_unconfirmed]丢弃文件改动需要显式确认；已取消".to_string());
-    }
-    let repo = open_repo(root)?;
-    let path = safe_rel(rel)?;
-    let status = repo
-        .status_file(path)
-        .map_err(|e| format!("[git]读取文件状态失败：{e}"))?;
-    if status.is_empty() {
-        return Err("[git]该文件没有可丢弃的改动".to_string());
-    }
-    let full = workdir(&repo)?.join(path);
-
-    if status.contains(Status::WT_NEW) || status.contains(Status::INDEX_NEW) {
-        if full.exists() {
-            std::fs::remove_file(&full).map_err(|e| format!("[git]删除文件失败：{e}"))?;
-        }
-        if status.contains(Status::INDEX_NEW) {
-            let mut index = repo.index().map_err(|e| format!("[git]读取索引失败：{e}"))?;
-            index
-                .remove_path(path)
-                .map_err(|e| format!("[git]移除索引条目失败：{e}"))?;
-            index.write().map_err(|e| format!("[git]写索引失败：{e}"))?;
-        }
-        return Ok(());
-    }
-
-    let head_commit = repo
-        .head()
-        .ok()
-        .and_then(|h| h.peel_to_commit().ok())
-        .ok_or_else(|| "[git]仓库还没有提交，无法恢复文件".to_string())?;
-    let entry_id = head_commit
-        .tree()
-        .ok()
-        .and_then(|t| t.get_path(path).ok().map(|e| e.id()))
-        .ok_or_else(|| {
-            "[git]文件不在 HEAD 中（已暂存的新文件请先取消暂存再删除）".to_string()
-        })?;
-    let blob = repo
-        .find_blob(entry_id)
-        .map_err(|e| format!("[git]读取 HEAD 版本失败：{e}"))?;
-    if let Some(dir) = full.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| format!("[git]创建目录失败：{e}"))?;
-    }
-    std::fs::write(&full, blob.content()).map_err(|e| format!("[git]恢复文件失败：{e}"))?;
-    let mut index = repo.index().map_err(|e| format!("[git]读取索引失败：{e}"))?;
-    index
-        .add_path(path)
-        .map_err(|e| format!("[git]重置索引条目失败：{e}"))?;
-    index.write().map_err(|e| format!("[git]写索引失败：{e}"))
-}
+mod paths;
+pub use paths::{git_discard_path, git_stage_path, git_unstage_path};
 
 #[derive(Debug, Serialize)]
 pub struct GitBranchInfo {

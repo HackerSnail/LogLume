@@ -1,0 +1,281 @@
+//! Single-file operations use literal names, including '[' and ']'.
+//! A pathspec reset can silently unstage other files matching that pattern.
+use super::{open_repo, safe_rel, workdir};
+use git2::{
+    build::CheckoutBuilder, ErrorCode, Index, IndexEntry, IndexTime, Oid, Repository, Status,
+};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+fn index(repo: &Repository) -> Result<Index, String> {
+    repo.index()
+        .map_err(|e| format!("[git]读取暂存区失败：{e}"))
+}
+
+fn write(index: &mut Index) -> Result<(), String> {
+    index
+        .write()
+        .map_err(|e| format!("[git]写入暂存区失败：{e}"))
+}
+
+fn directory_link(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // Junctions also redirect directory traversal.
+        meta.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))]
+    {
+        meta.is_symlink()
+    }
+}
+
+/// Inspect each component without following links. A leaf symlink is an
+/// entry in its own right and can be replaced or removed without opening it.
+pub(super) fn work_file(repo: &Repository, path: &Path) -> Result<Option<fs::Metadata>, String> {
+    let mut full = workdir(repo)?;
+    let mut components = path.components().peekable();
+    while let Some(part) = components.next() {
+        full.push(part);
+        let meta = match full.symlink_metadata() {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(format!("[git]读取文件信息失败：{e}")),
+        };
+        if components.peek().is_none() {
+            if meta.is_file() || meta.is_symlink() {
+                return Ok(Some(meta));
+            }
+            return Err("[git]仅支持单个文件".into());
+        }
+        if !meta.is_dir() || directory_link(&meta) {
+            return Err("[git]不能通过目录链接或普通文件操作子路径".into());
+        }
+    }
+    Err("[git]需要仓库内的文件路径".into())
+}
+
+fn literal_entry(index: &Index, path: &Path) -> Result<Option<IndexEntry>, String> {
+    if (1..=3).any(|stage| index.get_path(path, stage).is_some()) {
+        return Err("[git_conflict]此文件有合并冲突，请先选择要保留的版本".into());
+    }
+    let entry = index.get_path(path, 0);
+    if let Some(e) = &entry {
+        if e.path != path.as_os_str().as_encoded_bytes() {
+            return Err("[git]路径与暂存区大小写不一致，请刷新后重试".into());
+        }
+        if !matches!(e.mode, 0o100644 | 0o100755 | 0o120000) {
+            return Err("[git]仅支持单个文件，不支持子模块".into());
+        }
+    }
+    Ok(entry)
+}
+
+fn head_entry(repo: &Repository, path: &Path) -> Result<Option<IndexEntry>, String> {
+    let tree = match repo.head() {
+        Ok(head) => head
+            .peel_to_tree()
+            .map_err(|e| format!("[git]读取 HEAD 失败：{e}"))?,
+        Err(e) if e.code() == ErrorCode::UnbornBranch => return Ok(None),
+        Err(e) => return Err(format!("[git]读取 HEAD 失败：{e}")),
+    };
+    let file = match tree.get_path(path) {
+        Ok(file) => file,
+        Err(e) if e.code() == ErrorCode::NotFound => return Ok(None),
+        Err(e) => return Err(format!("[git]读取 HEAD 文件失败：{e}")),
+    };
+    let mode = file.filemode() as u32;
+    if !matches!(mode, 0o100644 | 0o100755 | 0o120000) {
+        return Err("[git]不能对目录或子模块执行单文件操作".into());
+    }
+    // Do not inherit stat data from the working copy. Its bytes can differ.
+    Ok(Some(IndexEntry {
+        id: file.id(),
+        mode,
+        path: path.as_os_str().as_encoded_bytes().to_vec(),
+        ctime: IndexTime::new(0, 0),
+        mtime: IndexTime::new(0, 0),
+        dev: 0,
+        ino: 0,
+        uid: 0,
+        gid: 0,
+        file_size: 0,
+        flags: 0,
+        flags_extended: 0,
+    }))
+}
+
+fn identity(entry: Option<&IndexEntry>) -> Option<(Oid, u32)> {
+    entry.map(|e| (e.id, e.mode))
+}
+
+fn guard_file_slot(index: &Index, path: &Path) -> Result<(), String> {
+    let mut prefix = path.as_os_str().as_encoded_bytes().to_vec();
+    prefix.push(b'/');
+    if index.iter().any(|e| e.path.starts_with(&prefix))
+        || path
+            .ancestors()
+            .skip(1)
+            .take_while(|p| !p.as_os_str().is_empty())
+            .any(|p| index.get_path(p, 0).is_some())
+    {
+        return Err("[git]该文件与暂存区中的目录或父文件冲突，请分别处理".into());
+    }
+    Ok(())
+}
+
+fn replace_entry(
+    index: &mut Index,
+    path: &Path,
+    target: Option<&IndexEntry>,
+) -> Result<(), String> {
+    match target {
+        Some(item) => index.add(item),
+        None => index.remove(path, 0),
+    }
+    .map_err(|e| format!("[git]更新暂存条目失败：{e}"))?;
+    write(index)
+}
+
+pub fn git_stage_path(root: &Path, rel: &str) -> Result<(), String> {
+    let repo = open_repo(root)?;
+    let path = safe_rel(rel)?;
+    let mut index = index(&repo)?;
+    let old = literal_entry(&index, path)?;
+    if work_file(&repo, path)?.is_some() {
+        if old.is_none() {
+            guard_file_slot(&index, path)?;
+        }
+        index
+            .add_path(path)
+            .map_err(|e| format!("[git]暂存失败：{e}"))?;
+    } else {
+        if old.is_none() {
+            return Err("[git]文件已不存在，请刷新后重试".into());
+        }
+        index
+            .remove(path, 0)
+            .map_err(|e| format!("[git]暂存删除失败：{e}"))?;
+    }
+    write(&mut index)
+}
+
+pub fn git_unstage_path(root: &Path, rel: &str) -> Result<(), String> {
+    let repo = open_repo(root)?;
+    let path = safe_rel(rel)?;
+    let mut index = index(&repo)?;
+    let before = literal_entry(&index, path)?;
+    let head = head_entry(&repo, path)?;
+    if identity(before.as_ref()) == identity(head.as_ref()) {
+        return Err("[git]该路径没有已暂存的改动".into());
+    }
+    if before.is_none() {
+        guard_file_slot(&index, path)?;
+    }
+    replace_entry(&mut index, path, head.as_ref())
+}
+
+fn file_status(repo: &Repository, rel: &str) -> Result<Status, String> {
+    let mut opts = git2::StatusOptions::new();
+    opts.disable_pathspec_match(true)
+        .pathspec(rel)
+        .include_untracked(true)
+        .recurse_untracked_dirs(true)
+        .include_ignored(false);
+    let entries = repo
+        .statuses(Some(&mut opts))
+        .map_err(|e| format!("[git]读取文件状态失败：{e}"))?;
+    let status = entries
+        .iter()
+        .filter(|e| e.path_bytes() == rel.as_bytes())
+        .fold(Status::empty(), |s, e| s | e.status());
+    if status.is_empty() {
+        return Err("[git]该文件没有可丢弃的改动".into());
+    }
+    Ok(status)
+}
+
+/// Materialize in an empty directory on the destination volume so checkout
+/// applies attributes, executable bits and symlinks without touching any
+/// existing file. Rename replaces only the selected hard-link entry.
+struct Prepared {
+    _dir: tempfile::TempDir,
+    file: PathBuf,
+}
+
+fn prepare(repo: &Repository, path: &Path, target: &IndexEntry) -> Result<Prepared, String> {
+    let full = workdir(repo)?.join(path);
+    let parent = full.parent().ok_or("[git]文件缺少父目录")?;
+    fs::create_dir_all(parent).map_err(|e| format!("[git]创建目录失败：{e}"))?;
+    let dir = tempfile::tempdir_in(parent).map_err(|e| format!("[git]创建临时目录失败：{e}"))?;
+    let mut single = Index::new().map_err(|e| e.to_string())?;
+    single
+        .add(target)
+        .map_err(|e| format!("[git]准备文件版本失败：{e}"))?;
+    let mut checkout = CheckoutBuilder::new();
+    checkout
+        .force()
+        .disable_pathspec_match(true)
+        .path(path)
+        .target_dir(dir.path())
+        .update_index(false)
+        .refresh(false);
+    repo.checkout_index(Some(&mut single), Some(&mut checkout))
+        .map_err(|e| format!("[git]提取文件版本失败：{e}"))?;
+    let file = dir.path().join(path);
+    let meta = file
+        .symlink_metadata()
+        .map_err(|e| format!("[git]未能提取所选文件：{e}"))?;
+    if !meta.is_file() && !meta.is_symlink() {
+        return Err("[git]待还原的版本并非单个文件".into());
+    }
+    Ok(Prepared { _dir: dir, file })
+}
+
+pub fn git_discard_path(root: &Path, rel: &str, confirmed: bool) -> Result<(), String> {
+    if !confirmed {
+        return Err("[git_unconfirmed]丢弃文件改动需要显式确认，已取消".into());
+    }
+    let repo = open_repo(root)?;
+    let path = safe_rel(rel)?;
+    let disk = work_file(&repo, path)?;
+    let status = file_status(&repo, rel)?;
+    let mut index = index(&repo)?;
+    let before = literal_entry(&index, path)?;
+    let head = head_entry(&repo, path)?;
+    if head.is_none() && before.is_none() && !status.contains(Status::WT_NEW) {
+        return Err("[git]没有可丢弃的文件版本，请刷新后重试".into());
+    }
+    if before.is_none() && head.is_some() {
+        guard_file_slot(&index, path)?;
+    }
+    let staged = identity(before.as_ref()) != identity(head.as_ref());
+    let prepared = head.as_ref().map(|e| prepare(&repo, path, e)).transpose()?;
+    let full = workdir(&repo)?.join(path);
+    if staged {
+        replace_entry(&mut index, path, head.as_ref())?;
+    }
+    let result = if let Some(p) = prepared {
+        fs::rename(&p.file, &full)
+    } else if disk.is_some() {
+        fs::remove_file(&full)
+    } else {
+        Ok(())
+    };
+    if let Err(e) = result {
+        // A read-only or open destination may refuse replacement. Revert
+        // only our own index entry and keep all unrelated entries intact.
+        if staged {
+            index
+                .read(true)
+                .map_err(|err| format!("[git]未能还原磁盘文件：{e}，重读暂存区失败：{err}"))?;
+            if identity(literal_entry(&index, path)?.as_ref()) != identity(head.as_ref()) {
+                return Err("[git]未能还原磁盘文件，暂存区已另行修改，请刷新".into());
+            }
+            replace_entry(&mut index, path, before.as_ref())?;
+        }
+        return Err(format!("[git]还原磁盘文件失败：{e}"));
+    }
+    Ok(())
+}

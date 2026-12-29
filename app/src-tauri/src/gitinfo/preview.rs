@@ -1,6 +1,6 @@
 //! Bound both sides before libgit2 generates a patch. The inspector can sit
 //! next to multi-gigabyte logs, including untracked files in a new repo.
-use super::{open_repo, safe_rel, workdir};
+use super::{open_repo, paths::work_file, safe_rel};
 use git2::{Diff, DiffFormat, DiffLineType, DiffOptions, ErrorCode, ObjectType, Repository, Tree};
 use serde::Serialize;
 use std::path::Path;
@@ -47,42 +47,9 @@ fn blob_size(repo: &Repository, id: git2::Oid) -> Result<u64, String> {
         .map_err(|e| e.to_string())
 }
 
-fn work_size(repo: &Repository, path: &Path) -> Result<u64, String> {
-    let mut full = workdir(repo)?;
-    let mut parts = path.components().peekable();
-    while let Some(part) = parts.next() {
-        full.push(part);
-        let meta = match full.symlink_metadata() {
-            Ok(m) => m,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
-            Err(e) => return Err(format!("读取文件信息失败：{e}")),
-        };
-        if parts.peek().is_none() {
-            if meta.is_file() || meta.is_symlink() {
-                return Ok(meta.len());
-            }
-            return Err("仅支持单个文件的差异预览".into());
-        }
-        if !meta.is_dir() || meta.is_symlink() {
-            return Err("无法通过目录链接预览文件".into());
-        }
-    }
-    Err("需要仓库内的文件路径".into())
-}
-
 pub fn git_diff_file(root: &Path, rel: &str, against: &str) -> Result<GitDiffPreview, String> {
     let repo = open_repo(root)?;
     let path = safe_rel(rel)?;
-    if rel.is_empty()
-        || rel.contains('\0')
-        || rel.ends_with('/')
-        || path.file_name().is_none()
-        || path
-            .components()
-            .any(|c| c.as_os_str().eq_ignore_ascii_case(".git"))
-    {
-        return Err("需要仓库内的文件路径".into());
-    }
     let mut opts = DiffOptions::new();
     opts.disable_pathspec_match(true)
         .pathspec(rel)
@@ -93,7 +60,7 @@ pub fn git_diff_file(root: &Path, rel: &str, against: &str) -> Result<GitDiffPre
     let unstaged = against == "WORKTREE";
     let diff =
         if staged || unstaged || against.eq_ignore_ascii_case("head") || against.is_empty() {
-            if !staged && work_size(&repo, path)? > INPUT_LIMIT {
+            if !staged && work_file(&repo, path)?.is_some_and(|meta| meta.len() > INPUT_LIMIT) {
                 return Ok(oversized());
             }
             let head = match repo.head() {

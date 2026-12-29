@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-29 — 按字面路径取消暂存与还原，保护重建文件、其他暂存条目及硬链接
+
+**Files:** `app/src-tauri/src/gitinfo.rs`、`gitinfo/{paths,path_tests,preview}.rs`、`README.md`、`docs/features.md`。
+**Why:** 临时仓库复现四种错误：取消暂存 run[1].log 也取消 run1.log，目录参数可影响整个子树，暂存删除后重建被当作新文件删除，原地写入改掉另一硬链接。改为精确操作单条索引，按 HEAD 条目判断还原与删除。临时检出保留行尾过滤和模式，替换失败时恢复原暂存条目。与差异预览共享路径和目录链接检查。
+**验证:** `cargo test --locked -p lumelog-app --lib gitinfo::path_tests:: -- --nocapture` 改前 4 失败、1 通过，修复后首批 5 项全部通过。再覆盖目录冲突、索引锁、Windows 文件占用、忽略与缺失父目录。`cargo test --locked -p lumelog-app --lib gitinfo::` 34 通过，`cargo test --locked --workspace` 843 通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings` 通过。均在 Windows 的临时仓库中验证，Unix 专用符号链接测试未在本机运行。
+
 ## 2026-12-29 — CAN 趋势按同组帧同步对照两个读数，保留独立刻度、缺值与参考差
 
 **Files:** `app/frontend/src/{can-trace,can-trace.test,can-trace-data,can-trace-lane,can-trace-plot,can-trace-export,can-trace-export.test}.ts`、`can-trace.css`、`README.md`、`docs/features.md`。
