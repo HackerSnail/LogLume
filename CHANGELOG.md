@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-29 — DBC 离线试算可逐位翻转、设立比较基准和复制字节差异
+
+**Files:** `app/frontend/src/{dbc-trial,dbc-trial-bits,dbc-byte-diff,dbc-byte-diff.test}.ts`、`dbc-trial.css`、`README.md`、`docs/features.md`。
+**Why:** 排查跨字节标志和选择器时需要知道改了哪些位。点击载荷字节即可对照基准、查看 DBC 位号和原始值位号，支持方向键、翻转、赋值、撤销、恢复和逐处跳转。差异表保留异或掩码，新增、缺少的字节不按零值处理。
+**验证:** `npm --prefix app/frontend test -- src/dbc-byte-diff.test.ts src/dbc-trial.test.ts src/can-limits.test.ts src/can-trace.test.ts src/can-trace-data.test.ts src/can-trace-export.test.ts src/canpanel.test.ts src/parser-export.test.ts src/menu-contract.test.ts src/dbc-model.test.ts src/dbc-browser.test.ts` 109 通过，`vitest run --maxWorkers=3 --minWorkers=1` 918 通过，`npm --prefix app/frontend run build` 通过。逐一核对 65,536 个字节对。Windows WebView2 验证原帧与自定基准、空载荷和 64 字节 FD、320 像素宽下第 511 位操作及焦点、快捷键和 TSV。BLF 第 4 帧验证翻转 Motorola 符号位令旧预览失效、回读 -0.0，再应用 -12.5，变化位为 70、64、78、75。
+
 ## 2026-12-29 — 离线试算支持按信号改值，预览回读、字节和复用变化并撤销重做
 
 **Files:** `crates/lumelog-can/src/{encode,lib}.rs`、`crates/lumelog-can/tests/bitorder_golden.rs`、`app/src-tauri/src/{dbc_browser/trial,dbc_browser/trial/edit,lib}.rs`、`app/frontend/src/{dbc-trial,dbc-trial-edit,dbc-trial-model,dbc-trial.test}.ts`、`dbc-trial.css`、`README.md`、`docs/features.md`。

@@ -1,7 +1,8 @@
 import { el, errorMessage } from "./dbc-detail";
-import { formula, messageId, signalBits, typeLabel, type Catalog, type DbcSignal } from "./dbc-model";
-import { candumpText, hexByte, parsePayload, payloadText, readTrial, trialCells, trialTsv,
+import { formula, messageId, typeLabel, type Catalog } from "./dbc-model";
+import { candumpText, parsePayload, payloadText, readTrial, trialCells, trialTsv,
   TrialHistory, type Sample, type TrialPage, type TrialQuery } from "./dbc-trial-model";
+import { TrialBytes } from "./dbc-trial-bits";
 import { TrialEditor } from "./dbc-trial-edit";
 import { floatBits } from "./canseries";
 import "./dbc-trial.css";
@@ -37,8 +38,7 @@ const template = `
     <button data-act="frame" title="复制一条无时间戳的 candump 数据帧">复制 candump</button>
   </div>
   <textarea id="trial-input" rows="2" autocomplete="off" spellcheck="false" placeholder="粘贴 01 0A FF 或 010AFF，留空为 0 字节"></textarea>
-  <div class="dt-stats" role="status"></div>
-  <div class="dt-bytes" aria-label="载荷字节，按序号从 0 开始"></div>
+  <div class="dt-payload"></div>
 </div>
 <div class="dbc-tools">
   <input type="search" aria-label="查找试算信号" placeholder="查信号、单位或 #序号" maxlength="240" autocomplete="off">
@@ -73,6 +73,7 @@ export class TrialDialog {
   private input: HTMLTextAreaElement;
   private editor: TrialEditor;
   private history: TrialHistory;
+  private bytes: TrialBytes;
   private search: HTMLInputElement;
   private category: HTMLSelectElement;
   private scroller: HTMLElement;
@@ -101,6 +102,10 @@ export class TrialDialog {
     const zero = () => payloadText(Array<number>(Math.min(this.msg.dlc, 64)).fill(0));
     this.input.value = drafts.get(message) ?? (sample ? original : zero());
     this.history = new TrialHistory(this.input.value);
+    this.bytes = new TrialBytes(this.get(".dt-payload"), parsePayload(sample ? original : this.input.value), !!sample, {
+      apply: data => { if (host.current()) this.replace(payloadText(data), false); },
+      copy: text => void this.copy(text, "字节差异"),
+    });
     this.button("undo").onclick = () => this.replace(this.history.step(false));
     this.button("redo").onclick = () => this.replace(this.history.step(true));
     this.editor = new TrialEditor(this.get(".dt-editor"), {
@@ -133,16 +138,20 @@ export class TrialDialog {
       this.refresh(this.offset, true);
     };
     this.input.onblur = () => this.history.finish();
+    const undoKey = (e: KeyboardEvent) => {
+      if (e.isComposing || e.altKey || !(e.ctrlKey || e.metaKey)) return;
+      const key = e.key.toLowerCase();
+      if (key !== "z" && (key !== "y" || e.shiftKey)) return;
+      e.preventDefault();
+      const redo = key === "y" || e.shiftKey;
+      if (redo ? this.history.canRedo : this.history.canUndo) {
+        this.replace(this.history.step(redo), e.target === this.input);
+      }
+    };
+    this.get(".dt-payload").onkeydown = undoKey;
     this.input.onkeydown = e => {
       if (e.isComposing || e.altKey) return;
-      if (e.ctrlKey || e.metaKey) {
-        const key = e.key.toLowerCase();
-        if (key === "z" || (key === "y" && !e.shiftKey)) {
-          e.preventDefault();
-          this.button(key === "y" || e.shiftKey ? "redo" : "undo").click();
-        }
-        return;
-      }
+      if (e.ctrlKey || e.metaKey) return undoKey(e);
       if (e.key !== "Enter" || e.shiftKey) return;
       e.preventDefault();
       this.refresh(this.offset);
@@ -153,7 +162,7 @@ export class TrialDialog {
     this.root.oncancel = e => {
       e.preventDefault();
       if (this.editor.close()) this.button("edit").focus();
-      else this.close();
+      else if (!this.bytes.collapse()) this.close();
     };
     this.root.onclose = () => this.close();
     this.root.onkeydown = e => e.stopPropagation();
@@ -164,6 +173,7 @@ export class TrialDialog {
       this.resize = new ResizeObserver(() => {
         this.reveal();
         this.editor.reveal();
+        this.bytes.reveal();
       });
       this.resize.observe(this.scroller);
       this.resize.observe(this.root);
@@ -196,12 +206,14 @@ export class TrialDialog {
     this.host.closed();
   }
 
-  private replace(text: string) {
+  private replace(text: string, focus = true) {
     this.history.record(text);
     this.input.value = text;
     this.refresh(this.offset);
-    this.input.focus();
-    this.input.select();
+    if (focus) {
+      this.input.focus();
+      this.input.select();
+    }
   }
 
   private refresh(offset: number, wait = false) {
@@ -218,7 +230,6 @@ export class TrialDialog {
     this.get(".dt-empty").textContent = "";
     this.scroller.removeAttribute("aria-activedescendant");
     this.scroller.setAttribute("aria-busy", "false");
-    this.get(".dt-bytes").replaceChildren();
     this.tell("选中信号可查看对应字节，双击或按 Enter 查看定义");
     for (const key of ["copy", "frame", "pad", "edit", "rows", "definition", "prev", "next"]) this.button(key).disabled = true;
     const stats = this.get(".dt-stats");
@@ -228,6 +239,7 @@ export class TrialDialog {
       this.input.removeAttribute("aria-invalid");
     } catch (e) {
       this.data = [];
+      this.bytes.invalid();
       this.input.setAttribute("aria-invalid", "true");
       stats.textContent = errorMessage(e);
       stats.classList.add("warn");
@@ -240,7 +252,7 @@ export class TrialDialog {
     this.button("pad").disabled = this.data.length >= this.msg.dlc || this.msg.dlc > 64;
     const size = `载荷 ${this.data.length} 字节 · 声明 ${this.msg.dlc} 字节`;
     stats.textContent = size + " · 正在试算…";
-    this.drawBytes();
+    this.bytes.update(this.data);
     this.scroller.setAttribute("aria-busy", "true");
     const query: TrialQuery = {
       message: this.host.message, data: this.data, offset, text: this.search.value,
@@ -295,10 +307,10 @@ export class TrialDialog {
     this.scroller.setAttribute("aria-rowcount", String(count + 1));
     this.scroller.scrollTop = 0;
     const at = rows.findIndex(r => r.signal.position === this.preferred);
-    if (rows.length) this.select(Math.max(0, at));
+    if (rows.length) this.select(Math.max(0, at), false);
   }
 
-  private select(i: number) {
+  private select(i: number, follow = true) {
     const row = this.page?.rows[i];
     if (!row || i === this.selected) return;
     const body = this.get("tbody");
@@ -319,7 +331,7 @@ export class TrialDialog {
     const parts = [s.littleEndian ? "Intel" : "Motorola", typeLabel(s), `起始位 ${s.startBit} · ${s.length} 位`, formula(s), bits, issue];
     if (v?.rawExact && !v.floatType) parts.push("物理值按双精度计算，完整整数见原始值");
     line.replaceChildren(el("b", "", `#${s.position + 1} ${s.name}`), "　" + parts.filter(Boolean).join(" · "));
-    this.drawBytes(s);
+    this.bytes.highlight(s, follow);
     this.reveal();
   }
 
@@ -332,23 +344,6 @@ export class TrialDialog {
     const rect = item.getBoundingClientRect();
     if (rect.top < top || rect.height > bottom - top) this.scroller.scrollTop += rect.top - top;
     else if (rect.bottom > bottom) this.scroller.scrollTop += rect.bottom - bottom;
-  }
-
-  private drawBytes(signal?: DbcSignal) {
-    const grid = this.get(".dt-bytes");
-    const masks = new Uint8Array(64);
-    if (signal) for (const index of signalBits(signal)) {
-      if (index < 512) masks[index >> 3] |= 1 << (index & 7);
-    }
-    const frag = document.createDocumentFragment();
-    for (const [i, value] of this.data.entries()) {
-      const byte = el("span", masks[i] ? "dt-hit" : "");
-      byte.append(el("small", "", String(i)), el("b", "", hexByte(value)));
-      const bits = value.toString(2).padStart(8, "0");
-      byte.title = `字节 ${i} · ${bits} · 信号掩码 0x${hexByte(masks[i])}`;
-      frag.append(byte);
-    }
-    grid.replaceChildren(frag);
   }
 
   private key(e: KeyboardEvent) {

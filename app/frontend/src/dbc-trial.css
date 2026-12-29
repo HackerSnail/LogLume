@@ -23,7 +23,11 @@
 .dbc-trial textarea[aria-invalid=true] { border-color: var(--dbc-warning); }
 .dbc-trial .dt-stats { color: var(--dbc-ink); font-size: var(--fs-12); }
 .dbc-trial .dt-stats.warn { color: var(--dbc-warning); }
+.dbc-trial .dt-payload { display: grid; gap: 6px; grid-template-columns: minmax(0, 1fr); }
+.dbc-trial .dt-compare .dt-stats { margin-right: auto; }
+.dbc-trial .dt-compare button { font-size: var(--fs-12); white-space: normal; color: var(--dbc-key); }
 .dbc-trial .dt-bytes {
+  position: relative;
   display: flex;
   flex-wrap: wrap;
   gap: 3px;
@@ -32,7 +36,9 @@
   user-select: text;
 }
 .dbc-trial .dt-bytes:empty { display: none; }
-.dbc-trial .dt-bytes span {
+.dbc-trial .dt-bytes button {
+  position: relative;
+  border: 0;
   display: grid;
   gap: 2px;
   min-width: 32px;
@@ -45,6 +51,50 @@
 }
 .dbc-trial .dt-bytes small { font-size: 10px; }
 .dbc-trial .dt-bytes .dt-hit { color: var(--dbc-key); background: var(--accent-soft); box-shadow: inset 0 -2px var(--dbc-key); }
+.dbc-trial .dt-bytes button[aria-expanded=true] { outline: 2px solid var(--dbc-key); outline-offset: -2px; }
+.dbc-trial .dt-delta::after {
+  content: "";
+  position: absolute;
+  right: 2px;
+  top: 2px;
+  width: 6px;
+  height: 6px;
+  background: var(--dbc-warning);
+  border-radius: 50%;
+}
+.dbc-trial .dt-bits {
+  display: grid;
+  gap: 6px;
+  border-radius: var(--r-sm);
+  background: var(--bg);
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  font-size: var(--fs-12);
+  grid-template-columns: minmax(0, 1fr);
+}
+.dbc-trial .dt-diff { margin-right: auto; }
+.dbc-trial .dt-bit-row, .dbc-trial .dt-bit-nav { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.dbc-trial .dt-bit-nav b { text-align: center; min-width: 6ch; }
+.dbc-trial .dt-byte-values { font: 13px/1.35 var(--font-mono); white-space: nowrap; }
+.dbc-trial .dt-switches {
+  flex: 1 1 292px;
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: 3px;
+}
+.dbc-trial .dt-switches button {
+  display: grid;
+  justify-items: center;
+  grid-template-rows: 14px 18px 14px;
+  padding: 2px 0;
+  position: relative;
+  font: 13px/1.35 var(--font-mono);
+}
+.dbc-trial .dt-switches small { font-size: 10px; }
+.dbc-trial .dt-switches [aria-pressed=true] strong { color: var(--dbc-key); }
+.dbc-trial .dt-switches .dt-mapped { background: var(--accent-soft); }
+.dbc-trial .dt-switches .dt-mapped small:last-child { color: var(--dbc-key); font-weight: 600; }
+.dbc-trial .dt-bit-note { overflow-wrap: anywhere; max-height: 52px; overflow: auto; }
 .dbc-trial .dt-scroller {
   min-height: 158px;
   flex: 1;
@@ -73,6 +123,8 @@
 .dbc-trial .dt-page { font-size: var(--fs-12); color: var(--dbc-ink); }
 @media (max-width: 690px) {
   .dbc-trial .dt-input { padding: 9px; }
+  .dbc-trial .dt-bits { padding: 6px; }
+  .dbc-trial .dt-switches { flex-basis: 100%; }
   .dbc-trial .dt-selected { padding: 7px 9px; }
   .dbc-trial .dt-bytes { max-height: 90px; }
   .dbc-trial .dt-origin { flex: 1 1 55%; }
