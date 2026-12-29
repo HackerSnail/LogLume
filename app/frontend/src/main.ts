@@ -124,7 +124,7 @@ import { extOf } from "./encoding-menu";
 import { refreshSyntax, registerPluginLanguages, selectedSyntax, syntaxModes } from "./syntax-catalog";
 import type { SyntaxReport } from "./syntax-report";
 import { initTheme } from "./theme";
-import { mountGitPanel } from "./gitpanel";
+import { InspectorGit } from "./inspector-git";
 import {
   makeResizable,
   loadFlag,
@@ -270,6 +270,7 @@ let sidebarCountEl: HTMLElement | null = null;
 let sidebarHandleEl: HTMLElement | null = null;
 let inspectorEl: HTMLElement | null = null;
 let inspectorBodyEl: HTMLElement | null = null;
+let inspectorGit: InspectorGit | null = null;
 let inspectorHandleEl: HTMLElement | null = null;
 let sidebarCollapsed = false;
 let inspectorCollapsed = false;
@@ -504,9 +505,12 @@ function layout(): void {
   const inspTitle = document.createElement("div");
   inspTitle.className = "panel-title";
   inspTitle.textContent = "文档信息";
+  const scroll = document.createElement("div");
+  scroll.className = "insp-body";
   inspectorBodyEl = document.createElement("div");
-  inspectorBodyEl.className = "insp-body";
-  insp.append(inspTitle, inspectorBodyEl);
+  inspectorGit = new InspectorGit({ toast: toastMsg, error: reportError });
+  scroll.append(inspectorBodyEl, inspectorGit.root);
+  insp.append(inspTitle, scroll);
 
   const center = document.createElement("div");
   center.className = "center";
@@ -819,6 +823,7 @@ function updatePaneVisibility(): void {
   const right = inspectorVisible();
   sidebarEl?.classList.toggle("collapsed", !left);
   inspectorEl?.classList.toggle("collapsed", !right);
+  inspectorGit?.setVisible(right);
   if (sidebarHandleEl) sidebarHandleEl.style.display = left && !small ? "" : "none";
   if (inspectorHandleEl) inspectorHandleEl.style.display = right && !small ? "" : "none";
 }
@@ -1306,11 +1311,12 @@ function installContextMenus(): void {
 
 /** Fill the inspector with the active document's metadata (spec §5.4 ⚠ detail)
  *  plus per-path tags (Plan 33, NoteLume-style sections). */
-function updateInspector(docId: number | null): void {
+function updateInspector(docId: number | null, refreshGit = false): void {
   const body = inspectorBodyEl;
   if (!body) return;
   body.textContent = "";
   const ds = docId != null ? docStates.get(docId) : undefined;
+  inspectorGit?.setFile(ds && !isDraft(ds.path) ? ds.path : null, refreshGit);
   if (!ds) {
     const empty = document.createElement("div");
     empty.className = "insp-empty";
@@ -1347,23 +1353,6 @@ function updateInspector(docId: number | null): void {
   if (isDraft(ds.path)) return;
   body.append(inspSection("标签"));
   body.append(buildTagBlock(ds.path));
-
-  body.append(inspSection("Git"));
-  const gitBox = document.createElement("div");
-  gitBox.id = "insp-git";
-  gitBox.dataset.path = ds.path;
-  gitBox.className = "insp-empty";
-  gitBox.textContent = "检测中…";
-  body.append(gitBox);
-  void fillGitSection(ds.path);
-}
-
-/** Inspector Git section (NoteLume parity) — `mountGitPanel` owns the async
- *  probe, change list, history, commit form and diff preview. */
-function fillGitSection(path: string): void {
-  const box = document.getElementById("insp-git");
-  if (!box) return;
-  mountGitPanel(box, path, { toast: toastMsg, error: reportError });
 }
 
 function inspSection(title: string): HTMLElement {
@@ -1421,10 +1410,10 @@ function buildTagBlock(path: string): HTMLElement {
   return wrap;
 }
 
-function refreshPanels(): void {
+function refreshPanels(refreshGit = false): void {
   updateStartPage();
   refreshSidebar();
-  updateInspector(tabs.active()?.info.docId ?? null);
+  updateInspector(tabs.active()?.info.docId ?? null, refreshGit);
   aiPanel?.setDocKind(isLogDocument(tabs.active()?.info.path ?? null));
   switchCanView();
 }
@@ -4486,7 +4475,7 @@ async function reloadDocFromDisk(docId: number, path: string, discard?: EditorSn
     clearExternalWarning(docId);
     syncStatus(docId);
     if (tabs.active()?.info.docId === docId) {
-      refreshPanels();
+      refreshPanels(true);
     } else refreshSidebar();
     toastMsg(`已重新加载：${basenameOf(path)}`);
   } catch (err) {
@@ -4788,7 +4777,7 @@ function afterSave(
   }
   if (docId === tabs.active()?.info.docId) {
     syncStatus(docId);
-    refreshPanels();
+    refreshPanels(true);
   } else refreshSidebar();
   void refreshWatchStatus();
 }

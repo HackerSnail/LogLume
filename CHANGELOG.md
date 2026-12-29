@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-29 — 按需加载 Git 检查器，保留日志滚动时的输入并按路径找最近一次修改
+
+**Files:** `app/src-tauri/src/{commands,gitinfo}.rs`、`app/frontend/src/{main,inspector-git,inspector-git.test,gitpanel,gitpanel.test,ipc}.ts`、`styles.css`、`README.md`、`docs/features.md`。
+**Why:** 大日志刷新窗口会反复挂载 Git，隐藏信息栏仍会查仓库，历史查询还可能把更早的提交当成最后改动。拆开属性和 Git 的更新，按可见性加载，合并快速切换并清理旧菜单和请求。读取移到后台，历史改为按需沿第一父提交比较相邻树的文件内容和模式。
+**验证:** `cargo test --locked --workspace` 833 通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings` 通过。`npm --prefix app/frontend test -- src/inspector-git.test.ts src/gitpanel.test.ts` 25 通过，`vitest run --maxWorkers=3 --minWorkers=1` 800 通过，`npm --prefix app/frontend run build` 通过。Windows WebView2 对本地开发包计数，收起或隐藏后切换均 0 次 Git 调用，快速切换 24 次只读 1 次状态。最近修改跳过 3 次无关提交，摘要和差异正确。主脚本 387.37 → 351.85 kB。
+
 ## 2026-12-29 — 分开预览和提交暂存区，按路径与状态筛选完整 Git 变更列表
 
 **Files:** `app/src-tauri/src/{commands,gitinfo,gitinfo/changes,gitinfo/preview}.rs`、`app/frontend/src/{git-changes,gitpanel,gitpanel.test,ipc}.ts`、`styles.css`、`README.md`、`docs/features.md`。

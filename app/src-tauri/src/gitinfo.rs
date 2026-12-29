@@ -31,6 +31,8 @@ pub struct GitInfo {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file_status: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub relative_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub last_commit: Option<LastCommit>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub identity: Option<GitIdentity>,
@@ -48,6 +50,7 @@ pub struct GitIdentity {
 
 #[derive(Debug, Serialize)]
 pub struct LastCommit {
+    pub id: String,
     pub hash: String,
     pub subject: String,
     /// Unix seconds (front end formats).
@@ -93,7 +96,7 @@ pub fn status_label(s: Status) -> Option<String> {
     }
 }
 
-fn probe_repo(repo: &Repository, file: &Path) -> GitInfo {
+fn probe_repo(repo: &Repository, file: &Path, history: bool) -> GitInfo {
     let root = repo
         .workdir()
         .map(|p| p.to_string_lossy().to_string())
@@ -115,16 +118,26 @@ fn probe_repo(repo: &Repository, file: &Path) -> GitInfo {
             .filter(|r| r.symbolic_target().is_none())
             .map(|_| "（分离 HEAD）".to_string()),
     };
-    let file_status = repo_relative_path(repo, file)
-        .and_then(|rel| repo.status_file(&rel).ok())
+    let relative = repo_relative_path(repo, file);
+    let file_status = relative
+        .as_deref()
+        .and_then(|rel| repo.status_file(rel).ok())
         .and_then(status_label);
-    let last_commit = last_commit_for(repo, file);
+    let last_commit = relative
+        .as_deref()
+        .filter(|_| history)
+        .and_then(|rel| last_commit_for(repo, rel));
+    let relative_path = relative.and_then(|p| {
+        let s = p.to_str()?;
+        Some(if cfg!(windows) { s.replace('\\', "/") } else { s.to_string() })
+    });
     let identity = repo_config_identity(repo);
     GitInfo {
         repo: true,
         root,
         branch,
         file_status,
+        relative_path,
         last_commit,
         identity,
         unavailable: None,
@@ -137,6 +150,7 @@ fn probe_err(unavailable: Option<String>) -> GitInfo {
         root: None,
         branch: None,
         file_status: None,
+        relative_path: None,
         last_commit: None,
         identity: None,
         unavailable,
@@ -144,9 +158,9 @@ fn probe_err(unavailable: Option<String>) -> GitInfo {
 }
 
 /// Probe the repo containing `dir`, reporting `file`'s status (absolute path).
-pub fn git_probe(dir: &Path, file: &Path) -> GitInfo {
+pub fn git_probe(dir: &Path, file: &Path, history: bool) -> GitInfo {
     match Repository::discover(dir) {
-        Ok(repo) => probe_repo(&repo, file),
+        Ok(repo) => probe_repo(&repo, file, history),
         Err(e) if e.code() == ErrorCode::NotFound => probe_err(None),
         Err(e) => probe_err(Some(format!("git 不可用：{e}"))),
     }
@@ -156,34 +170,33 @@ pub fn git_init(dir: &Path) -> Result<(), git2::Error> {
     Repository::init(dir).map(|_| ())
 }
 
-/// Last commit that touched `file` (absolute path); walks from HEAD comparing
-/// the path's oid against each parent tree. Empty repo → None.
-fn last_commit_for(repo: &Repository, file: &Path) -> Option<LastCommit> {
-    let rel = repo_relative_path(repo, file)?;
-    let mut rev = repo.revwalk().ok()?;
-    rev.push_head().ok()?;
-    let mut previous: Option<git2::Oid> = None;
-    for oid in rev.flatten() {
-        let commit = repo.find_commit(oid).ok()?;
-        let tree = commit.tree().ok()?;
-        let entry = tree.get_path(&rel).ok().map(|e| e.id());
-        if entry != previous {
-            if let (Some(cur), Some(parent)) = (&entry, commit.parent(0).ok()) {
-                let had = parent.tree().ok()?.get_path(&rel).ok().map(|e| e.id());
-                if had == Some(*cur) {
-                    previous = entry;
-                    continue; // path unchanged in this commit
-                }
+/// Most recent change of the current path along the first-parent chain.
+/// Comparing adjacent trees reports the commit *introducing* the new blob,
+/// even when unrelated commits sit between it and HEAD.
+fn last_commit_for(repo: &Repository, rel: &Path) -> Option<LastCommit> {
+    let mut current = repo.head().ok()?.peel_to_commit().ok()?;
+    let identity = |c: &git2::Commit<'_>| {
+        let tree = c.tree().ok()?;
+        let entry = tree.get_path(rel).ok()?;
+        Some((entry.id(), entry.filemode()))
+    };
+    // No current entry (e.g. a new multi-GB log): no history to scan.
+    let target = identity(&current)?;
+    loop {
+        if current.parent_count() > 0 {
+            let parent = current.parent(0).ok()?;
+            if identity(&parent) == Some(target) {
+                current = parent;
+                continue;
             }
-            return Some(LastCommit {
-                hash: commit.as_object().short_id().ok()?.as_str()?.to_string(),
-                subject: commit.summary()?.to_string(),
-                time: commit.time().seconds(),
-            });
         }
-        previous = entry;
+        return Some(LastCommit {
+            id: current.id().to_string(),
+            hash: current.as_object().short_id().ok()?.as_str()?.to_string(),
+            subject: current.summary().unwrap_or_default().to_string(),
+            time: current.time().seconds(),
+        });
     }
-    None
 }
 
 fn repo_config_identity(repo: &Repository) -> Option<GitIdentity> {
@@ -1691,6 +1704,32 @@ mod tests {
     }
 
     #[test]
+    fn file_history_skips_unrelated_commits_and_runs_only_when_requested() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        git_init(dir).unwrap();
+        let file = dir.join("old.txt");
+        let other = dir.join("other");
+        fs::write(&file, "old").unwrap();
+        git_stage_all_and_commit(dir, "first", Some("T"), Some("t@t")).unwrap();
+        fs::write(&file, "new").unwrap();
+        let hash = git_stage_all_and_commit(dir, "wanted", Some("T"), Some("t@t")).unwrap();
+        for n in ["a","b","c"] {
+            fs::write(&other, n).unwrap();
+            git_stage_all_and_commit(dir, n, Some("T"), Some("t@t")).unwrap();
+        }
+        let passive = git_probe(dir, &file, false);
+        assert!(passive.last_commit.is_none());
+        assert_eq!(passive.relative_path.as_deref(), Some("old.txt"));
+        let last = git_probe(dir, &file, true).last_commit.unwrap();
+        assert_eq!(last.subject, "wanted");
+        assert_eq!(last.hash, hash);
+        assert!(git_diff_file(dir, "old.txt", &last.id).unwrap().patch.contains("+new"));
+        fs::write(dir.join("fresh"), "new").unwrap();
+        assert!(git_probe(dir, &dir.join("fresh"), true).last_commit.is_none());
+    }
+
+    #[test]
     fn init_probe_commit_roundtrip() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
@@ -1698,11 +1737,11 @@ mod tests {
         fs::write(&file, "hello\n").unwrap();
 
         // no repo → repo=false, no "unavailable" noise
-        let info = git_probe(dir, &file);
+        let info = git_probe(dir, &file, true);
         assert!(!info.repo && info.unavailable.is_none());
 
         git_init(dir).unwrap();
-        let info = git_probe(dir, &file);
+        let info = git_probe(dir, &file, true);
         assert!(info.repo);
         assert!(!info.branch.as_deref().unwrap_or("").is_empty());
         assert_eq!(info.file_status.as_deref(), Some("未跟踪"));
@@ -1711,7 +1750,7 @@ mod tests {
         // stage + commit with an explicit identity (config-independent)
         let hash = git_stage_and_commit(&file, "首提交", Some("测试者"), Some("t@t")).unwrap();
         assert!(!hash.is_empty());
-        let info = git_probe(dir, &file);
+        let info = git_probe(dir, &file, true);
         assert_eq!(info.file_status, None);
         let lc = info.last_commit.unwrap();
         assert_eq!(lc.subject, "首提交");
@@ -1732,7 +1771,7 @@ mod tests {
         git_init(&link).unwrap();
         // libgit2 reports `repo` (canonical) as the workdir while the caller
         // passes paths through `link` — status must still be found.
-        let info = git_probe(&link, &file);
+        let info = git_probe(&link, &file, true);
         assert_eq!(info.file_status.as_deref(), Some("未跟踪"));
     }
 
@@ -2025,7 +2064,7 @@ mod tests {
         let msg = git_checkout_commit(dir, &first, false).unwrap();
         assert!(msg.contains("分离 HEAD"), "msg was: {msg}");
         assert_eq!(
-            git_probe(dir, &file).branch.as_deref(),
+            git_probe(dir, &file, true).branch.as_deref(),
             Some("（分离 HEAD）")
         );
 

@@ -249,8 +249,9 @@ function laneRows(commits: GitCommit[]): LaneRow[] {
 }
 
 /** Mount (or refresh) the Git block for `path` into `box`. */
-export function mountGitPanel(box: HTMLElement, path: string, hooks: GitPanelHooks): void {
+export function mountGitPanel(box: HTMLElement, path: string, hooks: GitPanelHooks): () => void {
   const my = ++token;
+  let disposed = false;
   let busy = false;
   /** Bumped whenever the diff box is (re)opened/closed, so a late async reply
    *  cannot overwrite a newer selection. */
@@ -274,7 +275,7 @@ export function mountGitPanel(box: HTMLElement, path: string, hooks: GitPanelHoo
   box.textContent = "";
   box.append(empty("读取中…"));
 
-  const stale = (): boolean => my !== token || box.dataset.path !== path || !box.isConnected;
+  const stale = (): boolean => disposed || my !== token || box.dataset.path !== path || !box.isConnected;
 
   /** Clipboard write for the Git context menus. */
   function copy(text: string, what: string): void {
@@ -285,8 +286,14 @@ export function mountGitPanel(box: HTMLElement, path: string, hooks: GitPanelHoo
   }
 
   void load();
+  return () => {
+    disposed = true;
+    closeMenu();
+    closeDiff();
+  };
 
   async function load(): Promise<void> {
+    if (stale()) return;
     closeDiff();
     let info: GitInfo;
     try {
@@ -337,7 +344,10 @@ export function mountGitPanel(box: HTMLElement, path: string, hooks: GitPanelHoo
   function placeholder(text: string): void {
     closeMenu();
     box.textContent = "";
-    box.append(empty(text));
+    const retry = el("button", "git-btn");
+    retry.textContent = "重试";
+    retry.onclick = () => void refreshPanel();
+    box.append(empty(text), retry);
   }
 
   async function refreshPanel(): Promise<void> {
@@ -618,6 +628,7 @@ export function mountGitPanel(box: HTMLElement, path: string, hooks: GitPanelHoo
   ): void {
     const conflicts = changes.conflicts;
     const body = el("div", "git-body");
+    if (info.relative_path) body.append(currentFile(root, info, info.relative_path));
     // NoteLume swaps the commit form for a merge bar while MERGE_HEAD exists,
     // so a resolved merge is committed with its second parent intact.
     body.append(
@@ -629,6 +640,46 @@ export function mountGitPanel(box: HTMLElement, path: string, hooks: GitPanelHoo
     diffBox = buildDiffBox();
     body.append(diffBox);
     box.append(body);
+  }
+
+  function currentFile(root: string, info: GitInfo, relative: string): HTMLElement {
+    const current = el("div", "git-current");
+    const state = el("span");
+    state.textContent = "当前文件 · " + (info.file_status || "无改动");
+    state.title = relative;
+    const history = el("button", "git-btn");
+    history.textContent = "最近提交";
+    history.title = "按当前路径沿第一父提交查找最近改动";
+    history.onclick = async () => {
+      if (stale() || !current.isConnected) return;
+      history.disabled = true;
+      history.textContent = "查询中…";
+      try {
+        const result = await gitProbe(path, true);
+        if (stale() || !current.isConnected) return;
+        if (result.root !== root || result.branch !== info.branch || result.relative_path !== relative) {
+          throw new Error("仓库或分支已变化，请刷新");
+        }
+        const last = result.last_commit;
+        if (!last) {
+          history.textContent = "暂无提交";
+          return;
+        }
+        const label = `${last.hash} · ${last.subject || "（无摘要）"}`;
+        history.textContent = label;
+        history.title = `${fmtTime(last.time)} · ${label} · 查看本文件的改动`;
+        history.classList.add("git-last-change");
+        history.disabled = false;
+        history.onclick = () => void showDiff(root, relative, last.id, label);
+      } catch (e) {
+        if (stale() || !current.isConnected) return;
+        history.textContent = "重试查询";
+        history.disabled = false;
+        hooks.error(e);
+      }
+    };
+    current.append(state, history);
+    return current;
   }
 
   /** One busy-wrapped git action: toast the backend message, then reload. */

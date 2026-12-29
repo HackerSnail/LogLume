@@ -1605,6 +1605,45 @@ html[data-tauri-platform="mac"] .win-btns {
   gap: 4px;
   padding: 2px 0;
 }
+.insp-git-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  width: calc(100% - 8px);
+  height: auto;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.insp-git-toggle::after {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border: solid currentColor;
+  border-width: 0 1px 1px 0;
+  transform: rotate(-45deg);
+}
+.insp-git-toggle[aria-expanded=true]::after { transform: rotate(45deg); }
+#insp-git[hidden] { display: none; }
+.git-current {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.git-current .git-last-change {
+  min-width: 0;
+  width: 100%;
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: left;
+  white-space: nowrap;
+}
 /* Tag pill: NoteLume's `.nl-tag` — accent text on --hover, 4px radius. */
 .insp-tag {
   display: inline-flex;

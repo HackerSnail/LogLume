@@ -2683,31 +2683,38 @@ fn git_err(e: String) -> IpcError {
     }
 }
 
-/// Probe the git repo around `path` (read-only, built-in libgit2).
+/// Keep repository IO off the main thread, including history and remote refs.
+async fn git_read<T: Send + 'static>(
+    task: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, IpcError> {
+    tauri::async_runtime::spawn_blocking(task)
+        .await
+        .map_err(|_| git_err("读取 Git 信息未完成".into()))?
+        .map_err(git_err)
+}
+
 #[tauri::command]
-pub fn git_probe(path: String) -> Result<crate::gitinfo::GitInfo, IpcError> {
-    let p = Path::new(&path);
-    let dir = p.parent().unwrap_or_else(|| Path::new("."));
-    Ok(crate::gitinfo::git_probe(dir, p))
+pub async fn git_probe(path: String, history: Option<bool>) -> Result<crate::gitinfo::GitInfo, IpcError> {
+    git_read(move || {
+        let p = Path::new(&path);
+        let dir = p.parent().unwrap_or_else(|| Path::new("."));
+        Ok(crate::gitinfo::git_probe(dir, p, history.unwrap_or(true)))
+    }).await
 }
 
 /// Whole-repo change list for the inspector panel.
 #[tauri::command]
 pub async fn git_status(root: String) -> Result<crate::gitinfo::GitChanges, IpcError> {
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::gitinfo::git_status(Path::new(&root)).map_err(git_err)
-    })
-    .await
-    .map_err(|_| git_err("工作区状态读取未完成".into()))?
+    git_read(move || crate::gitinfo::git_status(Path::new(&root))).await
 }
 
 /// Recent commits (HEAD, time order).
 #[tauri::command]
-pub fn git_log(
+pub async fn git_log(
     root: String,
     limit: Option<usize>,
 ) -> Result<Vec<crate::gitinfo::GitCommitInfo>, IpcError> {
-    crate::gitinfo::git_log(Path::new(&root), limit.unwrap_or(30)).map_err(git_err)
+    git_read(move || crate::gitinfo::git_log(Path::new(&root), limit.unwrap_or(30))).await
 }
 
 /// Files touched by one commit (vs its first parent).
@@ -2716,11 +2723,7 @@ pub async fn git_commit_files(
     root: String,
     id: String,
 ) -> Result<Vec<crate::gitinfo::GitCommitFile>, IpcError> {
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::gitinfo::git_commit_files(Path::new(&root), &id).map_err(git_err)
-    })
-    .await
-    .map_err(|_| git_err("提交文件列表读取未完成".into()))?
+    git_read(move || crate::gitinfo::git_commit_files(Path::new(&root), &id)).await
 }
 
 /// Bounded preview of a worktree or historical change, off the UI thread.
@@ -2730,11 +2733,7 @@ pub async fn git_diff_file(
     file: String,
     against: String,
 ) -> Result<crate::gitinfo::GitDiffPreview, IpcError> {
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::gitinfo::git_diff_file(Path::new(&root), &file, &against).map_err(git_err)
-    })
-    .await
-    .map_err(|_| git_err("差异预览任务未完成".into()))?
+    git_read(move || crate::gitinfo::git_diff_file(Path::new(&root), &file, &against)).await
 }
 
 /// `git init` in the directory containing `path` (user-confirmed in the UI).
@@ -2919,10 +2918,10 @@ pub fn git_revert_commit(root: String, id: String) -> Result<String, IpcError> {
 
 /// Remote/upstream/ahead-behind snapshot for the sync block (local state only).
 #[tauri::command]
-pub fn git_remote_status(
+pub async fn git_remote_status(
     root: String,
 ) -> Result<crate::gitinfo::GitRemoteStatus, IpcError> {
-    crate::gitinfo::git_remote_status(Path::new(&root)).map_err(git_err)
+    git_read(move || crate::gitinfo::git_remote_status(Path::new(&root))).await
 }
 
 /// Fetch the default remote. Network-bound: runs off the UI thread.
@@ -2960,8 +2959,8 @@ pub async fn git_push(
 
 /// True while a merge is in progress.
 #[tauri::command]
-pub fn git_merge_state(root: String) -> Result<bool, IpcError> {
-    crate::gitinfo::git_merge_state(Path::new(&root)).map_err(git_err)
+pub async fn git_merge_state(root: String) -> Result<bool, IpcError> {
+    git_read(move || crate::gitinfo::git_merge_state(Path::new(&root))).await
 }
 
 /// Commit a resolved merge (HEAD + MERGE_HEAD parents).

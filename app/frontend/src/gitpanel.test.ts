@@ -12,7 +12,7 @@ import type {
   GitRemoteStatus,
 } from "./ipc";
 
-const probe = vi.fn<(path: string) => Promise<GitInfo>>();
+const probe = vi.fn<(path: string, history?: boolean) => Promise<GitInfo>>();
 const status = vi.fn<(root: string) => Promise<GitFileChange[]>>();
 const log = vi.fn<(root: string, limit: number) => Promise<GitCommit[]>>();
 const commitChanges = vi.fn<(root: string, msg: string, scope: string, revision: string, name?: string, email?: string) => Promise<string>>();
@@ -54,7 +54,7 @@ class FakeIpcError extends Error {
 }
 
 vi.mock("./ipc", () => ({
-  gitProbe: (p: string) => probe(p),
+  gitProbe: (p: string, history?: boolean) => probe(p, history),
   gitStatus: async (r: string) => {
     const rows = await status(r);
     return {
@@ -199,6 +199,42 @@ beforeEach(() => {
 });
 
 describe("Git panel parity", () => {
+  it("reads current-path history on demand and opens the exact commit patch", async () => {
+    const info = repoInfo({ relative_path: "a.log", file_status: "未暂存修改" });
+    const last = { hash: "891abc0", id: "891abc0123456", subject: "specific change", time: 123 };
+    probe.mockResolvedValueOnce(info).mockResolvedValueOnce({ ...info, last_commit: last });
+    status.mockResolvedValue([]);
+    log.mockResolvedValue([]);
+    diffFile.mockResolvedValue({ patch: "file patch", notice: null });
+    const { box } = mount();
+    await settle();
+    expect(probe).toHaveBeenCalledTimes(1);
+    expect(probe).toHaveBeenCalledWith("/repo/a.log", undefined);
+    expect(box.querySelector(".git-current")?.textContent).toContain("未暂存修改");
+    const button = box.querySelector<HTMLButtonElement>(".git-current button")!;
+    button.click();
+    await settle();
+    expect(probe).toHaveBeenLastCalledWith("/repo/a.log", true);
+    expect(button.textContent).toContain("specific change");
+    button.click();
+    await settle();
+    expect(diffFile).toHaveBeenCalledWith("/repo/", "a.log", last.id);
+  });
+
+  it("does not start additional reads when the inspector closes during the probe", async () => {
+    let resolve!: (info: GitInfo) => void;
+    probe.mockImplementationOnce(() => new Promise(r => { resolve = r; }));
+    const host = document.createElement("div");
+    document.body.append(host);
+    const dispose = mountGitPanel(host, "/hidden/file.log", { toast: vi.fn(), error: vi.fn() });
+    dispose();
+    resolve(repoInfo());
+    await settle();
+    expect(status).not.toHaveBeenCalled();
+    expect(log).not.toHaveBeenCalled();
+    expect(remoteStatus).not.toHaveBeenCalled();
+  });
+
   it("renders the non-repo head, hint and initialises through the same button", async () => {
     probe.mockResolvedValue(emptyInfo);
     const { box, toast } = mount("/plain/a.log");

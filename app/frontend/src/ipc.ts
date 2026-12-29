@@ -1886,6 +1886,7 @@ export function docTailAppend(docId: number): Promise<TailAppend> {
 // ---- inspector git section (Plan 34) ------------------------------------------
 
 export interface GitLastCommit {
+  id: string;
   hash: string;
   subject: string;
   /** Unix seconds. */
@@ -1897,6 +1898,7 @@ export interface GitInfo {
   root?: string;
   branch?: string;
   file_status?: string;
+  relative_path?: string;
   last_commit?: GitLastCommit;
   identity?: { name: string; email: string };
   unavailable?: string;
@@ -1938,8 +1940,8 @@ export interface GitCommitFile {
 }
 
 /** Probe the git repo around `path` (read-only, built-in libgit2). */
-export function gitProbe(path: string): Promise<GitInfo> {
-  return call<GitInfo>("git_probe", { path });
+export function gitProbe(path: string, history = false): Promise<GitInfo> {
+  return call<GitInfo>("git_probe", { path, history });
 }
 
 /** Whole-repo change list for the inspector Git section. */

@@ -59,6 +59,7 @@ VS Code 功能全，但启动和内存开销大，打开 GB 级日志容易把�
 * **Git 与扩展能力**：Git 状态 / 提交 / 分支 / 远端 / 冲突面板、QuickJS 逐行脚本、WASM 解析插件。
   右侧「文档信息 → Git」支持按路径和状态筛选，每页 60 项。部分暂存的文件可分别查看已暂存、未暂存和相对 HEAD 的总差异。点提交再点文件，可核对这次提交与第一父提交的差异，返回时保留文件列表页码。「复制预览」只复制预览中的补丁文本。二进制内容及超过 4 MiB 的版本会跳过，预览最多 4,000 行或 512 KiB，遇到超过 32 KiB 的行时提前停止。
   **提交范围**由提交框上方的选项决定。有暂存内容时默认只提交暂存区，保留后续改动。没有暂存内容时使用「暂存并提交全部」，包含仓库中未被忽略的未跟踪文件。筛选不缩小提交范围。提交前请先保存需要纳入的编辑，核对范围后点击按钮或按 Ctrl+Enter。
+  点 Git 标题可收起整个小节。收起小节或隐藏文档信息栏后，切换文件不会再触发仓库扫描。展开后点「最近提交」查当前路径沿第一父提交的最近改动，再点提交摘要看这次差异。重命名前的路径需要单独查找。
 * **文档查看与恢复**：xlsx / docx / pdf 查看、崩溃恢复、外部修改监听、会话恢复、`.log` 文件关联与单实例启动。
 * **AI 助手（可选）**：默认关闭，要在设置里显式启用并填写自有接口与 Key 才会联网。Key 明文保存在本机 `config.toml`，不随仓库分发。
   解释选中行、归纳错误和总结查询时，先在本机准备样例，再打开可编辑的发送预览。可核对目标主机、模型、系统指令和附带的历史，删改正文或取消。普通对话仍按 Enter 直接发送。文件片段最多 200 行，本轮含提示和补充要求最多 40000 个 UTF-16 码元。
@@ -360,6 +361,7 @@ The full feature list is in [docs/features.md](docs/features.md), design notes i
 * **Git and extensions**: Git status / commit / branch / remote / conflict panels, QuickJS per-line scripts, and WASM parser plugins.
   Filter changed paths by name or status in the Git inspector, 60 per page. For partially staged files, compare staged changes, later edits or the combined diff against HEAD. Select a commit and a file to compare it with the first parent, then return to the same file page. Copy Preview copies the displayed patch text. The preview skips binary content and versions over 4 MiB. It stops at 4,000 lines, 512 KiB or a line over 32 KiB.
   **Commit scope** defaults to the index when anything is staged. Otherwise the form offers to stage and commit all changes, including untracked files outside ignore rules. Filters only affect the list. Save the edits you intend to include and review the scope before clicking Commit or pressing Ctrl+Enter.
+  Collapse Git or hide the inspector to skip repository scans while switching files. Click the current file’s 「最近提交」 button to find its last change along the first-parent history, then click the summary to inspect the patch. The lookup uses the current path and stops at renames.
 * **Viewers and recovery**: xlsx / docx / pdf viewing, crash recovery, external-change monitoring, session restore, `.log` file association and single-instance launch.
 * **Optional AI assistant**: off by default. It reaches the network only after you enable it in settings and supply your own endpoint and key. The key is stored in plain text in the local `config.toml` and is never shipped with the repo.
   Selection, error and query actions prepare a sample locally. Review the host, model, system prompt and included history, edit the message or cancel before sending. Ordinary chat still sends on Enter. File excerpts are limited to 200 lines and each new scenario request to 40,000 UTF-16 code units including instructions and notes.
