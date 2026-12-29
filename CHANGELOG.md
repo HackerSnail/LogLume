@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-29 — 趋势图检查 DBC 原始整数和字节位段计数器连续性
+
+**Files:** `app/frontend/src/{can-counter,can-counter-view,can-counter-export,can-counter.test,can-report-grid,can-limit-dbc,can-limit-list,can-trace,can-trace-lane,can-trace-data,can-trace.test,can-trace-export.test}.ts`、`can-counter.css`、`can-limit-list.css` → `can-report-grid.css`、`README.md`、`docs/features.md`。
+**Why:** 看波形难以分辨正常回绕、复位、重复和缺值。检查精确 64 位整数与字节位段，允许非零起始值、模数、正负步长与最大间隔。按类型筛选后可对照前后帧、放大或回跳原文及 BLF，分批导出条件和证据。单圈跳过值数仅供核对，不能直接推断丢帧。抽出共用的键盘分页表格。
+**验证:** `npm --prefix app/frontend test -- src/can-counter.test.ts src/can-compare.test.ts src/dbc-byte-diff.test.ts src/dbc-trial.test.ts src/can-limits.test.ts src/can-trace.test.ts src/can-trace-data.test.ts src/can-trace-export.test.ts src/canpanel.test.ts src/parser-export.test.ts src/menu-contract.test.ts src/dbc-model.test.ts src/dbc-browser.test.ts` 142 通过，`vitest run --maxWorkers=3 --minWorkers=1` 951 通过，`npm --prefix app/frontend run build` 通过。Windows WebView2 从 5 万帧逐行核对整字节 194 次回绕 CSV、低 4 位 3,100 次回绕 TSV 及 25 个缺值，时间中断 49,950 次，双帧对照和第 99,997 行定位。BLF 高 4 位 1,875 次重复、低 4 位 124 次回绕，第 1,985 帧回跳。64 位有符号及无符号 DBC 验证时间倒退、跳号、重复和 20 位十进制值复制/导出，检查 320 像素窄屏。
+
 ## 2026-12-29 — 趋势图按超限幅度、极值、跨度和帧数排查越界段
 
 **Files:** `app/frontend/src/{can-limit-order,can-limit-list,can-limit-view,can-limit-export,can-limits.test,can-trace,can-trace.test,can-trace-export.test}.ts`、`can-limit-list.css`、`README.md`、`docs/features.md`。

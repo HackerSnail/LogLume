@@ -8,6 +8,10 @@ import type { Excursions } from "./can-limits";
 import type { LimitOrder } from "./can-limit-order";
 import { LimitPanel } from "./can-limit-view";
 import { exportExcursions } from "./can-limit-export";
+import { isCounter } from "./can-counter";
+import { exportCounter } from "./can-counter-export";
+import { CounterView } from "./can-counter-view";
+import type { WriteProgress } from "./parser-export";
 import "./can-trace.css";
 
 export interface TraceHost extends TraceSource {
@@ -86,6 +90,7 @@ export class TraceView {
   private readonly step: HTMLInputElement;
   private readonly input: HTMLInputElement;
   private readonly limits: LimitPanel;
+  private counter?: CounterView;
   private resize?: ResizeObserver;
   private pending = 0;
   private job = new AbortController();
@@ -154,6 +159,7 @@ export class TraceView {
     this.action("reset", () => this.setSpan(fullSpan(host.count)));
     this.action("reveal", () => this.reveal());
     this.action("copy", () => void this.copy());
+    this.action("counter", () => this.checkCounter());
     this.action("export", () => void this.exportRange());
     this.action("stop", () => {
       if (!this.writing || this.committing) return;
@@ -182,6 +188,7 @@ export class TraceView {
   close(): void {
     if (this.done) return;
     this.done = true;
+    this.counter?.close();
     this.limits.clear();
     if (!this.committing) this.writing?.abort();
     this.job.abort();
@@ -251,7 +258,11 @@ export class TraceView {
     if (this.compareSelect.value === key) this.compareSelect.value = "";
     const other = this.compareSelect.value;
     for (const option of this.compareSelect.options) option.disabled = option.value === key;
-    if (key !== this.primary?.field.key) this.limits.clear();
+    if (key !== this.primary?.field.key) {
+      this.limits.clear();
+      this.counter?.close();
+      this.counter = undefined;
+    }
     this.job.abort();
     const job = this.job = new AbortController();
     this.dragging = undefined;
@@ -279,6 +290,7 @@ export class TraceView {
       if (job.signal.aborted) return;
       if (!this.host.current()) return this.close();
       this.primary = main;
+      this.button("counter").hidden = !isCounter(main.field);
       this.comparison = compare;
       this.scope.hidden = this.scope.disabled = false;
       this.get(".tr-output").hidden = !this.host.file;
@@ -403,12 +415,46 @@ export class TraceView {
     return { group: this.group, ...this.primary, compare: this.comparison, span: this.span, pin: this.pin };
   }
 
+  private checkCounter() {
+    if (!this.active || !isCounter(this.primary.field)) return;
+    const { file, binary, dbc } = this.host;
+    this.counter ??= new CounterView(this.root, {
+      binary, dbc, active: () => this.active, range: () => this.range(),
+      format: () => file ? this.get<HTMLSelectElement>("[name=format]").value : undefined,
+      show: (index, action) => {
+        if (!this.active) return;
+        if (action === "zoom") {
+          this.cursor = index;
+          this.setSpan({ lo: Math.max(0, index - 8), hi: Math.min(this.host.count - 1, index + 8) });
+        } else this.seek(index);
+        if (action === "source") this.reveal();
+        else this.mainLane.plot.focus({ preventScroll: true });
+      },
+      export: (report, indices) => {
+        if (file) void this.write(indices.length, "帧", "计数检查结果", (format, signal, progress) =>
+          exportCounter(file, report, indices, format, signal, progress));
+      },
+    });
+    this.counter.open();
+  }
+
   private async exportRange(report?: Excursions, order?: LimitOrder): Promise<void> {
     const file = this.host.file;
     if (!file || !this.active) return;
     const range = this.range();
-    const count = (order?.count ?? report?.count ?? range.span.hi - range.span.lo + 1).toLocaleString();
-    const unit = report ? "段" : "帧";
+    const count = order?.count ?? report?.count ?? range.span.hi - range.span.lo + 1;
+    return this.write(count, report ? "段" : "帧", report ? "符合条件的越界段" : "当前区间",
+      (format, signal, progress) => report
+        ? exportExcursions(file, report, format, signal, progress, order)
+        : exportTrace(file, range, format, signal, progress));
+  }
+
+  private async write(
+    total: number, unit: string, label: string,
+    writer: (format: "csv" | "tsv", signal: AbortSignal, progress: WriteProgress) => Promise<number | null>,
+  ): Promise<void> {
+    if (!this.active) return;
+    const count = total.toLocaleString();
     const format = this.get<HTMLSelectElement>("[name=format]").value === "tsv" ? "tsv" : "csv";
     const job = this.writing = new AbortController();
     const section = this.get("section");
@@ -418,7 +464,7 @@ export class TraceView {
     controls.hidden = this.button("copy").hidden = this.button("reveal").hidden = true;
     stop.disabled = stop.hidden = false;
     stop.focus({ preventScroll: true });
-    tip.textContent = report ? `选择保存位置，导出符合条件的 ${count} 个越界段…` : `选择保存位置，导出区间内全部 ${count} 帧…`;
+    tip.textContent = `选择保存位置，导出${label}（${count} ${unit}）…`;
     try {
       const progress = (n: number, committing: boolean) => {
         if (!this.host.current()) { job.abort(); return; }
@@ -427,9 +473,7 @@ export class TraceView {
         stop.hidden = committing;
         tip.textContent = committing ? "正在保存导出文件…" : `正在导出 ${n.toLocaleString()} / ${count} ${unit}`;
       };
-      const written = report
-        ? await exportExcursions(file, report, format, job.signal, progress, order)
-        : await exportTrace(file, range, format, job.signal, progress);
+      const written = await writer(format, job.signal, progress);
       tip.textContent = written === null ? "已取消导出" : `已导出 ${written.toLocaleString()} ${unit} ${format.toUpperCase()}`;
     } catch (e) {
       tip.textContent = job.signal.aborted ? "已停止导出，未保存文件" :

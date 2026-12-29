@@ -150,6 +150,10 @@ Windows 需要 10 及以上，这是 Tauri v2 与 WebView2 运行时的最低要
 
 **同步对照两个读数**。在「对照」选择同组的另一信号、字节、DLC 或帧间隔。两图各自计算纵轴、均值、极值和缺值。可在任一图上拖选、滚轮缩放、逐帧移动或设置参考，底部同时显示两列读数及各自的参考差值。越界检查只用主读数，两图一起标出所选越界段。点 ⇄ 交换主次并清除旧限值，选「无」返回单图。复制和区间导出按原始帧并排列出两组数据。
 
+**检查计数器连续性**。在趋势图把 DBC 整数信号或字节选为主读数，点「计数检查」。DBC 使用缩放前的原始整数，并按声明位宽预填范围。字节可选高 4 位、低 4 位或自定位段，位 0 为最低位。比如循环计数 0 至 14，起始值填 `0`、模数填 `15`，步长填 `1`，读到 15 会标为超出范围。递减计数可填 `-1`。
+
+只按打开趋势图时已筛选的同组帧检查。缺值和超范围会断开。设置最大间隔后，超时、时间缺失或倒退也会断开。正常回绕、重复、跳号分别统计。仅步长为 ±1 时显示单圈跳过的值数，复位、筛选和多次回绕都会影响判断，不能据此确定丢帧数。选中一条结果可对照前后两帧、放大附近或直达源帧。可复制本页或按趋势图底部格式导出全部匹配项。用表格软件打开时请把长整数列按文本导入，以免自动舍入。
+
 **查找越界段**。在趋势图点「越界检查」，填下限、上限或两者，再检查全组或当前区间。等于界限算正常，缺值或越界方向改变会断段。按序号、前后段或「最长段」定位，可放大该段，跳到起点、极值或终点，再回到原文或 BLF。首末跨度只计算段内首末帧的时间差，段内时间缺失或倒退会标为不可用。缩放后保留上次检查范围，点「检查」可重算。可复制单段，或按底部格式导出所有符合条件的越界段。
 
 **给越界段排序**。点「越界段列表」，按方向、时间是否有效筛选，点表头或用排序框查看超限幅度最大、跨度最长或连续帧数最多的段。超限幅度取极值到对应界限的距离。按跨度排序时，时长不可用的段始终在末尾。用 ↑ ↓、`PageUp` / `PageDown`、`Home` / `End` 选择，双击或按 `Enter` 回到图中查看极值，也可直接定位极值行或 BLF 帧。复制当前页或按列表顺序导出全部匹配段，保留原段号并附超限幅度。
@@ -480,6 +484,10 @@ Click a line number to open the source at its imported position. Opening it leav
 Drag across the chart or use the mouse wheel to zoom. Press `0` to reset. Click the min, max or gap count to inspect the corresponding frame. With focus on the plot, use arrow keys to step by one frame or hold `Shift` for ten. Space toggles a reference for measuring differences. Copy includes the reference and current reading. Double-click or press `Enter` to reveal the source line or select the BLF frame in the grid.
 
 **Compare two readings** by choosing a second signal, byte, DLC or interval from the same group under 「对照」. The plots use separate vertical scales and statistics. Drag, zoom, step or pin in either plot. Both show the same frame with independent differences from the reference. Limits apply to the primary reading and both plots highlight the selected run. Swap the readings with ⇄ to clear the old limits or select 「无」 to return to one plot. Copy and range export keep both readings on the same source row.
+
+**Check a rolling counter.** Select a DBC integer or a byte as the primary reading, then open 「计数检查」. DBC checks use unscaled integers with defaults from the declared bit width. For a byte, select a nibble or a custom field starting at bit 0 (least significant) through 7. A counter cycling from 0 to 14 has a start of 0 and a modulus of 15. Use a step of −1 for descending sequences.
+
+Only frames in the captured filtered group participate. Missing or out-of-range codes break the sequence. An optional maximum gap also breaks it on a timeout, missing timestamp or backwards clock. Review wraps, repeats and jumps separately. For steps of ±1, the skipped code count assumes one cycle. Filters, resets and full cycles can affect the result, so it cannot establish frame loss. Compare adjacent frames, zoom in, jump to the source, copy a page or export every match. Import long integer columns as text in a spreadsheet to avoid rounding.
 
 **Find excursions** with 「越界检查」. Set either or both bounds and scan the full filtered group or the visible interval. Values on the bounds are in range. Missing readings or a change of direction split a run. Jump to a run by number or to the longest timed run, zoom in, and inspect its start, extreme or end in the source. The reported span is the last timestamp minus the first. A missing or reversed timestamp within a run makes its span unavailable. Zooming keeps the original scan until you run it again. Copy one run or export all matching runs as CSV or TSV.
 

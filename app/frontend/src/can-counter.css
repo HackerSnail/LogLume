@@ -1,0 +1,24 @@
+.can-trace .tr-metrics button[data-do=counter] { color: var(--tr-color); border-color: var(--border); }
+.can-trace .can-counter { width: min(1040px, 95vw); height: min(755px, 93vh); }
+.can-counter .tc-settings { padding: 10px 16px 0; }
+.can-counter :is(.tc-byte, .tc-dbc, .tc-form) { display: flex; flex-wrap: wrap; gap: 6px 11px; align-items: center; }
+.can-counter :is(.tc-byte, .tc-dbc) { margin-bottom: 8px; }
+.can-counter .tc-dbc span { overflow-wrap: anywhere; }
+.can-counter .tc-settings label { gap: 5px; }
+.can-counter .tc-settings input { width: 9ch; }
+.can-counter .tc-byte input { width: 5ch; }
+.can-counter input:is([name=start], [name=modulus], [name=step]) { width: 10ch; }
+.can-counter .tc-rule { margin: 6px 0 0; font-size: var(--fs-12); color: var(--tr-note); overflow-wrap: anywhere; }
+.can-counter .tc-rule.tl-warn { color: var(--tr-warn); }
+.can-counter .tc-summary { flex: 1 1 470px; font-weight: 600; }
+.can-counter :is(th, td) { padding-inline: 8px; }
+.can-counter tr:is([data-kind=jump], [data-kind=repeat], [data-kind=outside]) td:nth-child(2) { color: var(--tr-warn); }
+.can-counter tr[data-kind=wrap] td:nth-child(2) { color: var(--tr-compare); }
+.can-counter tr:is([data-kind=missing], [data-kind=gap]) td:nth-child(2) { color: var(--tr-note); }
+.can-trace .can-counter [data-list=run] { color: var(--tr-color); border-color: currentColor; }
+.can-trace .can-counter :is(button, input, select) { padding: 3px 6px; }
+@media (max-width: 710px) {
+  .can-counter .tc-settings { padding: 8px 8px 0; }
+  .can-counter :is(.tc-byte, .tc-dbc, .tc-form) { gap: 5px 7px; }
+  .can-counter .tc-summary { font-size: var(--fs-12); }
+}

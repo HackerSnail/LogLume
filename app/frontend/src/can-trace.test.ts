@@ -481,3 +481,111 @@ describe("excursion list", () => {
     expect(dialog()).toBeNull();
   });
 });
+
+describe("counter review on the trace", () => {
+  function controls(root: HTMLDialogElement) {
+    const dialog = () => root.querySelector<HTMLDialogElement>(".can-counter")!;
+    const field = (name: string) => dialog().querySelector<HTMLInputElement>("[name=" + name + "]")!;
+    const act = (name: string) => dialog().querySelector<HTMLButtonElement>("[data-list=" + name + "]")!;
+    const edit = (name: string, value: string) => {
+      field(name).value = value;
+      field(name).dispatchEvent(new Event("input"));
+    };
+    const run = async () => {
+      act("run").click();
+      await vi.waitFor(() => expect(field("events").disabled).toBe(false));
+    };
+    const state = () => dialog().querySelector(".tc-summary")!.textContent;
+    return { dialog, field, act, edit, run, state };
+  }
+
+  it("reviews byte counters by nibble, compares adjacent group frames, preserves the filter and reveals the original BLF row", async () => {
+    const writeText = vi.fn(async (_s: string) => {});
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    const values = ["BE", "CF", "D0", "E3", "F3", "04"];
+    const data = values.map((dataHex, i) => ({ ...frame(2 * i + 1, i), dataHex }));
+    data.splice(3, 0, { ...frame(6, 0), channel: 3 });
+    const { root, select, button, cursor, reveal } = await open(data, true);
+    const { dialog, act, field, run, state } = controls(root);
+    await select("field", "b0");
+    button("counter").click();
+    act("low").click();
+    expect(field("modulus").value).toBe("16");
+    await run();
+    expect(state()).toContain("比较 5 次 · 回绕 1 · 跳号 1 · 重复 1");
+    expect(dialog().querySelector("thead")!.textContent).toContain("当前帧号");
+    expect(act("save").hidden).toBe(true);
+    act("pair").click();
+    expect(document.querySelector(".can-comparison")!.textContent).toContain("第 5 帧");
+    expect(document.querySelector(".can-comparison")!.textContent).toContain("第 7 帧");
+    document.querySelector<HTMLButtonElement>("[data-cc=close]")!.click();
+    await select("events", "repeat");
+    act("copy").click();
+    expect(writeText.mock.calls[0][0].split("\n")[1].split("\t").slice(0, 7))
+      .toEqual(["9", "7", "5", "重复", "3", "4", "3"]);
+    act("previous").click();
+    expect(dialog()).toBeNull();
+    expect(cursor.value).toBe("4");
+    button("counter").click();
+    expect(field("events").value).toBe("repeat");
+    act("source").click();
+    expect(reveal).toHaveBeenCalledWith(5);
+    expect(root.isConnected).toBe(false);
+  });
+
+  it("rejects a bad bit range, clears stale output on edit or field switch, and hides for floats and intervals", async () => {
+    const data = [frame(2, -1), frame(4, 0)];
+    for (const row of data) row.signals[0].floatType = "f64";
+    const { root, button, select, view } = await open(data);
+    const { dialog, act, field, edit, run } = controls(root);
+    expect(button("counter").hidden).toBe(true);
+    await select("field", "b0");
+    button("counter").click();
+    act("high").click();
+    edit("width", "5");
+    act("run").click();
+    expect(dialog().querySelector(".tl-empty")!.textContent).toContain("位段");
+    act("byte").click();
+    await run();
+    expect(dialog().querySelectorAll("tbody tr")).toHaveLength(1);
+    edit("gap", "0.1");
+    expect(dialog().querySelectorAll("tbody tr")).toHaveLength(0);
+    expect(act("source").disabled).toBe(true);
+    await run();
+    expect(dialog().querySelector("tbody")!.textContent).toContain("时间中断");
+    await select("field", "interval");
+    expect(dialog()).toBeNull();
+    expect(button("counter").hidden).toBe(true);
+    await select("field", "b0");
+    button("counter").click();
+    expect(field("gap").value).toBe("");
+    await run();
+    act("pair").click();
+    view.close();
+    expect(document.querySelector(".can-comparison")).toBeNull();
+  });
+
+  it("does not overwrite user values with late DBC metadata and can explicitly fill the exact signed bounds", async () => {
+    const signal = { name: "Voltage", position: 0, message: 0, unit: "V", length: 64, kind: "i", line: 8 } as declarations.DbcSignal;
+    let finish!: (data: declarations.Page<declarations.DbcSignal>) => void;
+    const read = vi.spyOn(declarations, "readSignals").mockImplementation(() => new Promise(done => { finish = done; }));
+    const message = { id: 291, line: 2, transmitter: "ECU", dlc: 1, name: "Drive", signalCount: 1 };
+    const { root, button } = await open([{ ...frame(10, 0), msgName: "Drive" }], false,
+      { dbcId: 12, version: "", nodeCount: 1, messages: [message], errors: [] });
+    const { act, field, edit, run, dialog } = controls(root);
+    expect(read).not.toHaveBeenCalled();
+    button("counter").click();
+    edit("modulus", "15");
+    edit("start", "1");
+    finish({ count: 1, limit: 60, offset: 0, rows: [signal] });
+    await vi.waitFor(() => expect(act("use").hidden).toBe(false));
+    expect(field("modulus").value).toBe("15");
+    expect(field("start").value).toBe("1");
+    act("use").click();
+    expect(field("start").value).toBe("-9223372036854775808");
+    expect(field("modulus").value).toBe("18446744073709551616");
+    await run();
+    expect(dialog().querySelector(".tl-empty")!.textContent).toContain("没有可比较");
+    expect(act("copy").disabled).toBe(true);
+  });
+});

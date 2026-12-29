@@ -14,6 +14,7 @@ export interface Channel {
   unit: string;
   signal?: number;
   signalName?: string;
+  floatType?: SignalValueJson["floatType"];
   byte?: number;
 }
 
@@ -91,7 +92,7 @@ export async function collectGroup(source: TraceSource, abort: AbortSignal): Pro
   const channels: Channel[] = [];
   for (const [pos, sig] of Array.from(signals).sort((a, b) => a[0] - b[0])) {
     const label = sig.name + (duplicate.has(sig.name) ? `（定义 ${pos + 1}）` : "");
-    channels.push({ key: "s" + pos, signal: pos, signalName: sig.name, label, unit: sig.unit });
+    channels.push({ key: "s" + pos, signal: pos, signalName: sig.name, floatType: sig.floatType, label, unit: sig.unit });
   }
   for (let i = 0; i < bytes; i++) channels.push({ key: "b" + i, label: "字节 " + i, byte: i, unit: "" });
   channels.push({ key: "interval", label: "相邻帧间隔", unit: "ms" }, { key: "dlc", label: "DLC", unit: "" });

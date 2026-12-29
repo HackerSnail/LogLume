@@ -1,0 +1,75 @@
+.can-trace .tl-actions [data-limit=list] { color: var(--tr-color); }
+.can-report {
+  box-sizing: border-box;
+  width: min(970px, 95vw);
+  height: min(700px, 92vh);
+  max-width: 95vw;
+  max-height: 94vh;
+  margin: auto;
+  padding: 0;
+  color: var(--fg);
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-3);
+  font: var(--fs-13)/1.45 var(--font-ui);
+  font-variant-numeric: tabular-nums;
+}
+.can-report[open] { display: flex; flex-direction: column; }
+.can-report::backdrop { background: var(--overlay); }
+.can-trace .can-report [data-list=close] { font-size: 18px; border: none; padding: 0 6px; }
+.can-report :is(.tl-filters, .tl-pages) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 9px;
+  padding: 10px 16px;
+}
+.can-report .tl-totals { margin-left: auto; font-weight: 600; }
+.can-report .tl-scroll {
+  flex: 1 1 auto;
+  min-height: 114px;
+  overflow: auto;
+  border-block: 1px solid var(--border);
+  background: var(--bg);
+  scroll-padding-top: 36px;
+}
+.can-report table { width: 100%; white-space: nowrap; border-spacing: 0; text-align: right; }
+.can-report :is(th, td) { padding: 6px 10px; border-bottom: 1px solid var(--border-soft); }
+.can-report th {
+  position: sticky;
+  top: 0;
+  background: var(--bg-panel);
+  color: var(--tr-note);
+  font-weight: 600;
+  border-bottom-color: var(--border);
+}
+.can-trace .can-report th button {
+  border: none;
+  background: transparent;
+  padding: 0;
+  font-weight: inherit;
+  color: inherit;
+}
+.can-report th[aria-sort] { color: var(--tr-color); }
+.can-report th[aria-sort=ascending]::after { content: " ↑"; }
+.can-report th[aria-sort=descending]::after { content: " ↓"; }
+.can-report tbody tr { cursor: pointer; }
+.can-report tbody tr:hover { background: var(--hover); }
+.can-report tbody tr[aria-selected=true] { background: color-mix(in srgb, var(--accent) 18%, var(--bg)); }
+.can-report tr[aria-selected=true] td:first-child { box-shadow: inset 3px 0 var(--tr-color); }
+.can-report .tl-above td:nth-child(2) { color: var(--tr-warn); }
+.can-report .tl-below td:nth-child(2) { color: var(--tr-color); }
+.can-report .tl-empty { text-align: center; padding: 32px 16px; color: var(--tr-note); }
+.can-report .tl-pages input { width: 7ch; text-align: right; }
+.can-report .tl-position { margin-right: auto; color: var(--tr-note); }
+.can-trace .can-report button[data-list=source] {
+  color: var(--bg); background: var(--tr-color); border-color: var(--tr-color); font-weight: 600;
+}
+.can-trace .can-report button[data-list=source]:hover { color: var(--bg); filter: brightness(1.1); }
+@media (max-width: 710px) {
+  .can-report :is(.tl-filters, .tl-pages) { gap: 5px; padding: 8px; }
+  .can-report .tl-position { flex-basis: 100%; }
+  .can-report .tl-totals { margin: 0; }
+  .can-report :is(th, td) { padding: 6px; }
+}

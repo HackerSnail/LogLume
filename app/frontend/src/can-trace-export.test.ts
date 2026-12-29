@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { save } from "@tauri-apps/plugin-dialog";
 import { call, type FrameJson } from "./ipc";
 import { CanViewIndex } from "./canseries";
+import { readCounter, scanCounter } from "./can-counter";
+import { counterColumns, exportCounter } from "./can-counter-export";
 import { scanLimits } from "./can-limits";
 import { excursionColumns, excursionPageText, excursionRow, excursionText, exportExcursions } from "./can-limit-export";
 import { collectGroup, readValues, timeDelta } from "./can-trace-data";
@@ -244,5 +246,28 @@ describe("CAN excursion exports", () => {
       .rejects.toMatchObject({ name: "AbortError" });
     expect(send.mock.calls[0][1]).toMatchObject({ request: { source, columns: excursionColumns(false), count: 1 } });
     expect(send.mock.calls.map(c => c[0])).toEqual(["parser_export_begin", "parser_export_rows", "parser_export_abort"]);
+  });
+});
+
+describe("CAN counter exports", () => {
+  it("writes all filtered events with their actual preceding frames and aborts on cancellation", async () => {
+    const seq = await range(Array.from({ length: 5000 }, (_, i) => ({ ...frame(i), dataHex: i % 2 ? "13FE" : "32FE" })), "b0");
+    const report = await scanCounter(seq, readCounter({ start: "0", modulus: "16", step: "1", offset: "0", width: "4" }), signal);
+    const rows = await report.select("jump", signal);
+    expect(rows.length).toBe(2499);
+    send.mockResolvedValueOnce(2048).mockResolvedValueOnce(2499).mockResolvedValueOnce(2499);
+    await expect(exportCounter(file, report, rows, "tsv", signal, vi.fn())).resolves.toBe(2499);
+    expect(send.mock.calls[0][1]).toMatchObject({ request: { columns: counterColumns(true), count: 2499, trace: true } });
+    const batch = send.mock.calls[1][1] as { rows: { line: number; cells: string[] }[] };
+    expect(batch.rows[0].line).toBe(7);
+    expect(batch.rows[0].cells.slice(0, 8)).toEqual(["5", "3", "跳号", "3", "4", "2", "14", "1"]);
+    expect(batch.rows[0].cells.slice(-2)).toEqual(["13FE", "32FE"]);
+    expect(send.mock.calls[2][1]).toMatchObject({ offset: 2048 });
+    expect(send.mock.calls[3][0]).toBe("parser_export_finish");
+    send.mockResolvedValueOnce(301).mockResolvedValueOnce(2048);
+    const stop = new AbortController();
+    await expect(exportCounter(file, report, rows, "csv", stop.signal, () => stop.abort()))
+      .rejects.toMatchObject({ name: "AbortError" });
+    expect(send.mock.calls.slice(-1)[0]).toEqual(["parser_export_abort", { id: 301 }]);
   });
 });

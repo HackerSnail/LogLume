@@ -20,7 +20,8 @@ export class TraceLane {
       <div class="tr-metrics">
         <span class="tr-name"></span>
         <span class="tr-count"></span>
-        ${primary ? '<button data-do="limits" aria-expanded="false" title="逐帧检查主读数，定位连续越界段">越界检查</button>' : ""}
+        ${primary ? `<button data-do="limits" aria-expanded="false" title="逐帧检查主读数，定位连续越界段">越界检查</button>
+          <button data-do="counter" aria-haspopup="dialog" title="按字节位段或 DBC 原始整数检查跳号、重复和回绕" hidden>计数检查…</button>` : ""}
         <button data-stat="low">最低 <b></b></button>
         <span>平均 <b class="tr-mean"></b></span>
         <button data-stat="high">最高 <b></b></button>

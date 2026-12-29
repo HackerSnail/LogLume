@@ -12,7 +12,7 @@ interface DeclaredRange {
 
 /** Read only when the check is opened. Putting this metadata on each decoded
  * frame would duplicate the same declaration across a large capture. */
-export async function declaredRange(info: DbcInfo, range: TraceRange): Promise<DeclaredRange> {
+export async function declaredSignal(info: DbcInfo, range: Pick<TraceRange, "group" | "field">) {
   const { group, field } = range;
   const pos = field.signal;
   const target = frameDefinition(info, frameAt(group, 0), pos);
@@ -23,5 +23,9 @@ export async function declaredRange(info: DbcInfo, range: TraceRange): Promise<D
   if (s?.position !== pos || s.message !== target.message || s.unit !== field.unit || s.name !== field.signalName) {
     throw new Error(mismatch);
   }
-  return physicalBounds(s);
+  return s;
+}
+
+export async function declaredRange(info: DbcInfo, range: TraceRange): Promise<DeclaredRange> {
+  return physicalBounds(await declaredSignal(info, range));
 }
