@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-29 — 按文档和版本分发磁盘通知，避免旧快照触发误重载
+
+**Files:** `app/src-tauri/src/watch.rs`、`app/frontend/src/{document-events,document-events.test,ipc,main}.ts`、`docs/features.md`。
+**Why:** 同一路径存在多份后台快照时，按路径广播会让刚保存的标签也重新载入，丢失撤销记录。监听按文档分别核对并携带编号、原路径和磁盘版本。前端在挂载、写入和重载期间合并通知，结束后核对所属标签，忽略过期或已关闭的版本。
+**验证:** `cargo test --locked -p lumelog-app --lib watch::` 14 通过。`npm --prefix app/frontend test -- src/document-events.test.ts src/ipc.test.ts src/tabs.test.ts src/compare.test.ts src/save-flow.test.ts src/save-dialog.test.ts src/session.test.ts src/navigation.test.ts src/editor.test.ts` 136 通过，`vitest run --maxWorkers=3 --minWorkers=1` 977 通过，`npm --prefix app/frontend run build` 通过。`cargo test --locked --workspace` 919 通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings` 通过。Windows WebView2 隔离测试连续重载三次，同一路径存在 4 份后台快照。编辑保存后等待超过监听间隔再撤销并回写，磁盘字节一致。外部修改干净文件自动载入，存在本地编辑时显示冲突且保留输入。
+
 ## 2026-12-29 — 启动先显示目标文档，后台恢复其余标签并让保存优先
 
 **Files:** `app/frontend/src/{main,session,session.test,tabs,tabs.test,menu-contract.test}.ts`、`README.md`、`docs/features.md`。

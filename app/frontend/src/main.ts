@@ -122,6 +122,7 @@ import { type CanFilter } from "./canfilter";
 import { kindLabel } from "./canseries";
 import { CAN_REGEX_HINT, CAN_REGEX_TITLE, SNIPPET_LIMIT, SNIPPET_TOO_LARGE, snippetLine } from "./can-regex";
 import { TabStrip, type TabPlacement } from "./tabs";
+import { DocumentEvents } from "./document-events";
 import { selectionSize, Statusbar } from "./statusbar";
 import { extOf } from "./encoding-menu";
 import { refreshSyntax, registerPluginLanguages, selectedSyntax, syntaxModes } from "./syntax-catalog";
@@ -207,6 +208,12 @@ let recoveryEntries: RecoveryEntry[] = [];
 // External-watch reload single-flight (per doc) + one non-blocking bar.
 const watchReloading = new Set<number>();
 const watchPending = new Set<number>();
+const mountingDocs = new Set<number>();
+const externalEvents = new DocumentEvents({
+  current: id => docStates.get(id),
+  busy: id => mountingDocs.has(id) || writingDocs.has(id) || watchReloading.has(id),
+  deliver: handleExternalEvent,
+});
 let extBarEl: HTMLElement | null = null;
 let extBarDocId: number | null = null;
 // Tail follow (Roadmap): per-doc on/paused state + one owner-bound "back to bottom" chip.
@@ -3374,6 +3381,7 @@ async function openPath(path: string, opts?: OpenOptions): Promise<boolean> {
       return true;
     }
     opened = info.docId;
+    mountingDocs.add(opened);
     // The shell owns the ≤200MB split (spec §4.3/A1) via `DocInfo.mode`.
     if (info.mode === "readonly") mountList(info, path, opts);
     else await mountDoc(info, path, opts);
@@ -3394,6 +3402,10 @@ async function openPath(path: string, opts?: OpenOptions): Promise<boolean> {
     if (!opts?.quiet) reportError(err); // startup restore skips missing files
     return false;
   } finally {
+    if (opened !== undefined) {
+      mountingDocs.delete(opened);
+      externalEvents.flush(opened);
+    }
     openingStartupFile = false;
     setBusy(false);
   }
@@ -4408,7 +4420,7 @@ function initDragDrop(): void {
 
 async function initWatch(): Promise<void> {
   try {
-    const st = await watchSubscribe(handleExternalEvent);
+    const st = await watchSubscribe(event => externalEvents.receive(event));
     status.setWatch(st.degraded ? "degraded" : "ok", st.degraded ?? undefined);
   } catch {
     status.setWatch("degraded", "订阅外部监听失败");
@@ -4425,36 +4437,21 @@ async function refreshWatchStatus(): Promise<void> {
   }
 }
 
-function handleExternalEvent(e: ExternalEvent): void {
-  const hits: number[] = [];
-  for (const [id, ds] of docStates) {
-    if (ds.path === e.path) hits.push(id);
-  }
-  for (const docId of hits) {
-    if (e.kind === "removed") {
-      compareDialog?.invalidate(docId);
-      modifiedDocs.delete(docId);
-      hideExtBar(docId);
-      tabs.setExternalFlag(docId, true);
-      toastMsg(`文件已被外部删除：${basenameOf(e.path)}`);
-      continue;
-    }
-    if (writingDocs.has(docId)) {
-      watchPending.add(docId);
-      continue;
-    }
-    const h = editors.get(docId);
-    if (h && h.isDirty()) {
-      compareDialog?.diskChanged(docId);
-      tabs.setExternalFlag(docId, true);
-      showExtBar(docId, e.path);
-      continue;
-    }
-    if (lists.has(docId)) {
-      void handleReadonlyAppend(docId, e.path);
-      continue;
-    }
-    void reloadDocFromDisk(docId, e.path);
+function handleExternalEvent({ docId, path, kind }: ExternalEvent): void {
+  if (kind === "removed") {
+    compareDialog?.invalidate(docId);
+    modifiedDocs.delete(docId);
+    hideExtBar(docId);
+    tabs.setExternalFlag(docId, true);
+    toastMsg(`文件已被外部删除：${basenameOf(path)}`);
+  } else if (editors.get(docId)?.isDirty()) {
+    compareDialog?.diskChanged(docId);
+    tabs.setExternalFlag(docId, true);
+    showExtBar(docId, path);
+  } else if (lists.has(docId)) {
+    void handleReadonlyAppend(docId, path);
+  } else {
+    void reloadDocFromDisk(docId, path);
   }
 }
 
@@ -4611,6 +4608,7 @@ async function reloadDocFromDisk(docId: number, path: string, discard?: EditorSn
   } finally {
     watchReloading.delete(docId);
     if (watchPending.delete(docId)) void reloadDocFromDisk(docId, path);
+    externalEvents.flush(docId);
   }
 }
 
@@ -4854,9 +4852,7 @@ async function saveDocument(docId: number, saveAs = false): Promise<boolean> {
   } finally {
     writingDocs.delete(docId);
     setBusy(false);
-    if (watchPending.delete(docId) && ds.path === prevPath) {
-      void reloadDocFromDisk(docId, prevPath);
-    }
+    externalEvents.flush(docId);
   }
 }
 
@@ -5162,6 +5158,7 @@ function removeDocument(docId: number): void {
   scriptModal?.invalidateSource(docId);
   clearExternalWarning(docId);
   watchPending.delete(docId);
+  externalEvents.forget(docId);
   followStates.delete(docId);
   tailToast.delete(docId);
   indexing.delete(docId);

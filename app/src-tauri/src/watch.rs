@@ -189,7 +189,10 @@ fn parent_dir(path: &Path) -> PathBuf {
 
 /// One external-change notification to the front end.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ExternalEvent {
+    pub doc_id: u64,
+    pub revision: u64,
     pub path: String,
     pub kind: ExternalKind,
 }
@@ -362,7 +365,7 @@ impl AppWatch {
     }
 }
 
-fn check_snapshot(state: &AppDocs, mut snap: DocSnapshot) -> Option<ExternalKind> {
+fn check_snapshot(state: &AppDocs, mut snap: DocSnapshot) -> Option<ExternalEvent> {
     let kind = match classify(snap.disk, snap.loaded) {
         Some(kind) => kind,
         None => {
@@ -378,19 +381,24 @@ fn check_snapshot(state: &AppDocs, mut snap: DocSnapshot) -> Option<ExternalKind
     };
     let arc = state.get(snap.id)?;
     let doc = arc.lock().unwrap_or_else(|p| p.into_inner());
-    (doc.revision() == snap.revision).then_some(kind)
+    (doc.revision() == snap.revision).then(|| ExternalEvent {
+        doc_id: snap.id,
+        revision: snap.revision,
+        path: doc.path().to_string_lossy().into_owned(),
+        kind,
+    })
 }
 
-fn change_for_path(state: &AppDocs, path: &Path) -> Option<ExternalKind> {
-    let mut kind = None;
-    for snapshot in state.snapshot_for_path(path) {
-        match check_snapshot(state, snapshot) {
-            Some(ExternalKind::Removed) => return Some(ExternalKind::Removed),
-            Some(changed) => kind = Some(changed),
-            None => {}
-        }
-    }
-    kind
+// The same path can have several live handles with different revisions.
+// A change against one of them says nothing about the others.
+fn events_for_path<'a>(
+    state: &'a AppDocs,
+    path: &Path,
+) -> impl Iterator<Item = ExternalEvent> + 'a {
+    state
+        .snapshot_for_path(path)
+        .into_iter()
+        .filter_map(|snapshot| check_snapshot(state, snapshot))
 }
 
 /// Each path has a separate deadline. An active log must not postpone
@@ -421,11 +429,8 @@ fn debounce_loop(app: AppHandle, shared: Arc<(Mutex<Inner>, Condvar)>) {
         let Some(ch) = channel else { continue };
         let state = app.state::<AppDocs>();
         for path in batch {
-            if let Some(kind) = change_for_path(&state, &path) {
-                let _ = ch.send(ExternalEvent {
-                    path: path.to_string_lossy().to_string(),
-                    kind,
-                });
+            for event in events_for_path(&state, &path) {
+                let _ = ch.send(event);
             }
         }
     }
@@ -539,7 +544,8 @@ mod tests {
         let time = doc.mtime();
         let rev = doc.revision();
         let id = state.insert(doc);
-        assert_eq!(change_for_path(&state, &path), None);
+        let change = || events_for_path(&state, &path).next().map(|e| e.kind);
+        assert_eq!(change(), None);
         let waiting = state.snapshot_for_path(&path).pop().unwrap();
         data[200_000] = b'b';
         fs::write(&path, &data).unwrap();
@@ -549,15 +555,15 @@ mod tests {
             .unwrap()
             .set_modified(time)
             .unwrap();
-        assert_eq!(change_for_path(&state, &path), Some(ExternalKind::Changed));
+        assert_eq!(change(), Some(ExternalKind::Changed));
         assert!(state.replace(id, rev, DocFile::open(&path, u64::MAX).unwrap()));
         assert_eq!(check_snapshot(&state, waiting), None);
-        assert_eq!(change_for_path(&state, &path), None);
+        assert_eq!(change(), None);
 
         // A replacement with identical bytes still leaves the editor bound
         // to the wrong handle. A save would otherwise report a conflict.
         fs::rename(&path, dir.path().join("old")).unwrap();
-        assert_eq!(change_for_path(&state, &path), Some(ExternalKind::Removed));
+        assert_eq!(change(), Some(ExternalKind::Removed));
         fs::write(&path, &data).unwrap();
         fs::File::options()
             .write(true)
@@ -565,11 +571,52 @@ mod tests {
             .unwrap()
             .set_modified(time)
             .unwrap();
-        assert_eq!(change_for_path(&state, &path), Some(ExternalKind::Changed));
+        assert_eq!(change(), Some(ExternalKind::Changed));
         let waiting = state.snapshot_for_path(&path).pop().unwrap();
         assert!(state.remove(id));
         assert_eq!(check_snapshot(&state, waiting), None);
-        assert_eq!(change_for_path(&state, &path), None);
+        assert_eq!(change(), None);
+    }
+
+    #[test]
+    fn a_stale_handle_cannot_request_reload_of_a_fresh_tab_at_the_same_path() {
+        use lumelog_core::doc::DocFile;
+        use std::fs;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("same.txt");
+        let state = AppDocs::default();
+        let open = || {
+            let doc = DocFile::open(&path, u64::MAX).unwrap();
+            let rev = doc.revision();
+            (state.insert(doc), rev)
+        };
+        fs::write(&path, "old").unwrap();
+        let (old, revision) = open();
+        fs::write(&path, "just saved").unwrap();
+        let (fresh, current) = open();
+        let events = || events_for_path(&state, &path).collect::<Vec<_>>();
+        assert_eq!(
+            events(),
+            [ExternalEvent {
+                doc_id: old,
+                revision,
+                path: path.to_string_lossy().into_owned(),
+                kind: ExternalKind::Changed,
+            }]
+        );
+        fs::remove_file(&path).unwrap();
+        let removed = events();
+        assert_eq!(removed.len(), 2);
+        assert!(removed.iter().all(|e| e.kind == ExternalKind::Removed));
+        assert!(removed
+            .iter()
+            .any(|e| (e.doc_id, e.revision) == (fresh, current)));
+        assert!(state.remove(old));
+        fs::write(&path, "later version").unwrap();
+        let changed = events();
+        assert_eq!(changed.len(), 1);
+        assert_eq!((changed[0].doc_id, changed[0].revision), (fresh, current));
+        assert_eq!(changed[0].kind, ExternalKind::Changed);
     }
 
     #[test]
@@ -654,14 +701,20 @@ mod tests {
     #[test]
     fn external_event_serializes_lowercase_kind() {
         let e = ExternalEvent {
+            doc_id: 3,
+            revision: 8,
             path: "C:/logs/a.log".into(),
             kind: ExternalKind::Changed,
         };
         let v = serde_json::to_value(&e).unwrap();
+        assert_eq!(v["docId"], 3);
+        assert_eq!(v["revision"], 8);
         assert_eq!(v["path"], "C:/logs/a.log");
         assert_eq!(v["kind"], "changed");
 
-        let r: ExternalEvent = serde_json::from_str(r#"{"path":"x","kind":"removed"}"#).unwrap();
+        let r: ExternalEvent =
+            serde_json::from_str(r#"{"docId":3,"revision":8,"path":"x","kind":"removed"}"#)
+                .unwrap();
         assert_eq!(r.kind, ExternalKind::Removed);
     }
 

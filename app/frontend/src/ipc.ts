@@ -1816,6 +1816,8 @@ export function recoverySetEnabled(enabled: boolean): Promise<void> {
 
 /** One external-change notification (`changed` | `removed`). */
 export interface ExternalEvent {
+  docId: number;
+  revision: number;
   path: string;
   kind: "changed" | "removed";
 }
