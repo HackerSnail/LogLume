@@ -1901,6 +1901,17 @@ export interface TailAppend {
   mtimeMillis: number;
 }
 
+export interface MonitorProbe {
+  docId: number;
+  revision: number;
+  status: "current" | "changed" | "missing" | "unavailable";
+}
+
+/** Compare file metadata and identity without scanning contents or advancing the index. */
+export function docMonitorProbe(docIds: number[]): Promise<MonitorProbe[]> {
+  return call<MonitorProbe[]>("doc_monitor_probe", { docIds });
+}
+
 /** Incrementally pick up bytes appended to an open document. */
 export function docTailAppend(docId: number): Promise<TailAppend> {
   return call<TailAppend>("doc_tail_append", { docId });

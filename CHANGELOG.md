@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-29 — 持续写入的日志不必等关闭才刷新，轮转和短暂占用时自动重试
+
+**Files:** `crates/lumelog-core/src/doc/file.rs`、`app/src-tauri/src/{monitor,lib}.rs`、`app/frontend/src/{main,monitor-poll,monitor-poll.test,ipc,ipc-doc.test,statusbar,statusbar.test,tabs}.ts`、`app/frontend/src/styles.css`、`README.md`、`docs/features.md`。
+**Why:** Windows 实测持续持有写入句柄时，新增的 34 行等 5 秒仍不可见。为主动监控的文件增加约 1.2 秒一次的批量身份、大小和时间检查，避开索引和正在读写的文档，静止时不扫描文件内容。与系统通知串行处理同一标签，丢弃过期结果。短暂缺失或占用显示不同提示并保留暂停位置。时间戳延迟变动时，小日志完整内容核对一致即可保留统计。
+**验证:** `cargo test --locked -p lumelog-core --lib append_tests::` 13 通过，`cargo test --locked -p lumelog-app --lib monitor::tests::` 2 通过。`npm --prefix app/frontend test -- src/monitor.test.ts src/monitor-poll.test.ts src/document-events.test.ts src/ipc-doc.test.ts src/reload-flow.test.ts src/statusbar.test.ts src/tabs.test.ts src/listview-dom.test.ts src/session.test.ts` 119 通过，`vitest run --maxWorkers=3 --minWorkers=1` 1015 通过，`npm --prefix app/frontend run build` 通过。`cargo test --locked --workspace` 938 通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings` 通过。Windows WebView2 隔离窗口 UTF-16 LE 文件持续持有写入句柄，三批各 34 行均在 1 秒内可见，关闭时未重载。模拟丢弃 6 次系统通知及一次追加读取失败，验证暂停计数、手动浏览和后台跟随，独占锁释放后同路径新文件仅重载一次。静止两轮没有触发尾部读取，关闭或结束所有监控后检查停止。
+
 ## 2026-12-29 — 监控暂停时累计新增行与字节，可定位首处更新并继续阅读
 
 **Files:** `app/frontend/src/{main,monitor,monitor.test,listview,listview-dom.test}.ts`、`app/frontend/src/styles.css`、`README.md`、`docs/features.md`。

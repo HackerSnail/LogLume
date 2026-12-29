@@ -104,6 +104,27 @@ describe("Statusbar syntax dropdown (spec §8)", () => {
 });
 
 describe("Statusbar tail follow (Roadmap)", () => {
+  it("keeps monitor availability distinct from follow and watcher health", () => {
+    const { root, bar, chip } = mountBar();
+    const notice = root.querySelector<HTMLElement>(".status-monitor-wait")!;
+    expect(notice.hidden).toBe(true);
+    bar.setWatch("degraded", "共享路径");
+    bar.setFollowAvailable(true, true, true);
+    bar.setFollow(true);
+    bar.setMonitorProblem("missing");
+    expect(notice.hidden).toBe(false);
+    expect(notice.textContent).toContain("等待文件");
+    expect(notice.title).toContain("自动更新");
+    bar.setMonitorProblem("unavailable");
+    expect(notice.textContent).toContain("暂不可读");
+    expect(chip.textContent).toContain("已降级");
+    expect(root.querySelector(".status-follow")?.getAttribute("aria-pressed")).toBe("true");
+    bar.setFollowAvailable(true, false);
+    expect(notice.hidden).toBe(true);
+    expect(notice.textContent).toBe("");
+    expect(notice.title).toBe("");
+  });
+
   it("shows the toggle only for read-only docs and reflects the state", () => {
     const { root, bar } = mountBar();
     const btn = root.querySelector(".status-follow") as HTMLButtonElement;

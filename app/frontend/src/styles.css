@@ -3286,6 +3286,7 @@ html[data-tauri-platform="mac"] .win-btns {
   #status .mode { max-width: 90px; }
   #status .doc-pos { padding-inline: 1px; }
 }
+#status .status-monitor-wait,
 #status .status-watch {
   color: var(--warn);
   font-size: 12px;

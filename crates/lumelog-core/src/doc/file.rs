@@ -57,6 +57,30 @@ pub struct DocFile {
     u16_carry: Option<u8>,
 }
 
+/// Metadata-only check for a live log. Capture the old handle under the
+/// document lock, then open the path and compare outside the lock. Neither
+/// cursor is read, including when an editor-sized log has an indexed digest.
+pub struct TailProbe {
+    path: PathBuf,
+    original: File,
+    loaded: (u64, SystemTime),
+}
+
+impl TailProbe {
+    pub fn changed(self) -> std::io::Result<bool> {
+        // Avoid opening a pipe if an old log has been replaced by a non-file.
+        if !self.path.metadata()?.is_file() {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+        // A directory entry's size can lag an open writer on Windows.
+        let file = File::open(self.path)?;
+        let meta = file.metadata()?;
+        let current = (meta.len(), meta.modified().unwrap_or(SystemTime::UNIX_EPOCH));
+        Ok(current != self.loaded
+            || same_file::Handle::from_file(self.original)? != same_file::Handle::from_file(file)?)
+    }
+}
+
 /// One `index_step` result for the background indexing loop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IndexStep {
@@ -243,6 +267,14 @@ impl DocFile {
         (self.size, self.mtime)
     }
 
+    pub fn tail_probe(&self) -> std::io::Result<TailProbe> {
+        Ok(TailProbe {
+            path: self.path.clone(),
+            original: self.file.try_clone()?,
+            loaded: self.disk_meta(),
+        })
+    }
+
     /// Tail poll: cheaply detect "unchanged / appended / replaced". On append the
     /// line index is extended in place (only the new bytes are scanned) and the
     /// `(size, mtime)` snapshot is refreshed so the external watcher does not
@@ -279,15 +311,16 @@ impl DocFile {
             return Ok(AppendOutcome::Rotated);
         }
         if new_size == self.size {
-            if changed != self.mtime {
-                return Ok(AppendOutcome::Rotated);
-            }
-            // A small log in a read-only monitor also receives watch events
-            // for rewrites with restored timestamps and unchanged edges.
+            // Closing a long-running writer may finalize a timestamp after we
+            // already followed its last write. Retain the view iff we can
+            // verify the full contents; a timestamp alone is not sufficient.
             if let Some(digest) = self.indexed_digest() {
                 if file_digest(&probe, self.size)? != digest {
                     return Ok(AppendOutcome::Rotated);
                 }
+                self.mtime = changed;
+            } else if changed != self.mtime {
+                return Ok(AppendOutcome::Rotated);
             }
             return Ok(AppendOutcome::NoChange);
         }
@@ -856,6 +889,47 @@ mod append_tests {
         assert_eq!(doc.try_append().unwrap(), AppendOutcome::Rotated);
         assert_eq!(doc.line_count(), 1);
         assert_eq!(DocFile::open(&path, 10_000).unwrap().line_count(), 2);
+    }
+
+    #[test]
+    fn tail_probe_sees_an_open_writer_and_replacement_with_identical_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("monitor.log");
+        fs::write(&path, b"a\n").unwrap();
+        let mut doc = DocFile::open(&path, 10_000).unwrap();
+        let snapshot = doc.tail_probe().unwrap();
+        assert!(!doc.tail_probe().unwrap().changed().unwrap());
+        let mut writer = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        writer.write_all(b"b\n").unwrap();
+        writer.flush().unwrap();
+        assert!(snapshot.changed().unwrap());
+        assert_eq!(doc.size(), 2);
+        assert!(matches!(doc.try_append().unwrap(), AppendOutcome::Appended { .. }));
+        assert!(!doc.tail_probe().unwrap().changed().unwrap());
+        drop(writer);
+        fs::rename(&path, dir.path().join("old.log")).unwrap();
+        assert_eq!(doc.tail_probe().unwrap().changed().unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        fs::write(&path, b"x\ny\n").unwrap();
+        File::options().write(true).open(&path).unwrap().set_modified(doc.mtime()).unwrap();
+        assert_eq!(path.metadata().unwrap().modified().unwrap(), doc.mtime());
+        assert!(doc.tail_probe().unwrap().changed().unwrap());
+        assert_eq!(doc.try_append().unwrap(), AppendOutcome::Rotated);
+    }
+
+    #[test]
+    fn try_append_keeps_the_revision_when_only_the_timestamp_is_finalized() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("touch.log");
+        fs::write(&path, b"one\ntwo\n").unwrap();
+        let mut doc = DocFile::open(&path, 100).unwrap();
+        let revision = doc.revision();
+        let later = doc.mtime() + std::time::Duration::from_secs(10);
+        File::options().write(true).open(&path).unwrap().set_modified(later).unwrap();
+        assert!(doc.tail_probe().unwrap().changed().unwrap());
+        assert_eq!(doc.try_append().unwrap(), AppendOutcome::NoChange);
+        assert_eq!(doc.revision(), revision);
+        assert_eq!(doc.mtime(), path.metadata().unwrap().modified().unwrap());
+        assert!(!doc.tail_probe().unwrap().changed().unwrap());
     }
 
     #[test]

@@ -300,13 +300,13 @@ export class TabStrip {
   }
 
   /** Mark a tab as externally modified (yellow dot; independent of dirty). */
-  setExternalFlag(docId: number, on: boolean): void {
+  setExternalFlag(docId: number, on: boolean, reason?: string): void {
     const e = this.entries.get(docId);
     if (!e) return;
     const dot = externalDot(on);
     e.ext.textContent = dot.text;
     e.ext.classList.toggle("warn", dot.warn);
-    e.ext.title = dot.title;
+    e.ext.title = on && reason ? reason : dot.title;
   }
 
   get(docId: number): TabView | undefined {

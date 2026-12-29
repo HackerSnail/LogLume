@@ -23,6 +23,7 @@ mod logfind;
 // Native macOS application menu (items forward `menu:` ids to the front end).
 mod menu;
 mod mf4;
+mod monitor;
 pub mod ocr;
 mod parser_export;
 mod plugins;
@@ -96,6 +97,7 @@ pub fn run() {
             commands::doc_reload,
             commands::doc_reload_finish,
             commands::doc_tail_append,
+            monitor::doc_monitor_probe,
             commands::doc_set_encoding,
             commands::doc_close,
             commands::watch_subscribe,

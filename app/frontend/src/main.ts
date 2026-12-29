@@ -43,6 +43,7 @@ import {
   keymapSet,
   keymapReset,
   docTailAppend,
+  docMonitorProbe,
   scriptList,
   scriptRead,
   scriptWrite,
@@ -152,6 +153,7 @@ import { macroForAccel, parseMacroBindings, serializeMacroBindings, type MacroBi
 import { LaunchInbox } from "./launch";
 import { receiveReload } from "./reload-flow";
 import { ClosedFiles, historyKey, parseSession, serializeSession, StartupPlan, type FileLocation, type MonitorMode } from "./session";
+import { MonitorPoll, monitorNotice, type MonitorProblem } from "./monitor-poll";
 import { FollowActions, monitorMode, monitorTitle, resumeTail, tailState, trackAppend, type TailState } from "./monitor";
 import {
   addTag,
@@ -177,6 +179,7 @@ interface DocState {
   totalLines: number;
   mode: "edit" | "readonly";
   monitor?: boolean;
+  monitorProblem?: MonitorProblem;
   canEdit?: boolean;
   /** Unmappable bytes in the last decoded window (spec §5.4 persistent ⚠). */
   invalid: number;
@@ -216,9 +219,14 @@ const watchReloading = new Set<number>();
 const switchingEncoding = new Set<number>();
 const watchPending = new Set<number>();
 const mountingDocs = new Set<number>();
+const tailReading = new Set<number>();
+function documentBusy(id: number): boolean {
+  return mountingDocs.has(id) || writingDocs.has(id) || watchReloading.has(id) ||
+    switchingEncoding.has(id) || tailReading.has(id);
+}
 const externalEvents = new DocumentEvents({
   current: id => docStates.get(id),
-  busy: id => mountingDocs.has(id) || writingDocs.has(id) || watchReloading.has(id) || switchingEncoding.has(id),
+  busy: documentBusy,
   deliver: handleExternalEvent,
 });
 let extBarEl: HTMLElement | null = null;
@@ -230,6 +238,22 @@ const followActions = new FollowActions(jumpToTailChange, resumeFollow);
 const tailToast = new Map<number, { pending: number; at: number }>();
 const indexing = new Set<number>();
 const pendingTail = new Set<number>();
+const monitorPoll = new MonitorPoll({
+  readyRevision: id => monitoring(id) && !documentBusy(id) && !indexing.has(id)
+    ? docStates.get(id)?.revision : undefined,
+  probe: docMonitorProbe,
+  receive: (id, result) => {
+    const ds = docStates.get(id);
+    if (!ds?.monitor) return;
+    if (result === "missing" || result === "unavailable") {
+      setMonitorProblem(id, result);
+    } else if (result === "changed" || ds.monitorProblem) {
+      // When the same file comes back, verify it once before clearing the notice.
+      void handleReadonlyAppend(id, ds.path);
+    }
+  },
+  error: reportError,
+});
 // Keymap: raw config overrides + the merged view used for dispatch/palette hints.
 let keymapOverrides: Record<string, string> = {};
 let keymapState = mergeBindings({});
@@ -3416,6 +3440,7 @@ async function openPath(path: string, opts?: OpenOptions): Promise<boolean> {
     return true;
   } catch (err) {
     if (opened !== undefined && !tabs.get(opened)) {
+      monitorPoll.set(opened, false);
       docStates.delete(opened);
       indexed.delete(opened);
       void docClose(opened).catch(() => {});
@@ -4472,8 +4497,19 @@ async function refreshWatchStatus(): Promise<void> {
   }
 }
 
+function setMonitorProblem(id: number, problem?: MonitorProblem): void {
+  const ds = docStates.get(id);
+  if (!ds?.monitor || ds.monitorProblem === problem) return;
+  ds.monitorProblem = problem;
+  tabs.setExternalFlag(id, !!problem || !!ds.partialIndex, problem && monitorNotice(problem));
+  if (tabs.active()?.info.docId === id) status.setMonitorProblem(problem);
+}
+
 function handleExternalEvent({ docId, path, kind }: ExternalEvent): void {
-  if (kind === "removed") {
+  monitorPoll.invalidate(docId);
+  if (kind === "removed" && monitoring(docId)) {
+    setMonitorProblem(docId, "missing");
+  } else if (kind === "removed") {
     compareDialog?.invalidate(docId);
     modifiedDocs.delete(docId);
     hideExtBar(docId);
@@ -4552,11 +4588,11 @@ async function reloadDirtyFromDisk(docId: number, path: string): Promise<void> {
 /** Reload only the version that was clean, or the exact edit snapshot the
  * user explicitly agreed to discard. Check again after all text has arrived. */
 async function reloadDocFromDisk(
-  docId: number, path: string, discard?: EditorSnapshot, monitoring?: boolean,
+  docId: number, path: string, discard?: EditorSnapshot, monitoring?: boolean, automatic = false,
 ): Promise<void> {
   const ds = docStates.get(docId);
   if (!ds || ds.path !== path || !tabs.get(docId)) return;
-  if (watchReloading.has(docId) || switchingEncoding.has(docId)) {
+  if (watchReloading.has(docId) || switchingEncoding.has(docId) || tailReading.has(docId)) {
     watchPending.add(docId);
     return;
   }
@@ -4565,6 +4601,7 @@ async function reloadDocFromDisk(
   const before = discard ?? handle?.snapshot();
   const monitor = monitoring ?? ds.monitor;
   const sameTab = () => docStates.get(docId) === ds && ds.path === path && !!tabs.get(docId);
+  monitorPoll.invalidate(docId);
   watchReloading.add(docId);
   try {
     const applied = await receiveReload({
@@ -4641,6 +4678,8 @@ async function reloadDocFromDisk(
     const current = docStates.get(docId);
     if (!current || !tabs.get(docId)) return;
     current.partialIndex = false;
+    delete current.monitorProblem;
+    monitorPoll.set(docId, !!current.monitor);
     indexing.delete(docId);
     pendingTail.delete(docId);
     preserveFollow(docId, () => invalidateDocumentTools(docId));
@@ -4654,11 +4693,16 @@ async function reloadDocFromDisk(
       refreshPanels(true);
     } else refreshSidebar();
     if (monitoring !== undefined) saveSession();
+    if (automatic && current.monitor && tabs.active()?.info.docId !== docId) return;
     toastMsg(monitoring === true ? "已开启只读监控，上滚可暂停跟随"
       : monitoring === false ? (current.mode === "edit" ? "已结束监控，返回编辑" : "已结束监控，大文件保持只读")
       : `已重新加载：${basenameOf(path)}`);
   } catch (err) {
     if (docStates.get(docId) !== ds) return;
+    if (automatic && ds.monitor) {
+      setMonitorProblem(docId, "unavailable");
+      return;
+    }
     tabs.setExternalFlag(docId, true);
     if (handle?.isDirty()) showExtBar(docId, path);
     reportError(err);
@@ -4748,6 +4792,7 @@ async function mountDoc(info: DocInfo, path: string, opts?: OpenOptions): Promis
     return;
   }
   followStates.delete(info.docId);
+  monitorPoll.set(info.docId, false);
   indexed.set(info.docId, total);
   docStates.set(info.docId, state);
   handle.loadBookmarkLines(bookmarkStore[path] ?? []);
@@ -4821,6 +4866,7 @@ function mountList(info: DocInfo, path: string, opts?: OpenOptions): void {
     },
   });
   followStates.set(info.docId, tailState(monitor));
+  monitorPoll.set(info.docId, !!monitor);
   if (info.totalLines === null) indexing.add(info.docId);
   list.loadBookmarkLines((bookmarkStore[path] ?? []).filter(n => info.totalLines === null || n <= total));
   lists.set(info.docId, list);
@@ -4985,7 +5031,7 @@ async function changeEncoding(label: string): Promise<void> {
   const docId = a.info.docId;
   const ds = docStates.get(docId);
   if (!ds || ds.encoding === label) return;
-  if (busy || watchReloading.has(docId)) {
+  if (busy || watchReloading.has(docId) || tailReading.has(docId)) {
     status.setEncoding(ds.encoding);
     toastMsg("文件操作尚未结束，请稍后再切换编码");
     return;
@@ -5012,11 +5058,12 @@ async function changeEncoding(label: string): Promise<void> {
       return;
     }
   }
-  if (busy || watchReloading.has(docId) || docStates.get(docId) !== ds || (before && !handle?.unchanged(before))) {
+  if (busy || watchReloading.has(docId) || tailReading.has(docId) || docStates.get(docId) !== ds || (before && !handle?.unchanged(before))) {
     if (docId === tabs.active()?.info.docId) status.setEncoding(ds.encoding);
     return;
   }
   setBusy(true);
+  monitorPoll.invalidate(docId);
   switchingEncoding.add(docId);
   let revert = true;
   try {
@@ -5074,7 +5121,9 @@ async function changeEncoding(label: string): Promise<void> {
       updateInspector(docId);
     }
     refreshSidebar();
-    if (pendingTail.delete(docId)) void handleReadonlyAppend(docId, ds.path);
+    if (pendingTail.delete(docId)) {
+      externalEvents.receive({ docId, path: ds.path, revision: ds.revision, kind: "changed" });
+    }
   } catch (err) {
     if (revert && docStates.get(docId) === ds) {
       await docSetEncoding(docId, ds.encoding).catch(() => tabs.setExternalFlag(docId, true));
@@ -5228,6 +5277,7 @@ function removeDocument(docId: number): void {
   clearExternalWarning(docId);
   watchPending.delete(docId);
   externalEvents.forget(docId);
+  monitorPoll.set(docId, false);
   followStates.delete(docId);
   tailToast.delete(docId);
   indexing.delete(docId);
@@ -5279,6 +5329,7 @@ function syncStatus(docId: number): void {
   }
   const st = followStates.get(docId);
   status.setFollowAvailable(true, ds.monitor, ds.canEdit);
+  status.setMonitorProblem(ds.monitorProblem);
   status.setFollow(st?.on ?? false);
   if (st?.on && st.paused) {
     followActions.show(docId, st);
@@ -5303,7 +5354,7 @@ async function toggleMonitor(id = tabs.active()?.info.docId): Promise<void> {
 async function changeMonitor(docId: number, start: boolean): Promise<void> {
   const ds = docStates.get(docId);
   if (!ds || isDraft(ds.path)) return toastMsg("请先保存文档，再开启日志监控");
-  if (watchReloading.has(docId) || switchingEncoding.has(docId) || writingDocs.has(docId)) {
+  if (documentBusy(docId)) {
     return toastMsg("请等待当前文件操作完成");
   }
   const handle = editors.get(docId);
@@ -5314,6 +5365,10 @@ async function changeMonitor(docId: number, start: boolean): Promise<void> {
   }
   if (!start && !ds.canEdit) {
     ds.monitor = false;
+    if (ds.monitorProblem) {
+      delete ds.monitorProblem;
+      tabs.setExternalFlag(docId, true);
+    }
     setFollow(false, docId);
     toastMsg("已结束监控，大文件保持只读");
     return;
@@ -5337,6 +5392,7 @@ function setFollow(on: boolean, docId = tabs.active()?.info.docId): void {
   const ds = docStates.get(docId);
   // Keep a followed log in the list if rotation replaces it with a small file.
   if (ds && on) ds.monitor = true;
+  monitorPoll.set(docId, !!ds?.monitor);
   syncStatus(docId);
   if (tabs.active()?.info.docId === docId) updateInspector(docId);
   saveSession();
@@ -5393,16 +5449,29 @@ async function handleReadonlyAppend(docId: number, path: string): Promise<void> 
     pendingTail.add(docId);
     return;
   }
+  const ds = docStates.get(docId);
+  const list = lists.get(docId);
+  if (!ds || !list || ds.path !== path) return;
+  if (documentBusy(docId)) {
+    externalEvents.receive({ docId, path, revision: ds.revision, kind: "changed" });
+    return;
+  }
+  if (ds.partialIndex) return reloadDocFromDisk(docId, path, undefined, undefined, true);
+  let rotated = false;
+  monitorPoll.invalidate(docId);
+  tailReading.add(docId);
   try {
     const r = await docTailAppend(docId);
-    const ds = docStates.get(docId);
-    const list = lists.get(docId);
-    if (!ds || !list || ds.path !== path) return;
+    if (docStates.get(docId) !== ds || lists.get(docId) !== list || ds.path !== path) return;
     if (r.rotated) {
-      await reloadDocFromDisk(docId, path);
+      rotated = true;
       return;
     }
-    if (r.size <= ds.size) return;
+    setMonitorProblem(docId);
+    if (r.size <= ds.size) {
+      if (r.revision === ds.revision) ds.mtime = r.mtimeMillis;
+      return;
+    }
     const previous = ds.totalLines;
     const st = followStates.get(docId);
     trackAppend(st, ds, r);
@@ -5435,14 +5504,16 @@ async function handleReadonlyAppend(docId: number, path: string): Promise<void> 
     }
     tailToast.set(docId, t);
   } catch (err) {
-    reportError(err);
-    const st = followStates.get(docId);
-    if (st) {
-      st.on = false;
-      resumeTail(st);
-    }
-    if (docId === tabs.active()?.info.docId) status.setFollow(false);
-    followActions.hide(docId);
+    if (docStates.get(docId) !== ds) return;
+    if (ds.monitor) setMonitorProblem(docId, "unavailable");
+    else reportError(err);
+  } finally {
+    tailReading.delete(docId);
+    // A rotation and a manual reload requested during the same read share
+    // one reload. It claims ownership before deferred watcher events flush.
+    const manual = watchPending.delete(docId);
+    if (manual || rotated) void reloadDocFromDisk(docId, path, undefined, undefined, !manual);
+    externalEvents.flush(docId);
   }
 }
 

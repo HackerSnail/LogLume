@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { aiChatStream, canParse, canParseBlf, exportCsv, exportJsonl, parserRun, scriptRun } from "./ipc";
-import { logFind, logFindClose, logFindPage, docOpen, recentCatalog, recentPin, recentRemove, recentClear, docLinesAt, fifRun, type FifRequest, filterRun, exportLines, type QueryRequest, type QueryBatch, docSelectionExport, docSelectionText, docLinePage, loadAllText, loadWindow, ocrImage, type ChunkPayload, type OcrProgress } from "./ipc";
+import { logFind, logFindClose, logFindPage, docMonitorProbe, docTailAppend, docOpen, recentCatalog, recentPin, recentRemove, recentClear, docLinesAt, fifRun, type FifRequest, filterRun, exportLines, type QueryRequest, type QueryBatch, docSelectionExport, docSelectionText, docLinePage, loadAllText, loadWindow, ocrImage, type ChunkPayload, type OcrProgress } from "./ipc";
 
 const ipc = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({
@@ -94,6 +94,17 @@ describe("OCR job cancellation", () => {
 });
 
 describe("document IPC payloads", () => {
+  it("probes only the requested monitor IDs and reads a changed tail separately", async () => {
+    const result = [{ docId: 2, revision: 42, status: "changed" }];
+    ipc.invoke.mockResolvedValueOnce(result);
+    expect(await docMonitorProbe([0, 2])).toBe(result);
+    await docTailAppend(2);
+    expect(ipc.invoke.mock.calls).toEqual([
+      ["doc_monitor_probe", { docIds: [0, 2] }],
+      ["doc_tail_append", { docId: 2 }],
+    ]);
+  });
+
   it("routes log positions to the right request and remembers stop before the first tick", async () => {
     const request = {
       docId: 7, revision: 37, encoding: "UTF-8", pattern: "temp", word: true, caseSensitive: false,

@@ -4,6 +4,7 @@
 //! reports the choice — it never mutates the editor itself.
 
 import type { EditorState } from "@codemirror/state";
+import { monitorNotice, type MonitorProblem } from "./monitor-poll";
 import { ENCODINGS, EOL_OPTIONS } from "./encoding-menu";
 import { AVAILABLE_MODES, MODE_LABELS } from "./syntax-catalog";
 
@@ -71,6 +72,7 @@ export class Statusbar {
   private readonly watchEl: HTMLElement;
   private readonly followBtn: HTMLButtonElement;
   private readonly stopMonitor: HTMLButtonElement;
+  private readonly monitorWait = mkSpan("status-monitor-wait", "");
 
   constructor(root: HTMLElement, cb: StatusbarCallbacks = {}) {
     this.root = root;
@@ -129,12 +131,14 @@ export class Statusbar {
     this.stopMonitor.textContent = "结束监控";
     this.stopMonitor.hidden = true;
     this.stopMonitor.addEventListener("click", () => cb.onStopMonitor?.());
+    this.monitorWait.setAttribute("role", "status");
+    this.monitorWait.hidden = true;
 
     root.append(
       labeled("编码", this.encSel), this.invalidEl,
       labeled("行尾", this.eolSel),
       labeled("语法", this.modeSel),
-      this.followBtn, this.stopMonitor, this.watchEl, this.dirtyEl, this.posEl,
+      this.followBtn, this.stopMonitor, this.monitorWait, this.watchEl, this.dirtyEl, this.posEl,
     );
   }
 
@@ -144,6 +148,7 @@ export class Statusbar {
     this.stopMonitor.title = canEdit ? "结束监控，从磁盘重新载入编辑器" : "结束监控，保留大文件只读视图";
     this.followBtn.style.display = on ? "" : "none";
     if (!on) this.setFollow(false);
+    if (!on || !monitoring) this.setMonitorProblem();
   }
 
   /**
@@ -184,6 +189,15 @@ export class Statusbar {
     describe(this.modeSel);
     this.modeSel.disabled = !editable;
     this.eolSel.disabled = !editable;
+  }
+
+  /** Keep the last readable rows and the user's scroll mode during rotation. */
+  setMonitorProblem(problem?: MonitorProblem): void {
+    this.monitorWait.hidden = !problem;
+    this.monitorWait.textContent = problem ? monitorNotice(problem) : "";
+    this.monitorWait.title = problem
+      ? "已保留上次读取的内容。文件恢复可读后将自动更新，跟随或暂停状态保持不变。"
+      : "";
   }
 
   /** Reflect the follow state on the button. */
