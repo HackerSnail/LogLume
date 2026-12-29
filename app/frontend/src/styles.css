@@ -2261,6 +2261,21 @@ html[data-tauri-platform="mac"] .win-btns {
   font-size: 11px;
   color: var(--muted);
 }
+.git-preview-scope {
+  flex: 1 1 auto;
+  max-width: 100%;
+}
+.git-conflict-pick {
+  border-top: 1px solid var(--border);
+}
+.git-conflict-pick .git-btn {
+  flex: 1 1 auto;
+  justify-content: center;
+  height: 26px;
+}
+.git-conflict-pick .danger {
+  color: var(--danger);
+}
 .git-preview-notice {
   padding: 6px 8px;
   color: var(--fg);

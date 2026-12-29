@@ -9,6 +9,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 
 mod conflicts;
+pub(super) use conflicts::stages as conflict_stages;
 pub use conflicts::{git_conflict_plan, git_resolve_conflict, GitConflictPlan};
 
 fn index(repo: &Repository) -> Result<Index, String> {

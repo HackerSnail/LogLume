@@ -1965,9 +1965,11 @@ export function gitCommitFiles(root: string, id: string): Promise<GitCommitFile[
 export interface GitDiffPreview {
   patch: string;
   notice: string | null;
+  /** Conflict previews can only offer actions for the index they describe. */
+  index_revision?: string;
 }
 
-/** Bounded diff for one repo-relative file against HEAD or a commit's first parent. */
+/** Bounded working, staged, conflict or historical diff for one repository file. */
 export function gitDiffFile(root: string, file: string, against: string): Promise<GitDiffPreview> {
   return call<GitDiffPreview>("git_diff_file", { root, file, against });
 }

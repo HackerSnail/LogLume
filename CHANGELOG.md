@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-29 — 冲突文件直接比较双方或对照共同版本，从预览确认保留或删除
+
+**Files:** `app/src-tauri/src/gitinfo/{paths,preview,conflict_tests}.rs`、`app/frontend/src/{gitpanel,gitpanel.test,ipc}.ts`、`styles.css`、`README.md`、`docs/features.md`。
+**Why:** 普通工作区差异无法说明双方各自的改动。按选中路径的冲突阶段比较本地、对方、共同版本，缺失时明确显示新增或删除。复用普通差异的体积与行数限制，保留模式和多段差异。可复制、切换范围或在预览中选择保留版本。预览对应的索引过期时拒绝操作。
+**验证:** `cargo test --locked -p lumelog-app --lib gitinfo::` 48 通过。`npm --prefix app/frontend test -- src/gitpanel.test.ts src/inspector-git.test.ts src/ipc.test.ts src/menu-contract.test.ts` 69 通过，`vitest run --maxWorkers=3 --minWorkers=1` 883 通过，`npm --prefix app/frontend run build` 通过。`cargo test --locked --workspace` 857 通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings` 通过。Windows WebView2 临时合并仓库实测三种范围的增删行、双方新增、二进制、4 MiB 上限。替代确认框先取消再确认采用对方版本，校验磁盘和索引内容一致，其余 9 处冲突保持不变。
+
 ## 2026-12-29 — 按实际冲突版本确认覆盖或删除，保护手工修改与无关路径
 
 **Files:** `app/src-tauri/src/{commands,lib,gitinfo,gitinfo/changes,gitinfo/paths,gitinfo/paths/conflicts,gitinfo/conflict_tests}.rs`、`app/frontend/src/{gitpanel,gitpanel.test,ipc}.ts`、`styles.css`、`README.md`、`docs/features.md`。

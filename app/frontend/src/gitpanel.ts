@@ -1293,7 +1293,12 @@ export function mountGitPanel(box: HTMLElement, path: string, hooks: GitPanelHoo
       row.append(buildChangeTools(root, c, resolve));
       const preview = () => {
         const selected = partial && filters.category === "working" ? "WORKTREE" : c.staged ? "INDEX" : "HEAD";
-        void showDiff(root, c.path, selected, `${label}：${c.path}`, undefined, partial);
+        const title = `${label}：${c.path}`;
+        if (c.kind === "conflicted") {
+          void showDiff(root, c.path, "CONFLICT_SIDES", title, undefined, { change: c, revision: changes.revision });
+        } else {
+          void showDiff(root, c.path, selected, title, undefined, partial ? "partial" : undefined);
+        }
       };
       row.addEventListener("click", preview);
       row.addEventListener("contextmenu", (e) => {
@@ -1692,7 +1697,7 @@ export function mountGitPanel(box: HTMLElement, path: string, hooks: GitPanelHoo
     against: string,
     title: string,
     back?: () => void,
-    partial = false,
+    mode?: "partial" | { change: GitFileChange; revision: string },
   ): Promise<void> {
     const preview = el("div", "git-preview");
     const tools = el("div", "git-preview-tools");
@@ -1704,12 +1709,21 @@ export function mountGitPanel(box: HTMLElement, path: string, hooks: GitPanelHoo
       tools.append(button);
     };
     if (back) action("‹ 返回提交", back);
-    if (partial) {
+    const conflict = typeof mode === "object" ? mode : null;
+    if (mode) {
       const scope = el("select", "git-preview-scope");
-      scope.setAttribute("aria-label", "差异范围");
-      scope.append(new Option("已暂存", "INDEX"), new Option("未暂存", "WORKTREE"), new Option("合计对比 HEAD", "HEAD"));
+      scope.setAttribute("aria-label", conflict ? "冲突对比范围" : "差异范围");
+      if (conflict) {
+        scope.append(new Option("本地 → 对方", "CONFLICT_SIDES"),
+          new Option("共同版本 → 本地", "CONFLICT_OURS"), new Option("共同版本 → 对方", "CONFLICT_THEIRS"));
+      } else {
+        scope.append(new Option("已暂存", "INDEX"), new Option("未暂存", "WORKTREE"), new Option("合计对比 HEAD", "HEAD"));
+      }
       scope.value = against;
-      scope.onchange = () => void showDiff(root, file, scope.value, title, back, true);
+      scope.onchange = () => {
+        void showDiff(root, file, scope.value, title, back, mode);
+        diffBox?.querySelector<HTMLSelectElement>(".git-preview-scope")?.focus({ preventScroll: true });
+      };
       tools.append(scope);
     }
     content.append(emptyInline("读取差异中…"));
@@ -1720,6 +1734,11 @@ export function mountGitPanel(box: HTMLElement, path: string, hooks: GitPanelHoo
       const diff = await gitDiffFile(root, file, against);
       if (!active()) return;
       content.replaceChildren();
+      if (conflict && diff.index_revision !== conflict.revision) {
+        content.append(emptyInline("冲突版本已变化，请刷新并重新选择文件"));
+        action("刷新变更", () => void refreshPanel());
+        return;
+      }
       if (diff.notice) {
         const note = el("div", "git-preview-notice");
         note.textContent = diff.notice;
@@ -1727,10 +1746,24 @@ export function mountGitPanel(box: HTMLElement, path: string, hooks: GitPanelHoo
       }
       if (diff.patch) action("复制预览", () => copy(diff.patch, "差异预览"));
       if (diff.patch || !diff.notice) content.append(paintDiff(diff.patch));
+      if (conflict) {
+        const pick = el("div", "git-preview-tools git-conflict-pick");
+        for (const side of ["ours", "theirs"] as const) {
+          const button = el("button", "git-btn");
+          const remove = conflict.change.conflict?.[side] === false;
+          button.textContent = remove ? `按${sideLabel(side)}删除` : `采用${sideLabel(side)}`;
+          button.title = conflictAction(conflict.change, side);
+          button.setAttribute("aria-label", button.title);
+          button.classList.toggle("danger", remove);
+          button.onclick = () => void resolveConflict(root, conflict.change, side, conflict.revision, preview);
+          pick.append(button);
+        }
+        preview.append(pick);
+      }
     } catch (err) {
       if (!active()) return;
       content.replaceChildren(emptyInline("读取差异失败，" + errText(err)));
-      action("重试", () => void showDiff(root, file, against, title, back, partial));
+      action("重试", () => void showDiff(root, file, against, title, back, mode));
     } finally {
       if (active()) revealPreview();
     }

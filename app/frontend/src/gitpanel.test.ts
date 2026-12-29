@@ -706,6 +706,66 @@ describe("Git panel parity", () => {
     expect(toast).toHaveBeenCalledWith("已切换到分支 feature");
   });
 
+  it("compares a conflict by stage and reviews deletion directly from the preview", async () => {
+    probe.mockResolvedValue(repoInfo());
+    log.mockResolvedValue([]);
+    status.mockResolvedValue([{ ...change("edit.log", "conflicted"), conflict: { ours: true, theirs: false, base: true } }]);
+    diffFile.mockResolvedValue({ patch: "--- ours/edit.log\n+++ /dev/null\n@@ -1 +0,0 @@\n-gone\n", notice: null, index_revision: "index" });
+    const { box } = mount();
+    await settle();
+    box.querySelector<HTMLButtonElement>(".git-path")!.click();
+    await settle();
+    expect(diffFile).toHaveBeenCalledWith("/repo/", "edit.log", "CONFLICT_SIDES");
+    const scope = () => box.querySelector<HTMLSelectElement>('[aria-label="冲突对比范围"]')!;
+    expect([...scope().options].map(o => o.text)).toEqual(["本地 → 对方", "共同版本 → 本地", "共同版本 → 对方"]);
+    for (const key of ["CONFLICT_OURS", "CONFLICT_THEIRS"]) {
+      scope().value = key;
+      scope().dispatchEvent(new Event("change"));
+      await settle();
+      expect(document.activeElement).toBe(scope());
+      expect(scope().value).toBe(key);
+      expect(diffFile).toHaveBeenLastCalledWith("/repo/", "edit.log", key);
+    }
+    expect(box.querySelector(".git-diff-del")?.textContent).toBe("-gone");
+    const remove = box.querySelector<HTMLButtonElement>(".git-conflict-pick .danger")!;
+    expect(remove.textContent).toBe("按对方删除");
+    conflictPlan.mockResolvedValueOnce({ revision: "remove", index_revision: "index", bytes: 42, target_id: null, target_bytes: null });
+    remove.click();
+    await settle();
+    expect(ask.mock.calls[0][0]).toContain("删除磁盘文件");
+    expect(resolveConflict).toHaveBeenCalledWith("/repo/", "edit.log", "theirs", true, "remove");
+  });
+
+  it("offers only refresh for a stale conflict preview and cancels if closed during review", async () => {
+    probe.mockResolvedValue(repoInfo());
+    log.mockResolvedValue([]);
+    status.mockResolvedValue([change("edited", "conflicted")]);
+    diffFile.mockResolvedValueOnce({ patch: "outdated", notice: null, index_revision: "changed" })
+      .mockResolvedValue({ patch: "", notice: "二进制", index_revision: "index" });
+    const { box } = mount();
+    await settle();
+    const open = () => box.querySelector<HTMLButtonElement>(".git-path")!.click();
+    open();
+    await settle();
+    expect(box.textContent).not.toContain("outdated");
+    expect(box.textContent).toContain("冲突版本已变化");
+    expect(box.querySelector(".git-conflict-pick")).toBeNull();
+    box.querySelector<HTMLButtonElement>(".git-preview-tools .git-btn")!.click();
+    await settle();
+    expect(status).toHaveBeenCalledTimes(2);
+    open();
+    await settle();
+    expect(box.querySelector(".git-preview-notice")?.textContent).toBe("二进制");
+    let answer!: (ok: boolean) => void;
+    ask.mockImplementationOnce(() => new Promise(resolve => { answer = resolve; }));
+    box.querySelector<HTMLButtonElement>(".git-conflict-pick .git-btn")!.click();
+    await settle();
+    box.querySelector<HTMLButtonElement>(".git-diff-close")!.click();
+    answer(true);
+    await settle();
+    expect(resolveConflict).not.toHaveBeenCalled();
+  });
+
   it("resolves by confirmed blob ID and treats zero-byte files as replacements", async () => {
     probe.mockResolvedValue(repoInfo());
     log.mockResolvedValue([]);

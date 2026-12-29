@@ -14,12 +14,15 @@ const LONG_LINE: usize = 32 * 1024;
 pub struct GitDiffPreview {
     pub patch: String,
     pub notice: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub index_revision: Option<String>,
 }
 
 fn omitted(reason: &str) -> GitDiffPreview {
     GitDiffPreview {
         patch: String::new(),
         notice: Some(reason.to_string()),
+        index_revision: None,
     }
 }
 
@@ -50,6 +53,9 @@ fn blob_size(repo: &Repository, id: git2::Oid) -> Result<u64, String> {
 pub fn git_diff_file(root: &Path, rel: &str, against: &str) -> Result<GitDiffPreview, String> {
     let repo = open_repo(root)?;
     let path = safe_rel(rel)?;
+    if against.starts_with("CONFLICT_") {
+        return conflict_diff(&repo, path, rel, against);
+    }
     let mut opts = DiffOptions::new();
     opts.disable_pathspec_match(true)
         .pathspec(rel)
@@ -112,54 +118,186 @@ pub fn git_diff_file(root: &Path, rel: &str, against: &str) -> Result<GitDiffPre
     render(&diff)
 }
 
-fn render(diff: &Diff<'_>) -> Result<GitDiffPreview, String> {
-    let mut patch = String::new();
-    let mut lines = 0;
-    let mut lossy = false;
-    let mut stop = None;
-    let result = diff.print(DiffFormat::Patch, |_, _, line| {
-        use DiffLineType::*;
-        let kind = line.origin_value();
-        let bytes = line.content();
-        if kind == Binary {
-            stop = Some("二进制文件有变动，已省略内容。");
+#[derive(Default)]
+struct Preview {
+    patch: String,
+    lines: usize,
+    lossy: bool,
+    stop: Option<&'static str>,
+}
+
+impl Preview {
+    fn push(&mut self, prefix: Option<char>, bytes: &[u8]) -> bool {
+        if self.stop.is_some() {
             return false;
         }
         if bytes.len() > LONG_LINE {
-            stop = Some("遇到超过 32 KiB 的长行，仅显示之前的差异。");
+            self.stop = Some("遇到超过 32 KiB 的长行，仅显示之前的差异。");
             return false;
         }
-        let prefix = matches!(kind, Context | Addition | Deletion);
         let content = String::from_utf8_lossy(bytes);
         let newlines = bytes.iter().filter(|&&b| b == b'\n').count();
-        if patch.len() + content.len() + usize::from(prefix) > PATCH_LIMIT
-            || lines + newlines > LINE_LIMIT
+        if self.patch.len() + content.len() + usize::from(prefix.is_some()) > PATCH_LIMIT
+            || self.lines + newlines > LINE_LIMIT
         {
-            stop = Some("差异较长，预览已截断（最多 4000 行或 512 KiB）。");
+            self.stop = Some("差异较长，预览已截断（最多 4000 行或 512 KiB）。");
             return false;
         }
-        lines += newlines;
-        lossy |= matches!(content, std::borrow::Cow::Owned(_));
-        if prefix {
-            patch.push(line.origin());
+        self.lines += newlines;
+        self.lossy |= matches!(content, std::borrow::Cow::Owned(_));
+        if let Some(prefix) = prefix {
+            self.patch.push(prefix);
         }
-        patch.push_str(&content);
+        self.patch.push_str(&content);
         true
-    });
-    if stop.is_none() {
-        result.map_err(|e| e.to_string())?;
     }
-    let mut notes = Vec::new();
-    if let Some(reason) = stop {
-        notes.push(reason);
+
+    fn line(&mut self, line: git2::DiffLine<'_>) -> bool {
+        use DiffLineType::*;
+        let kind = line.origin_value();
+        if kind == Binary {
+            self.stop = Some("二进制文件有变动，已省略内容。");
+            return false;
+        }
+        self.push(
+            matches!(kind, Context | Addition | Deletion).then(|| line.origin()),
+            line.content(),
+        )
     }
-    if lossy {
-        notes.push("部分内容不是 UTF-8，已用替换字符显示。");
+
+    fn finish(self, result: Result<(), git2::Error>) -> Result<GitDiffPreview, String> {
+        if self.stop.is_none() {
+            result.map_err(|e| e.to_string())?;
+        }
+        let mut notes = Vec::new();
+        if let Some(reason) = self.stop {
+            notes.push(reason);
+        }
+        if self.lossy {
+            notes.push("部分内容不是 UTF-8，已用替换字符显示。");
+        }
+        Ok(GitDiffPreview {
+            patch: self.patch,
+            notice: (!notes.is_empty()).then(|| notes.join(" ")),
+            index_revision: None,
+        })
     }
-    Ok(GitDiffPreview {
-        patch,
-        notice: (!notes.is_empty()).then(|| notes.join(" ")),
-    })
+}
+
+fn render(diff: &Diff<'_>) -> Result<GitDiffPreview, String> {
+    let mut preview = Preview::default();
+    let result = diff.print(DiffFormat::Patch, |_, _, line| preview.line(line));
+    preview.finish(result)
+}
+
+type Side<'a> = (&'static str, Option<&'a git2::IndexEntry>);
+
+fn conflict_diff(
+    repo: &Repository,
+    path: &Path,
+    rel: &str,
+    against: &str,
+) -> Result<GitDiffPreview, String> {
+    let index = repo.index().map_err(|e| e.to_string())?;
+    let stages = super::paths::conflict_stages(&index, path)?;
+    let base = ("base", stages.ancestor.as_ref());
+    let ours = ("ours", stages.our.as_ref());
+    let theirs = ("theirs", stages.their.as_ref());
+    let (old, new) = match against {
+        "CONFLICT_SIDES" => (ours, theirs),
+        "CONFLICT_OURS" => (base, ours),
+        "CONFLICT_THEIRS" => (base, theirs),
+        _ => return Err("[git]未知的冲突对比范围".into()),
+    };
+    let mut result = compare_stages(repo, rel, old, new)?;
+    result.index_revision = Some(super::changes::revision(repo, &index)?);
+    Ok(result)
+}
+
+// Compare index blobs directly, never the file containing conflict markers.
+// A missing stage denotes absence, not a zero-length blob.
+fn compare_stages(
+    repo: &Repository,
+    rel: &str,
+    old: Side<'_>,
+    new: Side<'_>,
+) -> Result<GitDiffPreview, String> {
+    let key = |side: Side<'_>| side.1.map(|e| (e.id, e.mode));
+    if key(old) == key(new) {
+        return Ok(omitted(if old.1.is_some() {
+            "两个版本的内容和文件模式相同。"
+        } else {
+            "这两个版本均无此文件。"
+        }));
+    }
+    for entry in [old.1, new.1].into_iter().flatten() {
+        if blob_size(repo, entry.id)? > INPUT_LIMIT {
+            return Ok(oversized());
+        }
+    }
+    let read = |side: Side<'_>| {
+        side.1
+            .map(|e| repo.find_blob(e.id))
+            .transpose()
+            .map_err(|e| e.to_string())
+    };
+    let left = read(old)?;
+    let right = read(new)?;
+    let mut preview = Preview::default();
+    let mode = |s: Side<'_>| s.1.map(|e| e.mode);
+    let modes = match (mode(old), mode(new)) {
+        (Some(a), Some(b)) if a != b => format!("old mode {a:o}\nnew mode {b:o}\n"),
+        (None, Some(b)) => format!("new file mode {b:o}\n"),
+        (Some(a), None) => format!("deleted file mode {a:o}\n"),
+        _ => String::new(),
+    };
+    let label = |(name, entry): Side<'_>| match entry {
+        None => "/dev/null".to_owned(),
+        Some(_)
+            if rel
+                .chars()
+                .any(|c| c.is_control() || matches!(c, '\\' | '"')) =>
+        {
+            let full = format!("{name}/{rel}");
+            format!("{full:?}")
+        }
+        Some(_) => format!("{name}/{rel}"),
+    };
+    let header = format!("{modes}--- {}\n+++ {}\n", label(old), label(new));
+    if !preview.push(None, header.as_bytes()) {
+        return preview.finish(Ok(()));
+    }
+    let mut last = None;
+    let mut binary = false;
+    let result = repo.diff_blobs(
+        left.as_ref(),
+        Some(rel),
+        right.as_ref(),
+        Some(rel),
+        None,
+        None,
+        Some(&mut |_, _| {
+            binary = true;
+            true
+        }),
+        None,
+        Some(&mut |_, hunk, line| {
+            if let Some(h) = hunk {
+                let location = (h.old_start(), h.new_start());
+                if last != Some(location) {
+                    last = Some(location);
+                    if !preview.push(None, h.header()) {
+                        return false;
+                    }
+                }
+            }
+            preview.line(line)
+        }),
+    );
+    if binary {
+        preview.stop = Some("二进制文件有变动，已省略内容。");
+    }
+    preview.finish(result)
 }
 
 #[cfg(test)]
