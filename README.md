@@ -93,7 +93,7 @@ Windows 需要 10 及以上，这是 Tauri v2 与 WebView2 运行时的最低要
 
 没有打开的文档时，可以从起始页新建、打开或拖入文件，直接使用目录查找、表格和图片转文字。按 `Ctrl+P` 快速打开，输入文件名或目录片段，多个关键词用空格分隔。方向键选择，Enter 打开，Esc 依次清除筛选和关闭。右键或按 Shift+F10 复制路径、在文件夹中显示或移除记录。最多保留 20 条最近记录，另可固定 20 个路径。清空记录会保留固定项，文件本身不受影响。
 
-重新打开和启动恢复会记住编辑器光标、只读视图顶部的原始行号、手动编码和语法。窗口内可重开最近关闭的 20 个文件，清空历史后失效。重开读取磁盘内容，未命名草稿和明确丢弃的改动不在其中。
+启动时优先打开命令行或文件关联指定的文件。没有指定文件时，先显示上次使用的文档。其余文件在后台按原标签位置恢复，期间手动切换、编辑或新建的标签会保持在前台。重新打开和启动恢复会记住编辑器光标、只读视图顶部的原始行号、手动编码和语法。窗口内可重开最近关闭的 20 个文件，清空历史后失效。重开读取磁盘内容，未命名草稿和明确丢弃的改动不在其中。
 
 打开后用 `Ctrl+O` 选日志文件，`Ctrl+Shift+F` 做行过滤与高亮，按 `Ctrl+G` 或点击状态栏的行号跳到指定位置，`Ctrl+Shift+P` 搜命令。导入 DBC 后在报文面板看信号解码结果，MF4 文件有独立的表格与波形视图。
 
@@ -444,7 +444,7 @@ Windows 10 or later is required by Tauri v2 and the WebView2 runtime. Linux need
 
 With no document open, use the start page to open a file, start a draft, search a folder, inspect a table or transcribe an image. Press `Ctrl+P` to find open tabs, pinned files and recent paths. Separate terms with spaces and use the arrow keys and Enter to open a result. Right-click or press Shift+F10 to copy the path, reveal the file or remove a history entry. Clearing the 20-entry history keeps your pins (up to 20) and never deletes a file.
 
-Reopening a file or restoring a session remembers the caret or first visible source line, along with manual encoding and syntax choices. Reopen uses the current on-disk content. It excludes drafts and discarded edits. The current window keeps up to 20 closed files until you clear history.
+At startup, files supplied on the command line or through a file association open first. Otherwise the last active document opens first. Other files return to their original tab positions in the background, so you can switch tabs, type or create a draft while the session loads. Reopening a file or restoring a session remembers the caret or first visible source line, along with manual encoding and syntax choices. Reopen uses the current on-disk content. It excludes drafts and discarded edits. The current window keeps up to 20 closed files until you clear history.
 
 Open a log with `Ctrl+O`, filter and highlight lines with `Ctrl+Shift+F`, jump to a position with `Ctrl+G` or by clicking the line number in the status bar, and search commands with `Ctrl+Shift+P`. Import a DBC file to see decoded signals in the message panel; MF4 files get their own table and waveform views.
 

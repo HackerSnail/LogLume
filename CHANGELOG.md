@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-29 — 启动先显示目标文档，后台恢复其余标签并让保存优先
+
+**Files:** `app/frontend/src/{main,session,session.test,tabs,tabs.test,menu-contract.test}.ts`、`README.md`、`docs/features.md`。
+**Why:** 启动逐一激活旧标签会覆盖用户刚选的文档，加载时按保存还可能无响应。优先读取启动参数或上次活动文件，后台按原位置插入其余标签，保留手动编码、位置和焦点，避免半途写入会话。正在恢复的文件读完后先处理排队的保存、全部保存和关标签。菜单契约测试直接按函数边界取分发代码。
+**验证:** `npm --prefix app/frontend test -- src/session.test.ts src/tabs.test.ts src/menu-contract.test.ts src/navigation.test.ts src/save-flow.test.ts src/save-dialog.test.ts src/drafts.test.ts src/startpage.test.ts src/ipc.test.ts src/editor.test.ts` 136 通过，`vitest run --maxWorkers=3 --minWorkers=1` 972 通过，`npm --prefix app/frontend run build` 通过。Windows WebView2 隔离环境对 8 个文件逐一延迟打开，复现并修正手动切换后被抢回和 Ctrl+S 丢失。核对三个启动参数、一个缺失文件、标签次序、命令面板焦点、输入草稿、两标签 Ctrl+Alt+S 和新文件保存后撤销回写。无 BOM UTF-16 BE 恢复第 260 行第 3 列和 JSON，272 MiB 只读文件第 310 行位于视口顶部。多次热重载保留旧后台文档时另发现同路径监听误报，单独跟进。
+
 ## 2026-12-29 — 桌面端按整份 DBC 检查信号越界，支持分页、回查和独立导出
 
 **Files:** `app/frontend/src/{can-regex-dialog,can-timing,can-timing-form,can-timing-grid,can-timing-model,can-timing-report,can-report-pages,can-signal-report,can-signal-report-grid,can-signal-report-model,can-signal-report.test,keymap,main}.ts`、`app/frontend/src/can-timing.css`、`app/src-tauri/src/{commands,dbc_browser,dbc_browser/checks,dbc_browser/trial,dbc_browser/trial/edit,menu,state}.rs`、`app/src-tauri/src/can_timing/{events,mod,rows,scan,spool,tests,tests/limit_checks,signals/mod,signals/records,signals/rows}.rs`、`README.md`、`docs/features.md`。

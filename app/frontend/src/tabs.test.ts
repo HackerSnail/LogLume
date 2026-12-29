@@ -239,3 +239,51 @@ describe("working with many tabs", () => {
     expect(strip.get(4)).toBeDefined();
   });
 });
+
+describe("mounting session tabs", () => {
+  it("inserts hidden editors before and after a live document without activating, focusing or navigating", () => {
+    const host = document.createElement("div");
+    const events: string[] = [];
+    const strip = new TabStrip(host, {
+      onActivate: id => events.push("active " + id),
+      beforeSwitch: id => events.push("left " + id),
+      onOrderChange: () => events.push("order"),
+    });
+    function mount(id: number, index?: number) {
+      const view = stubView(id);
+      view.focus = () => events.push("focus " + id);
+      strip.add({ docId: id, path: id + ".log" }, view, { background: true, index });
+      return view;
+    }
+    const selected = mount(2);
+    const later = mount(4);
+    const first = mount(1, 0);
+    mount(3, 2);
+    expect(events).toEqual(["focus 2", "active 2", "order", "order", "order"]);
+    expect(strip.active()?.view).toBe(selected);
+    expect(first.root.hidden && later.root.hidden).toBe(true);
+    const els = Array.from(host.querySelectorAll<HTMLElement>("[role=tab]"));
+    expect(els.map(el => el.dataset.docId)).toEqual(["1", "2", "3", "4"]);
+    expect(els.map(el => el.tabIndex)).toEqual([-1, 0, -1, -1]);
+    expect(els.map(el => el.getAttribute("aria-selected"))).toEqual(["false", "true", "false", "false"]);
+    els[0].click();
+    expect(events.slice(-3)).toEqual(["left 2", "focus 1", "active 1"]);
+    expect(first.root.hidden).toBe(false);
+    strip.cycle(1);
+    expect(strip.active()?.view).toBe(selected);
+  });
+
+  it("leaves control focus alone on the first mount and honors a foreground reopen slot", () => {
+    const host = document.createElement("div");
+    const strip = new TabStrip(host, { onNew: () => {} });
+    const first = stubView(4);
+    first.focus = () => { throw new Error("startup stole focus"); };
+    strip.add({ docId: 4, path: "right" }, first, { background: true, focus: false });
+    expect(strip.active()?.view).toBe(first);
+    expect(first.root.hidden).toBe(false);
+    strip.add({ docId: 3, path: "left" }, stubView(3), { index: 0 });
+    expect(strip.active()?.info.docId).toBe(3);
+    expect(strip.list().map(i => i.docId)).toEqual([3, 4]);
+    expect(host.querySelector(".tabbar")?.lastElementChild?.className).toBe("tab-new");
+  });
+});

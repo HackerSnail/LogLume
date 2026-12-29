@@ -20,10 +20,8 @@ const defsBlock = mainTs.slice(
 );
 const actionIds = ids(defsBlock, /id: "([a-z0-9-]+)"/g);
 
-const dispatchBlock = mainTs.slice(
-  mainTs.indexOf("function runMenuAction"),
-  mainTs.indexOf("/** Files from the initial command line"),
-);
+const dispatchStart = mainTs.indexOf("function runMenuAction");
+const dispatchBlock = mainTs.slice(dispatchStart, mainTs.indexOf("\n}", dispatchStart));
 const cases = ids(dispatchBlock, /case "([a-z0-9-]+)"/g);
 
 describe("native menu contract", () => {

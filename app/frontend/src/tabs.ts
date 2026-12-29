@@ -21,6 +21,15 @@ export interface TabInfo {
   path: string;
 }
 
+export interface TabPlacement {
+  /** Final tab slot, independent of the order in which files are loaded. */
+  index?: number;
+  /** Keep the active document and its tools live while mounting another tab. */
+  background?: boolean;
+  /** An interactive control can own focus before the first document exists. */
+  focus?: boolean;
+}
+
 export interface TabsCallbacks {
   beforeSwitch?: (current: number) => void;
   onActivate?: (docId: number) => void;
@@ -83,8 +92,8 @@ export class TabStrip {
     host.prepend(this.strip);
   }
 
-  /** Register a document; makes it active and shows its view. */
-  add(info: TabInfo, view: TabView): void {
+  /** Register a document. A background tab remains hidden unless it is the first. */
+  add(info: TabInfo, view: TabView, placement: TabPlacement = {}): void {
     const existing = this.entries.get(info.docId);
     if (existing) {
       // A watched file crossed the editor / read-only threshold. Keep the
@@ -149,16 +158,28 @@ export class TabStrip {
 
     const entry: TabEntry = { info, view, el, dot, ext, dir };
     this.entries.set(info.docId, entry);
-    this.order.push(info.docId);
+    const at = Number.isInteger(placement.index)
+      ? Math.min(this.order.length, Math.max(0, placement.index!)) : this.order.length;
+    const before = this.entries.get(this.order[at])?.el ?? this.strip.querySelector(".tab-new");
+    this.order.splice(at, 0, info.docId);
     this.refreshNames();
-    this.strip.insertBefore(el, this.strip.querySelector(".tab-new"));
+    this.strip.insertBefore(el, before);
     // The view lives in the host, hidden until activated.
     view.root.hidden = true;
     this.host.append(view.root);
-    this.activate(info.docId);
+    if (placement.background && this.activeId !== null) {
+      el.tabIndex = -1;
+      el.setAttribute("aria-selected", "false");
+      if (placement.focus !== false && before && at < this.order.indexOf(this.activeId)) {
+        this.active()?.el.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+      }
+      this.cb.onOrderChange?.();
+    } else {
+      this.activate(info.docId, placement.focus);
+    }
   }
 
-  activate(docId: number): void {
+  activate(docId: number, focus = true): void {
     const target = this.entries.get(docId);
     if (!target) return;
     if (this.activeId !== null && this.activeId !== docId) this.cb.beforeSwitch?.(this.activeId);
@@ -171,7 +192,7 @@ export class TabStrip {
     }
     this.activeId = docId;
     target.el.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-    target.view.focus();
+    if (focus) target.view.focus();
     this.cb.onActivate?.(docId);
   }
 

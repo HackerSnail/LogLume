@@ -110,3 +110,42 @@ export class ClosedFiles {
     this.stack.length = 0;
   }
 }
+
+export interface StartupFile {
+  path: string;
+  restoring: boolean;
+  location?: FileLocation;
+}
+
+/** Open explicit arguments in order, then the previous active document and
+ * the remaining files. The tab strip uses saved positions, not load order. */
+export class StartupPlan {
+  readonly files: StartupFile[] = [];
+  private readonly slots = new Map<string, number>();
+
+  constructor(session: SavedSession, args: string[]) {
+    const locations = new Map(session.locations?.map(place => [historyKey(place.path), place]));
+    for (const path of session.paths) this.slots.set(historyKey(path), this.slots.size);
+    const seen = new Set<string>();
+    const append = (path: string, restoring: boolean) => {
+      const key = historyKey(path);
+      if (restoring && seen.has(key)) return;
+      seen.add(key);
+      const location = locations.get(key);
+      this.files.push({ path, restoring, location: location ? { ...location, path } : undefined });
+    };
+    for (const path of args) append(path, false);
+    const active = session.active ?? session.paths[session.paths.length - 1];
+    if (active) append(active, true);
+    for (const path of session.paths) append(path, true);
+  }
+
+  /** Missing files create no holes. Preserve the relative order of tabs a
+   * user has already moved or opened while I/O was in progress. */
+  index(path: string, open: { path: string }[]): number | undefined {
+    const slot = this.slots.get(historyKey(path));
+    if (slot === undefined) return;
+    const i = open.findIndex(tab => (this.slots.get(historyKey(tab.path)) ?? Infinity) > slot);
+    return i < 0 ? undefined : i;
+  }
+}

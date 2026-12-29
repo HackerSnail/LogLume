@@ -5,6 +5,7 @@ import {
   parseSession,
   serializeSession,
   SESSION_DOCS_MAX,
+  StartupPlan,
 } from "./session";
 
 describe("normalizeSession", () => {
@@ -98,5 +99,54 @@ describe("saved source locations", () => {
     closed.remember(place, 3);
     closed.clear();
     expect(closed.pop()).toBeUndefined();
+  });
+});
+
+describe("startup order", () => {
+  const paths = ["a", "b", "c", "d", "e"];
+  function mount(plan: StartupPlan, missing: string[] = [], start: string[] = []) {
+    const tabs = start.map(path => ({ path }));
+    for (const { path } of plan.files) {
+      if (missing.includes(path) || tabs.some(t => t.path === path)) continue;
+      tabs.splice(plan.index(path, tabs) ?? tabs.length, 0, { path });
+    }
+    return tabs.map(tab => tab.path);
+  }
+
+  it("mounts the active file first without changing visible order and skips missing slots", () => {
+    for (const active of paths) {
+      const plan = new StartupPlan({ paths, active }, []);
+      expect(plan.files[0]).toMatchObject({ path: active, restoring: true });
+      expect(mount(plan)).toEqual(paths);
+      expect(mount(plan, ["b", "d"])).toEqual(["a", "c", "e"]);
+      expect(mount(plan, [], ["manual"])).toEqual([...paths, "manual"]);
+    }
+  });
+
+  it("starts with the last file if the saved active tab was a draft", () => {
+    const plan = new StartupPlan({ paths, active: null }, []);
+    expect(plan.files[0].path).toBe("e");
+    expect(plan.files.every(f => f.restoring)).toBe(true);
+    expect(mount(plan)).toEqual(paths);
+    expect(new StartupPlan({ paths: [], active: null }, []).files).toEqual([]);
+  });
+
+  it("keeps explicit launch order and existing slots, including arguments repeated at the end", () => {
+    const args = ["x", "c", "z", "d", "x"];
+    const plan = new StartupPlan({ paths, active: "d" }, args);
+    expect(plan.files.filter(f => !f.restoring).map(f => f.path)).toEqual(args);
+    expect(plan.files.filter(f => f.restoring).map(f => f.path)).toEqual(["a", "b", "e"]);
+    expect(mount(plan)).toEqual([...paths, "x", "z"]);
+    expect(mount(plan, ["a", "d", "x"])).toEqual(["b", "c", "e", "z"]);
+  });
+
+  it("reuses the recorded position and explicit encoding for an argument with different separators", () => {
+    const path = "D:/测量/总线.log";
+    const arg = "D:\\测量\\总线.log";
+    const loc = { path, line: 90321, column: 18, encoding: "UTF-16 BE", syntax: "cpp" };
+    const plan = new StartupPlan({ paths: ["a", path, "b"], active: path, locations: [loc] }, [arg]);
+    expect(plan.files[0]).toEqual({ path: arg, restoring: false, location: { ...loc, path: arg } });
+    expect(mount(plan)).toEqual(["a", arg, "b"]);
+    expect(loc.path).toBe(path);
   });
 });

@@ -121,7 +121,7 @@ import { CanFilterBar } from "./canfields";
 import { type CanFilter } from "./canfilter";
 import { kindLabel } from "./canseries";
 import { CAN_REGEX_HINT, CAN_REGEX_TITLE, SNIPPET_LIMIT, SNIPPET_TOO_LARGE, snippetLine } from "./can-regex";
-import { TabStrip } from "./tabs";
+import { TabStrip, type TabPlacement } from "./tabs";
 import { selectionSize, Statusbar } from "./statusbar";
 import { extOf } from "./encoding-menu";
 import { refreshSyntax, registerPluginLanguages, selectedSyntax, syntaxModes } from "./syntax-catalog";
@@ -147,7 +147,7 @@ import { isLogDocument } from "./docKind";
 import { BOOKMARK_LIMIT_MESSAGE, parseBookmarkStore, serializeBookmarkStore, type BookmarkStore } from "./bookmarks-store";
 import type { FormatCommand } from "./format-plan";
 import { macroForAccel, parseMacroBindings, serializeMacroBindings, type MacroBindings } from "./macrokeys";
-import { ClosedFiles, historyKey, parseSession, serializeSession, type FileLocation } from "./session";
+import { ClosedFiles, historyKey, parseSession, serializeSession, StartupPlan, type FileLocation } from "./session";
 import {
   addTag,
   parseTagStore,
@@ -186,7 +186,9 @@ const lists = new Map<number, ListView>();
 /** Lines indexed so far per doc; drives the list "待索引" placeholder (Task 11). */
 const indexed = new Map<number, number>();
 let busy = false;
+let openingStartupFile = false;
 const idleWaiters = new Set<() => void>();
+const nextIdle = () => new Promise<void>(resolve => idleWaiters.add(resolve));
 const writingDocs = new Set<number>();
 const modifiedDocs = new Map<number, string>();
 /** Crash-recovery schedule (spec §4.4): 2s idle → write the doc's shadow. */
@@ -324,7 +326,7 @@ const navigation = new Navigation({
   active: () => tabs.active()?.info.docId,
   editor: id => editors.get(id),
   list: id => lists.get(id),
-  enabled: () => !restoringSession && !savingAll,
+  enabled: () => (!restoringSession || startupInteracted) && !savingAll,
   label: id => [basenameOf(docStates.get(id)?.path ?? ""), tabs.context(id)].filter(Boolean).join(" · "),
   activate: id => {
     pendingSourceLines.delete(id);
@@ -3274,10 +3276,11 @@ async function openImageOcr(): Promise<void> {
 }
 
 async function newDraft(text = "", name?: string, restore?: RecoveryEntry): Promise<boolean> {
+  preserveStartupFocus();
   // Cancel before waiting for IPC. Otherwise a completed worker can still
   // write to the old tab while the new tab is being constructed.
   if (editBar instanceof LineBar) editBar.close();
-  while (busy) await new Promise<void>((resolve) => idleWaiters.add(resolve));
+  while (busy) await nextIdle();
   const key = restore && isDraft(restore.path)
     ? restore.path
     : draftKey(name ?? nextDraftName(tabs.list().map((t) => t.path)));
@@ -3325,19 +3328,35 @@ async function openPaths(paths: string[]): Promise<void> {
 interface OpenOptions {
   quiet?: boolean;
   restoring?: boolean;
+  startup?: StartupPlan;
   location?: FileLocation;
   index?: number;
 }
 
+// Compute this at the point of insertion. A foreground open, tab drag or
+// keyboard command may have arrived while the file was being decoded.
+function tabPlacement(path: string, opts?: OpenOptions): TabPlacement {
+  if (!opts?.startup) return { index: opts?.index };
+  return {
+    index: opts.startup.index(path, tabs.list()),
+    background: opts.restoring || startupInteracted,
+    focus: !startupInteracted,
+  };
+}
+
 async function openPath(path: string, opts?: OpenOptions): Promise<boolean> {
-  if (editBar instanceof LineBar) editBar.close();
-  while (busy) await new Promise<void>((resolve) => idleWaiters.add(resolve));
+  if (!opts?.startup) {
+    preserveStartupFocus();
+    if (editBar instanceof LineBar) editBar.close();
+  }
+  while (busy || (opts?.startup && (savingAll || closePending))) await nextIdle();
   const existing = tabs.list().find((t) => t.path === path);
   if (existing) {
     closedFiles.forget(path);
-    tabs.activate(existing.docId);
+    if (!tabPlacement(path, opts).background) tabs.activate(existing.docId);
     return true;
   }
+  openingStartupFile = !!opts?.startup;
   setBusy(true);
   let opened: number | undefined;
   try {
@@ -3351,16 +3370,15 @@ async function openPath(path: string, opts?: OpenOptions): Promise<boolean> {
     }, tabs.list().map(({ docId }) => docId), opts?.restoring, opts?.location?.encoding);
     if (tabs.get(info.docId)) {
       closedFiles.forget(path);
-      tabs.activate(info.docId);
+      if (!tabPlacement(path, opts).background) tabs.activate(info.docId);
       return true;
     }
     opened = info.docId;
     // The shell owns the ≤200MB split (spec §4.3/A1) via `DocInfo.mode`.
-    if (info.mode === "readonly") mountList(info, path);
-    else await mountDoc(info, path);
+    if (info.mode === "readonly") mountList(info, path, opts);
+    else await mountDoc(info, path, opts);
     mounted = true;
     closedFiles.forget(path);
-    if (opts?.index !== undefined) tabs.moveTo(info.docId, opts.index);
     if (opts?.location) restoreLocation(info.docId, opts.location);
     if (early) onIndexProgress(early);
     void refreshWatchStatus(); // a new directory may have failed to watch
@@ -3376,6 +3394,7 @@ async function openPath(path: string, opts?: OpenOptions): Promise<boolean> {
     if (!opts?.quiet) reportError(err); // startup restore skips missing files
     return false;
   } finally {
+    openingStartupFile = false;
     setBusy(false);
   }
 }
@@ -3912,7 +3931,13 @@ async function openReplacePreview(seed?: import("./editor-find").FindPreview): P
 }
 
 let savingSessionTimer = 0;
-let restoringSession = false;
+// From boot until the final mount, partial tab lists must never replace
+// the previous session, including while recovery settings are still loading.
+let restoringSession = true;
+let startupInteracted = false;
+function preserveStartupFocus(): void {
+  if (restoringSession) startupInteracted = true;
+}
 const closedFiles = new ClosedFiles();
 
 function locationOf(id: number): FileLocation | undefined {
@@ -3982,33 +4007,38 @@ function saveSession(): void {
   }
 }
 
-async function restoreSession(): Promise<void> {
-  let saved: string | null;
-  try { saved = localStorage.getItem(SESSION_KEY); } catch { return; }
+async function restoreSession(ready: Promise<void>): Promise<void> {
+  let saved: string | null = null;
+  try { saved = localStorage.getItem(SESSION_KEY); } catch { /* launch arguments still apply */ }
   const session = parseSession(saved);
-  if (!session.paths.length) return;
-  const locations = new Map(session.locations?.map(loc => [loc.path, loc]));
-  let opened = 0;
-  let missing = 0;
-  let activeDocId: number | undefined;
-  restoringSession = true;
+  let restored = 0, missing = 0, failedArgs = 0;
+  window.addEventListener("pointerdown", preserveStartupFocus, true);
+  window.addEventListener("keydown", preserveStartupFocus, true);
   try {
-    if (session.locations?.some(loc => loc.syntax?.startsWith("plugin:"))) await syntaxReady;
-    for (const p of session.paths) {
-      if (await openPath(p, { quiet: true, restoring: true, location: locations.get(p) })) {
-        opened++;
-        if (p === session.active) activeDocId = tabs.active()?.info.docId;
-      } else missing++;
+    const [args] = await Promise.all([launchArgs().catch(() => []), ready.catch(() => {})]);
+    const plan = new StartupPlan(session, args);
+    for (const file of plan.files) {
+      if (file.location?.syntax?.startsWith("plugin:")) await syntaxReady;
+      const ok = await openPath(file.path, {
+        quiet: file.restoring, restoring: file.restoring, location: file.location, startup: plan,
+      });
+      if (file.restoring) {
+        if (ok) restored++;
+        else missing++;
+      } else if (!ok) failedArgs++;
     }
-    if (activeDocId !== undefined) tabs.activate(activeDocId);
+    if (startupInteracted) return;
+    const parts: string[] = [];
+    if (restored) parts.push(`已恢复 ${restored} 个文档`);
+    if (missing) parts.push(`${missing} 个文件无法打开，已跳过`);
+    if (failedArgs) parts.push(`${failedArgs} 个启动文件无法打开`);
+    if (parts.length && !(args.length === 1 && failedArgs && !session.paths.length)) toastMsg(parts.join("，"));
   } finally {
+    window.removeEventListener("pointerdown", preserveStartupFocus, true);
+    window.removeEventListener("keydown", preserveStartupFocus, true);
     restoringSession = false;
-    if (opened) saveSession();
+    if (tabs.active() || restored) saveSession();
   }
-  const parts: string[] = [];
-  if (opened) parts.push(`已恢复 ${opened} 个文档`);
-  if (missing) parts.push(`${missing} 个文件无法打开，已跳过`);
-  toastMsg(parts.join("，"));
 }
 
 let reopening = false;
@@ -4597,7 +4627,7 @@ function reloadActive(): void {
   else void reloadDocFromDisk(id, ds.path);
 }
 
-async function mountDoc(info: DocInfo, path: string): Promise<void> {
+async function mountDoc(info: DocInfo, path: string, opts?: OpenOptions): Promise<void> {
   const previous = docStates.get(info.docId);
   const total = info.totalLines ?? info.lineCountEstimate;
   const state: DocState = {
@@ -4670,7 +4700,7 @@ async function mountDoc(info: DocInfo, path: string): Promise<void> {
   // A registry reload can finish while the editor import is in flight.
   refreshSyntax(handle, path, state.syntax);
   editors.set(info.docId, handle);
-  tabs.add({ docId: info.docId, path }, handle);
+  tabs.add({ docId: info.docId, path }, handle, tabPlacement(path, opts));
   navigation.watchEditor(info.docId, handle);
   tabs.refreshDirty(info.docId);
   if (handle.isDirty()) scheduleRecovery(info.docId);
@@ -4678,7 +4708,7 @@ async function mountDoc(info: DocInfo, path: string): Promise<void> {
 }
 
 /** Mount the read-only virtual list (spec §4.3). No full load — windows on demand. */
-function mountList(info: DocInfo, path: string): void {
+function mountList(info: DocInfo, path: string, opts?: OpenOptions): void {
   const total = info.totalLines ?? info.lineCountEstimate;
   // Deferred open (Plan 37): totalLines is null until the done tick — start
   // with nothing indexed so rows render as 待索引 while offsets stream in.
@@ -4735,7 +4765,7 @@ function mountList(info: DocInfo, path: string): void {
   if (info.totalLines === null) indexing.add(info.docId);
   list.loadBookmarkLines((bookmarkStore[path] ?? []).filter(n => info.totalLines === null || n <= total));
   lists.set(info.docId, list);
-  tabs.add({ docId: info.docId, path }, list);
+  tabs.add({ docId: info.docId, path }, list, tabPlacement(path, opts));
   syncStatus(info.docId);
 }
 
@@ -4763,7 +4793,7 @@ function updatePos(handle: EditorHandle): void {
 
 async function saveActive(saveAs = false): Promise<boolean> {
   const active = tabs.active();
-  if (!active || busy) return false;
+  if (!active) return false;
   return saveDocument(active.info.docId, saveAs);
 }
 
@@ -4772,7 +4802,10 @@ async function saveActive(saveAs = false): Promise<boolean> {
 async function saveDocument(docId: number, saveAs = false): Promise<boolean> {
   const handle = editors.get(docId);
   const ds = docStates.get(docId);
-  if (!ds || busy || writingDocs.has(docId)) return false;
+  // A restored tab yields the file lock to a requested save before starting
+  // the next open. Do not redirect a delayed save to a newly active document.
+  if (openingStartupFile) await nextIdle();
+  if (!ds || docStates.get(docId) !== ds || editors.get(docId) !== handle || busy || writingDocs.has(docId)) return false;
   if (!handle) {
     toastMsg("只读视图不支持编辑或保存");
     return false;
@@ -5010,6 +5043,7 @@ function applyMode(docId: number, mode: string): void {
 }
 
 async function saveAll(ids = tabs.list().map((t) => t.docId), announce = true): Promise<boolean> {
+  if (openingStartupFile) await nextIdle();
   if (savingAll || busy) return false;
   const dirty = ids.filter((id) => editors.get(id)?.isDirty());
   if (!dirty.length) {
@@ -5032,6 +5066,7 @@ async function saveAll(ids = tabs.list().map((t) => t.docId), announce = true): 
     return true;
   } finally {
     savingAll = false;
+    wakeIdleWaiters();
   }
 }
 
@@ -5042,6 +5077,7 @@ function handleClose(docId: number): Promise<boolean> {
 /** One prompt for close, close others, close all or quit. Keep all tabs
  * mounted through the last save prompt, including Save As cancellations. */
 async function requestCloseDocuments(ids: number[], exiting = false): Promise<boolean> {
+  if (!exiting && openingStartupFile) await nextIdle();
   if (closePending || document.querySelector(".modal-3way")) return false;
   if (savingAll || busy || restoring.size || ids.some((id) => writingDocs.has(id))) {
     toastMsg("文件操作正在进行，请稍后再关闭");
@@ -5092,6 +5128,7 @@ async function requestCloseDocuments(ids: number[], exiting = false): Promise<bo
     return false;
   } finally {
     closePending = false;
+    wakeIdleWaiters();
   }
 }
 
@@ -6066,6 +6103,10 @@ function toastMsg(msg: string): void {
 function setBusy(b: boolean): void {
   busy = b;
   status.setBusy(b);
+  wakeIdleWaiters();
+}
+
+function wakeIdleWaiters(): void {
   if (!busy && idleWaiters.size) {
     const waiting = [...idleWaiters];
     idleWaiters.clear();
@@ -6147,7 +6188,7 @@ const syntaxReady = initSyntaxPlugins();
 void initKeymap();
 void initAiConfig();
 void refreshRecent();
-void recoveryReady.then(restoreSession).finally(openLaunchArgs).catch(reportError).finally(() => {
+void restoreSession(recoveryReady).catch(reportError).finally(() => {
   sessionRestored = true;
   updateStartPage();
 });
@@ -6207,14 +6248,5 @@ function runMenuAction(raw: string): void {
     case "theme-auto":
       theme.set("auto");
       break;
-  }
-}
-
-/** Files from the initial command line (double-click / file association). */
-async function openLaunchArgs(): Promise<void> {
-  try {
-    await openPaths(await launchArgs());
-  } catch {
-    /* non-Tauri environment */
   }
 }
