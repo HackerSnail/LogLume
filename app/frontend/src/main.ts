@@ -157,7 +157,7 @@ import { macroForAccel, parseMacroBindings, serializeMacroBindings, type MacroBi
 import { LaunchInbox } from "./launch";
 import { receiveReload } from "./reload-flow";
 import { ALERT_PRESET_KEY } from "./alert-id";
-import { ClosedFiles, historyKey, parseSession, serializeSession, StartupPlan, type FileLocation, type MonitorMode } from "./session";
+import { ClosedFiles, historyKey, normalizeSession, parseSession, StartupPlan, type FileLocation, type MonitorMode, type SavedSession } from "./session";
 import { MonitorPoll, monitorNotice, type MonitorProblem } from "./monitor-poll";
 import { FollowActions, monitorMode, monitorTitle, resumeTail, tailState, trackAppend, type TailState } from "./monitor";
 import type { MonitorEntry, MonitorRow } from "./monitor-report";
@@ -4068,11 +4068,22 @@ function scheduleSession(): void {
   savingSessionTimer = window.setTimeout(saveSession, 400);
 }
 
+function notifyAlertSession(session?: SavedSession): void {
+  if (!alertPanels.size) return;
+  const saved = new Map(session?.locations?.map(place => [place.path, place.alertPreset]));
+  for (const [id, panel] of alertPanels) {
+    const ds = docStates.get(id);
+    const missing = ds?.alertPreset && saved.get(ds.path) !== ds.alertPreset;
+    panel.sessionStatus(!session ? "failed" : missing ? "full" : "saved");
+  }
+}
+
 /** Structural changes and app exit flush immediately. Scrolling and caret
  * movement are coalesced. Skip interim writes while rebuilding the session. */
 function saveSession(): boolean {
   window.clearTimeout(savingSessionTimer);
   if (restoringSession) return true; // deferred until the full tab list is ready
+  let session: SavedSession;
   try {
     const opened = tabs.list();
     const locations: FileLocation[] = [];
@@ -4080,15 +4091,18 @@ function saveSession(): boolean {
       const place = locationOf(docId);
       if (place) locations.push(place);
     }
-    localStorage.setItem(SESSION_KEY, serializeSession({
+    session = normalizeSession({
       paths: opened.map(t => t.path),
       active: tabs.active()?.info.path ?? null,
       locations,
-    }));
-    return true;
+    });
+    localStorage.setItem(SESSION_KEY, JSON.stringify(session));
   } catch {
+    notifyAlertSession();
     return false;
   }
+  notifyAlertSession(session);
+  return true;
 }
 
 const launches = new LaunchInbox({
@@ -5701,6 +5715,7 @@ async function ensureAlertPanel(docId: number, restoring = false): Promise<impor
     remember: id => {
       if (docStates.get(docId) !== ds || !ds.monitor) return false;
       ds.alertPreset = id;
+      if (id && restoringSession) alertPanels.get(docId)?.sessionStatus("waiting");
       if (saveSession()) return true;
       delete ds.alertPreset;
       return false;

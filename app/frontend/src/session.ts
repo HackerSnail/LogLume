@@ -41,23 +41,17 @@ export function serializeSession(s: SavedSession): string {
 
 /** Dedupe (order-preserving), drop empties, cap, and validate `active`. */
 export function normalizeSession(raw: SavedSession): SavedSession {
-  const paths: string[] = [];
+  const files = new Set<string>();
   const seen = new Set<string>();
   for (const p of raw.paths ?? []) {
     if (typeof p !== "string" || !p || isDraft(p) || seen.has(historyKey(p))) continue;
-    if (paths.length >= SESSION_DOCS_MAX) {
-      // Keep the active document even when it lies beyond the restore cap.
-      if (p === raw.active) paths[paths.length - 1] = p;
-      continue;
-    }
     seen.add(historyKey(p));
-    paths.push(p);
+    files.add(p);
   }
-  const active = raw.active && paths.includes(raw.active) ? raw.active : null;
-  const out: SavedSession = { paths, active };
+  const active = raw.active && files.has(raw.active) ? raw.active : null;
   const locations = new Map<string, FileLocation>();
   for (const loc of raw.locations ?? []) {
-    if (!loc || !paths.includes(loc.path) || locations.has(loc.path) ||
+    if (!loc || !files.has(loc.path) || locations.has(loc.path) ||
         !Number.isSafeInteger(loc.line) || loc.line < 1 || !Number.isSafeInteger(loc.column) || loc.column < 1) continue;
     const safe: FileLocation = { path: loc.path, line: loc.line, column: loc.column };
     if (loc.encoding && ENCODING_LABELS.includes(loc.encoding)) safe.encoding = loc.encoding;
@@ -70,7 +64,22 @@ export function normalizeSession(raw: SavedSession): SavedSession {
     }
     locations.set(loc.path, safe);
   }
-  if (locations.size) out.locations = Array.from(locations.values());
+  // Reserve the active file and explicit alert restores ahead of ordinary
+  // tabs. Retain tab order within and across groups, even over the cap.
+  const selected = new Set<string>();
+  if (active) selected.add(active);
+  for (const p of files) {
+    if (selected.size >= SESSION_DOCS_MAX) break;
+    if (locations.get(p)?.alertPreset) selected.add(p);
+  }
+  for (const p of files) {
+    if (selected.size >= SESSION_DOCS_MAX) break;
+    selected.add(p);
+  }
+  const paths = Array.from(files).filter(p => selected.has(p));
+  const out: SavedSession = { paths, active };
+  const places = Array.from(locations.values()).filter(loc => selected.has(loc.path));
+  if (places.length) out.locations = places;
   return out;
 }
 

@@ -4,6 +4,7 @@ import type { RecordPoint } from "./recordindex";
 import { modes, scopes, type AlertSettings } from "./alert-presets";
 import { AlertPresetDialog } from "./alert-preset-dialog";
 import { AlertBinding } from "./alert-binding";
+import { SESSION_DOCS_MAX } from "./session";
 import { labels } from "./issuemodel";
 import "./alert-view.css";
 
@@ -31,6 +32,7 @@ export class AlertPanel {
   readonly root = document.createElement("section");
   readonly tracker: AlertTracker;
   private readonly binding: AlertBinding;
+  private sessionWarning = "";
   private active = true;
   private expanded = true;
   private selected?: number;
@@ -137,7 +139,22 @@ export class AlertPanel {
 
   get open(): boolean { return this.expanded; }
 
-  get bindingError(): string { return this.binding.error; }
+  get bindingError(): string {
+    return this.binding.error || (this.binding.id ? this.sessionWarning : "");
+  }
+
+  /** A later active-tab change can displace or restore a bound log. A
+   * failed background write must not be presented as a successful save. */
+  sessionStatus(state: "saved" | "waiting" | "full" | "failed"): void {
+    const removed = state === "saved" && this.binding.confirmRemoval();
+    const warning = state === "failed" ? "会话写入失败，请检查本机存储。后续保存时会重试"
+      : state === "full" ? `会话最多恢复 ${SESSION_DOCS_MAX} 份文件，此日志暂未保存。可将标签移到前面或减少恢复项`
+      : state === "waiting" ? "启动后将保存本次选择" : "";
+    if (this.sessionWarning === warning && !removed) return;
+    this.sessionWarning = warning;
+    this.refresh();
+    this.host.changed();
+  }
 
   /** Restore silently, even for the active tab. Neither focus nor scrolling
    * belongs to a monitor which the user has not opened this session. */
@@ -299,7 +316,8 @@ export class AlertPanel {
       this.remember.setAttribute("aria-pressed", String(bound));
       this.remember.title = bound ? `取消恢复“${saved.name}”，本次提醒继续`
         : `重开此标签或恢复会话时，自动启用“${saved.name}”并重新统计`;
-      setText(this.remember, bound ? "✓ 随会话恢复" : "随会话恢复");
+      if (bound && this.sessionWarning) this.remember.title = this.sessionWarning + "。点击取消恢复";
+      setText(this.remember, !bound ? "随会话恢复" : this.sessionWarning ? "恢复未保存" : "✓ 随会话恢复");
     }
     this.retry.hidden = !t.error || !t.enabled;
     for (const action of ["copy", "export", "latest"]) this.button(action).disabled = !rows.length;
@@ -316,7 +334,7 @@ export class AlertPanel {
       this.progress.value = t.progress.bytes;
     }
     const warning = [
-      t.validationError, t.error, this.binding.error,
+      t.validationError, t.error, this.bindingError,
       skipped ? `跳过 ${skipped.toLocaleString()} 条超过 8 MiB 的记录` : "",
       invalid ? "部分字符解码异常" : "",
     ].filter(Boolean);

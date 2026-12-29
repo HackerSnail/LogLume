@@ -2,6 +2,8 @@ import type { AlertRule } from "./ipc";
 import { alertError, type AlertTracker } from "./alert-model";
 import { alertExamples, AlertPresets, sameSettings, type AlertPreset } from "./alert-presets";
 
+const cancelFailed = "本次已取消恢复，但会话写入失败，下次启动前请检查本机存储";
+
 type State = Pick<AlertTracker, "rule" | "scope" | "validating" | "enabled" | "validationError">;
 
 function resolve(id: string): AlertPreset | undefined {
@@ -18,6 +20,7 @@ export class AlertBinding {
   error = "";
   private seen?: AlertRule;
   private preferred?: string;
+  private recheck = false;
 
   constructor(private persist: (id?: string) => boolean) {}
 
@@ -41,9 +44,13 @@ export class AlertBinding {
   }
 
   refresh(state: State, force = false): void {
+    // Validation can keep the previous rule by reference on failure. A
+    // storage change mid-flight must still invalidate that cached binding.
+    this.recheck ||= force;
     if (state.validating) return;
     const rule = state.enabled ? state.rule : undefined;
-    if (!force && rule === this.seen && (!this.id || rule)) return;
+    if (!this.recheck && rule === this.seen && (!this.id || rule)) return;
+    this.recheck = false;
     const changed = this.seen !== rule;
     this.seen = rule;
     this.preset = undefined;
@@ -93,6 +100,12 @@ export class AlertBinding {
     }
   }
 
+  confirmRemoval(): boolean {
+    if (this.id || this.error !== cancelFailed) return false;
+    this.error = "";
+    return true;
+  }
+
   dismiss(): void {
     this.note = "";
     this.error = "";
@@ -104,7 +117,7 @@ export class AlertBinding {
       this.id = undefined;
       this.error = id
         ? "会话写入失败，提醒仅在本次运行中生效"
-        : "本次已取消恢复，但会话写入失败，下次启动前请检查本机存储";
+        : cancelFailed;
     }
   }
 }

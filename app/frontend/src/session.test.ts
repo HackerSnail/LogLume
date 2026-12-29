@@ -19,6 +19,25 @@ describe("normalizeSession", () => {
     expect(normalizeSession({ paths: many, active: null }).paths).toHaveLength(SESSION_DOCS_MAX);
   });
 
+  it("reserves space for the active file and opted-in logs and retains their tab order", () => {
+    const paths = Array.from({ length: 60 }, (_, i) => `log${i}`);
+    const loc = { monitor: "paused" as const, alertPreset: "sample-timeout", line: 1, column: 1 };
+    const locations = [{ ...loc, path: "log58" }, { ...loc, path: "log59" }, { ...loc, path: "log48", monitor: undefined },
+      { ...loc, path: "log50", alertPreset: "invalid" }];
+    const saved = parseSession(serializeSession({ paths, active: "log55", locations }));
+    expect(saved.paths).toEqual([...paths.slice(0, 47), "log55", "log58", "log59"]);
+    expect(saved.locations).toEqual(locations.slice(0, 2));
+    expect(saved.active).toBe("log55");
+  });
+
+  it("keeps the active file even when every slot is requested for an alert", () => {
+    const paths = Array.from({ length: 56 }, (_, i) => `log${i}`);
+    const locations = paths.map(path => ({ path, line: 3, column: 1, monitor: "follow" as const, alertPreset: "sample-bus" }));
+    const saved = normalizeSession({ paths, locations, active: "log55" });
+    expect(saved.paths).toEqual([...paths.slice(0, 49), "log55"]);
+    expect(saved.locations?.map(place => place.path)).toEqual(saved.paths);
+  });
+
   it("keeps unsaved buffers out of disk sessions even in older storage", () => {
     const draft = "untitled://id/a.txt";
     const raw = { paths: [draft, "/logs/file.log"], active: draft };

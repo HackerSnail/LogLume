@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-30 — 会话优先保存勾选提醒的日志，超限与写入失败时明确提示
+
+**Files:** `app/frontend/src/{session,alert-view}.ts` 及对应测试、`alert-binding.ts`、`main.ts`、`docs/features.md`。
+**Why:** 超过 50 份文档后切换活动标签可能挤掉已勾选的预设。保留当前文档，优先安排有效的提醒恢复项，再按标签顺序补齐。位置不足或写入失败时，在标签、总览和面板显示未保存，保存成功自动清除。校验新条件期间的预设删除或改名也会在校验结束后核对。
+**验证:** 改前 `npm --prefix app/frontend test -- src/alert-view.test.ts src/session.test.ts` 复现两项失败。`npm --prefix app/frontend test -- src/monitor-report.test.ts src/monitor-overview.test.ts src/alert-presets.test.ts src/alert-model.test.ts src/alert-view.test.ts src/ipc-doc.test.ts src/monitor.test.ts src/monitor-poll.test.ts src/keymap.test.ts src/menu-contract.test.ts src/tabs.test.ts src/statusbar.test.ts src/listview-dom.test.ts src/recordview.test.ts src/navigation.test.ts src/session.test.ts` 196 通过，`vitest run --maxWorkers=3 --minWorkers=1` 1074 通过，`npm --prefix app/frontend run build` 通过。Windows WebView2 实测 52 份日志、50 份提醒和会话上限，挤出一份后总览显示 1 份异常。模拟存储写入失败并恢复后告警消失，移除一份关联再重启，按顺序恢复 49 份带提醒的日志及当前文档。
+
 ## 2026-12-30 — 多日志监控总览，筛选异常、跨文件定位和导出命中预览
 
 **Files:** `app/frontend/src/{monitor-report,monitor-overview,alert-view,keymap}.ts` 及对应测试、`monitor-overview.css`、`alert-model.ts`、`main.ts`、`app/src-tauri/src/menu.rs`、`README.md`、`docs/features.md`。

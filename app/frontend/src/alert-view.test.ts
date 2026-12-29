@@ -449,6 +449,24 @@ describe("per-monitor session restore", () => {
     expect(panel.tracker.enabled).toBe(true);
   });
 
+  it("reconciles a removed preset even if a pending replacement later fails validation", async () => {
+    const preset = saveRule();
+    const { panel, btn, remember, validate } = setup();
+    await panel.tracker.start(preset.rule, preset.scope);
+    btn("remember").click();
+    let fail!: (error: Error) => void;
+    validate.mockImplementationOnce(() => new Promise<void>((_, reject) => { fail = reject; }));
+    const trial = panel.tracker.start({ ...preset.rule, pattern: "[" }, "new");
+    new AlertPresets(localStorage).remove(preset.id);
+    panel.presetsChanged();
+    fail(new Error("bad regex"));
+    await trial;
+    expect(panel.tracker.enabled).toBe(true);
+    expect(panel.tracker.rule).toEqual(preset.rule);
+    expect(remember).toHaveBeenLastCalledWith(undefined);
+    expect(btn("remember").hidden).toBe(true);
+  });
+
   it("preserves a renamed binding and never silently switches to a replacement with the same name", async () => {
     const preset = saveRule();
     const { panel, btn, el, remember } = setup();
@@ -499,6 +517,29 @@ describe("per-monitor session restore", () => {
     btn("remember").click();
     expect(panel.bindingError).toContain("预设已变化");
     expect(remember).toHaveBeenCalledOnce();
+    expect(panel.tracker.enabled).toBe(true);
+  });
+
+  it("reports a displaced session entry or failed save and clears the status on a later success", async () => {
+    const { panel, btn, remember } = setup();
+    panel.restore("sample-bus", true);
+    await vi.waitFor(() => expect(panel.tracker.enabled).toBe(true));
+    panel.sessionStatus("full");
+    expect(panel.bindingError).toContain("50");
+    panel.show();
+    expect(btn("remember").textContent).toContain("未保存");
+    panel.sessionStatus("failed");
+    expect(panel.bindingError).toContain("写入失败");
+    panel.sessionStatus("saved");
+    expect(panel.bindingError).toBe("");
+    expect(btn("remember").textContent).toContain("✓");
+    expect(remember).not.toHaveBeenCalled();
+    remember.mockReturnValueOnce(false);
+    btn("remember").click();
+    expect(panel.bindingError).toContain("已取消恢复");
+    expect(btn("remember").getAttribute("aria-pressed")).toBe("false");
+    panel.sessionStatus("saved");
+    expect(panel.bindingError).toBe("");
     expect(panel.tracker.enabled).toBe(true);
   });
 
