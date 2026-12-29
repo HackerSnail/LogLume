@@ -117,23 +117,36 @@ export class AlertTracker {
     try {
       await this.host.validate(rule);
       if (this.pending !== pending) return;
-      this.pending = undefined;
-      this.rule = rule;
-      this.scope = scope;
-      this.enabled = true;
-      const { source, replacement } = pending;
-      if (replacement && replacement !== "reload") {
-        this.reset(this.host.source(), "all", this.replacementNote(replacement));
-      } else {
-        this.reset(source ?? this.host.source(), scope);
-        if (scope === "new" && source && source.revision !== this.host.source()?.revision) this.append();
-      }
+      this.activate(rule, scope, pending);
     } catch (error) {
       if (this.pending !== pending) return;
       // A malformed replacement rule leaves the old session running.
       this.pending = undefined;
       this.validationError = alertError(error);
       this.host.changed();
+    }
+  }
+
+  /** A reviewed batch validates one immutable rule for all selected logs.
+   * Take each initial source only after that shared check succeeds. */
+  startValidated(rule: AlertRule, scope: AlertScope): void {
+    if (!this.closed && !this.pending && !this.enabled) {
+      this.activate({ ...rule }, scope, { source: this.host.source() });
+    }
+  }
+
+  private activate(rule: AlertRule, scope: AlertScope, pending: PendingRule): void {
+    this.pending = undefined;
+    this.validationError = "";
+    this.rule = rule;
+    this.scope = scope;
+    this.enabled = true;
+    const { source, replacement } = pending;
+    if (replacement && replacement !== "reload") {
+      this.reset(this.host.source(), "all", this.replacementNote(replacement));
+    } else {
+      this.reset(source ?? this.host.source(), scope);
+      if (scope === "new" && source && source.revision !== this.host.source()?.revision) this.append();
     }
   }
 

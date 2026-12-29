@@ -451,6 +451,36 @@ describe("per-monitor session restore", () => {
     expect(btn("remember").hidden).toBe(true);
   });
 
+  it("starts prevalidated presets in the background without taking focus or duplicating a scan", async () => {
+    const item = saveRule();
+    const { panel, btn, el, scan, validate, remember } = setup();
+    panel.background(false);
+    expect(panel.startBatch(item, true)).toBe(true);
+    expect(panel.startBatch(item, true)).toBe(false);
+    expect(el.hidden).toBe(true);
+    expect(panel.open).toBe(false);
+    expect(panel.rememberedPreset).toBe(item.id);
+    expect(remember).not.toHaveBeenCalled();
+    expect(validate).not.toHaveBeenCalled();
+    expect(scan).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(panel.tracker.history.matched).toBe(2));
+    panel.show();
+    expect(btn("remember").getAttribute("aria-pressed")).toBe("true");
+    btn("stop").click();
+    expect(panel.startBatch(item, false)).toBe(false);
+    expect(panel.tracker.history.matched).toBe(2);
+  });
+
+  it("keeps unapplied text, including a seed from a selection, when another log starts a batch", () => {
+    const item = saveRule();
+    const { panel, pattern } = setup();
+    panel.show("manual");
+    panel.hide();
+    expect(panel.startBatch(item, false)).toBe(false);
+    expect(pattern.value).toBe("manual");
+    expect(panel.tracker.rule).toBeUndefined();
+  });
+
   it("requires opt-in, protects a valid binding on a bad edit and removes it on a real change", async () => {
     const preset = saveRule();
     const { panel, btn, pattern, scope, validate, remember } = setup();

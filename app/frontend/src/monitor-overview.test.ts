@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MonitorOverview } from "./monitor-overview";
+import { AlertPresets } from "./alert-presets";
 import type { MonitorEntry } from "./monitor-report";
 
 function log(id: number, active = false): MonitorEntry {
@@ -14,9 +15,11 @@ function setup(logs = [log(0), log(1, true), log(2)]) {
   vi.useFakeTimers();
   const read = vi.fn(() => logs);
   const go = vi.fn(), add = vi.fn(), batch = vi.fn(() => "已更新日志");
+  const start = vi.fn((_remember: boolean) => "已启用提醒");
+  const prepare = vi.fn<import("./monitor-batch").PrepareAlerts>(async () => start);
   const copy = vi.fn(async (_text: string) => {});
   const save = vi.fn(async (_text: string) => "all.tsv");
-  const view = new MonitorOverview({ read, go, add, batch, copy, export: save });
+  const view = new MonitorOverview({ read, go, add, batch, prepare, copy, export: save });
   view.open();
   const el = view.root;
   const btn = (name: string) => el.querySelector<HTMLButtonElement>(`[data-mo="${name}"]`)!;
@@ -31,11 +34,12 @@ function setup(logs = [log(0), log(1, true), log(2)]) {
   const key = (target: HTMLElement, key: string) => target.dispatchEvent(new KeyboardEvent("keydown", { key, cancelable: true }));
   const tick = () => vi.advanceTimersByTime(800);
   const selected = () => list.querySelector<HTMLElement>('[aria-selected="true"]');
-  return { logs, read, go, add, batch, copy, save, view, el, btn, list, input, filter, order, set, key, tick, selected };
+  return { logs, read, go, add, batch, prepare, start, copy, save, view, el, btn, list, input, filter, order, set, key, tick, selected };
 }
 
 afterEach(() => {
   document.querySelector("dialog")?.dispatchEvent(new Event("cancel"));
+  localStorage.clear();
   vi.useRealTimers();
   document.body.replaceChildren();
 });
@@ -121,6 +125,63 @@ describe("monitor overview", () => {
     set(next.querySelector("select")!, "resume");
     next.querySelector<HTMLButtonElement>('[data-mb="apply"]')!.click();
     expect(batch).toHaveBeenLastCalledWith([expect.objectContaining({ id: 2 })], "resume");
+  });
+
+  it("reviews a preset, skips configured or unavailable logs and keeps restoration opt-in", async () => {
+    const logs = Array.from({ length: 7 }, (_, i) => log(i));
+    for (const log of logs.slice(1)) log.alerts = undefined;
+    logs[1].batchBlock = "保留面板设置";
+    logs[2].problem = "missing";
+    logs[3].restoring = true;
+    logs[4].indexing = true;
+    logs[5].mode = "browse";
+    const { btn, set, prepare, start } = setup(logs);
+    btn("batch").click();
+    const dlg = document.querySelector(".monitor-batch")!;
+    set(dlg.querySelector("select")!, "alerts");
+    const ok = dlg.querySelector<HTMLButtonElement>('[data-mb="apply"]')!;
+    expect(ok.disabled).toBe(true);
+    set(dlg.querySelector(".mb-settings select")!, "sample-timeout");
+    expect(dlg.querySelector(".mb-settings small")!.textContent).toContain("1,000");
+    expect(dlg.querySelector(".mb-settings code")!.textContent).toContain("超时");
+    expect(ok.textContent).toBe("启用 2 份");
+    ok.click();
+    expect(ok.disabled).toBe(true);
+    expect(prepare.mock.calls[0][0].map(r => r.id)).toEqual([5, 6]);
+    await Promise.resolve();
+    expect(start).toHaveBeenCalledWith(false);
+    expect(dlg.isConnected).toBe(false);
+  });
+
+  it("never starts a cancelled or replaced preset, and lets the user retry after a failed check", async () => {
+    const book = new AlertPresets(localStorage);
+    const preset = book.add("范围一", {
+      scope: "new", rule: { mode: "literal", pattern: "<img>", word: false, caseSensitive: true },
+    });
+    const { btn, set, prepare, start } = setup([{ ...log(1), alerts: undefined }]);
+    btn("batch").click();
+    const dlg = document.querySelector(".monitor-batch")!;
+    set(dlg.querySelector("select")!, "alerts");
+    const input = dlg.querySelector<HTMLSelectElement>(".mb-settings select")!;
+    set(input, preset.id);
+    expect(dlg.querySelector("img")).toBeNull();
+    expect(dlg.querySelector("code")?.textContent).toBe("<img>");
+    const ok = dlg.querySelector<HTMLButtonElement>('[data-mb="apply"]')!;
+    prepare.mockRejectedValueOnce(new Error("校验失败"));
+    ok.click();
+    await Promise.resolve();
+    expect(dlg.querySelector(".mb-error")?.textContent).toBe("校验失败");
+    expect(ok.disabled).toBe(false);
+    ok.click();
+    book.remove(preset.id);
+    await Promise.resolve();
+    expect(start).not.toHaveBeenCalled();
+    expect(dlg.querySelector(".mb-error")?.textContent).toContain("已在别处更改");
+    set(input, "sample-bus");
+    ok.click();
+    dlg.dispatchEvent(new Event("cancel"));
+    await Promise.resolve();
+    expect(start).not.toHaveBeenCalled();
   });
 
   it("cancels a batch without applying changes and disallows batch edits on a frozen copy", () => {

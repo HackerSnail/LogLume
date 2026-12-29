@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-30 — 批量启用提醒预设，保护各标签已有的提醒、草稿和命中历史
+
+**Files:** `app/frontend/src/{monitor-batch,monitor-overview,monitor-overview.test,monitor-report,alert-model,alert-view,alert-view.test,main}.ts`、`monitor-batch.css`、`README.md`、`docs/features.md`。
+**Why:** 对多工位日志批量选择已有或内置预设，确认路径、条件和起始范围后统一校验，各自独立统计。只处理仍可用的未配置面板，保留已有提醒、旧命中和未应用条件。预设被改动或用户取消时不执行，默认不保存恢复关联，显式勾选才合并写入。
+**验证:** `npm --prefix app/frontend test -- src/source-positions.test.ts src/listview.test.ts src/virtualscroll.test.ts src/monitor-report.test.ts src/monitor-overview.test.ts src/alert-presets.test.ts src/alert-model.test.ts src/alert-view.test.ts src/ipc-doc.test.ts src/monitor.test.ts src/monitor-poll.test.ts src/keymap.test.ts src/menu-contract.test.ts src/tabs.test.ts src/statusbar.test.ts src/listview-dom.test.ts src/recordview.test.ts src/navigation.test.ts src/session.test.ts` 227 通过，`vitest run --maxWorkers=3 --minWorkers=1` 1086 通过，`npm --prefix app/frontend run build` 通过。Windows WebView2 9 标签实测含 436 像素窗口。为 4 份日志开启通信超时，仅 1 次条件校验。为另 2 份开启自定义全文关键词，总计命中 11 行。保留已用条件、未应用正则及已停止的 4 行旧预览。重启后仅 4 个勾选项恢复。
+
 ## 2026-12-30 — 多日志提醒按读取量分开排队，为小批量实时追加保留处理能力
 
 **Files:** `Cargo.lock`、`app/src-tauri/{Cargo.toml,src/monitor_alert.rs}`、`crates/lumelog-core/src/alerts.rs`、`app/frontend/src/{ipc,main,alert-model,alert-view,alert-view.test,monitor-report,monitor-report.test,monitor-overview}.ts`、`docs/features.md`。

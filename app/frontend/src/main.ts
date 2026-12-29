@@ -5590,6 +5590,7 @@ function monitoredLogs(): MonitorEntry[] {
         scanning: t.scanning, waiting: t.progress?.waiting,
       } : undefined,
       error: t?.error || panel?.bindingError || t?.validationError,
+      batchBlock: panel?.batchBlock,
       restoring: t?.validating || (!!ds.alertPreset && !panel),
     });
   }
@@ -5639,12 +5640,42 @@ function batchTails(rows: MonitorRow[], action: import("./monitor-batch").BatchA
     !saved && "会话写入失败"].filter(Boolean).join("，");
 }
 
+const prepareBatchAlerts: import("./monitor-batch").PrepareAlerts = async (rows, preset) => {
+  await monitorAlertValidate(preset.rule);
+  const panels = await Promise.all(rows.map(row => ensureAlertPanel(row.id, true)));
+  return remember => {
+    let count = 0;
+    const enabled: import("./alert-view").AlertPanel[] = [];
+    for (const [i, row] of rows.entries()) {
+      const { id, path } = row;
+      const ds = docStates.get(id);
+      const panel = panels[i];
+      if (!panel || panel !== alertPanels.get(id) || !ds?.monitor || ds.path !== path || ds.alertPreset ||
+          ds.monitorProblem || ds.partialIndex || indexing.has(id) || !lists.has(id)) continue;
+      if (!panel.startBatch(preset, remember)) continue;
+      count++;
+      if (remember && panel.rememberedPreset) {
+        ds.alertPreset = panel.rememberedPreset;
+        enabled.push(panel);
+        if (restoringSession) panel.sessionStatus("waiting");
+      }
+    }
+    if (enabled.length) saveSession();
+    const saved = enabled.filter(p => !p.bindingError).length;
+    return [`已为 ${count} 份日志启用“${preset.name}”`,
+      count < rows.length && `跳过 ${rows.length - count} 份状态已变化的日志`,
+      remember && count > 0 && `已保存 ${saved} 份恢复设置`,
+      remember && saved < count && `${count - saved} 份暂未保存`].filter(Boolean).join("，");
+  };
+};
+
 async function openMonitorOverview(): Promise<void> {
   try {
     const { MonitorOverview } = await import("./monitor-overview");
     if (document.querySelector("dialog[open]")) return;
     new MonitorOverview({
-      read: monitoredLogs, go: visitMonitor, batch: batchTails, add: () => void openFile(true),
+      read: monitoredLogs, go: visitMonitor, batch: batchTails, prepare: prepareBatchAlerts,
+      add: () => void openFile(true),
       copy: text => navigator.clipboard.writeText(text),
       export: async text => {
         const target = await save({
@@ -5752,6 +5783,7 @@ async function ensureAlertPanel(docId: number, restoring = false): Promise<impor
   alertPanels.set(docId, panel);
   tabsEl.querySelector(".tabbar")!.after(panel.root);
   if (ds.alertPreset) panel.restore(ds.alertPreset, active);
+  else if (restoring) panel.background(active);
   return panel;
 }
 

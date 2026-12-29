@@ -30,6 +30,7 @@ export interface MonitorEntry {
   };
   error?: string;
   restoring?: boolean;
+  batchBlock?: string;
 }
 
 export type MonitorFilter = "all" | "hits" | "problems" | "paused" | "changes" | "unarmed";

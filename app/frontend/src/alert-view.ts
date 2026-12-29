@@ -1,7 +1,7 @@
 import { AlertTracker, alertTsv, isPattern, sameRule, type AlertHost, type AlertScope } from "./alert-model";
 import type { AlertHit, AlertRule } from "./ipc";
 import type { RecordPoint } from "./recordindex";
-import { modes, scopes, type AlertSettings } from "./alert-presets";
+import { modes, scopes, type AlertPreset, type AlertSettings } from "./alert-presets";
 import { AlertPresetDialog } from "./alert-preset-dialog";
 import { AlertBinding } from "./alert-binding";
 import { SESSION_DOCS_MAX } from "./session";
@@ -33,6 +33,7 @@ export class AlertPanel {
   readonly tracker: AlertTracker;
   private readonly binding: AlertBinding;
   private sessionWarning = "";
+  private edited = false;
   private active = true;
   private expanded = true;
   private selected?: number;
@@ -139,6 +140,37 @@ export class AlertPanel {
 
   get open(): boolean { return this.expanded; }
 
+  get batchBlock(): string {
+    const t = this.tracker;
+    if (t.enabled) return "已有提醒";
+    if (t.validating || this.binding.id) return "正在恢复";
+    if (t.rule) return "保留已停提醒";
+    if (this.edited || t.validationError || this.binding.error) return "保留面板设置";
+    return "";
+  }
+
+  background(active: boolean): void {
+    this.expanded = false;
+    this.activate(active);
+  }
+
+  /** The coordinator validates once and persists all bindings together. */
+  startBatch(preset: AlertPreset, remember: boolean): boolean {
+    if (this.batchBlock) return false;
+    this.binding.prefer(preset.id);
+    this.fill(preset);
+    this.tracker.startValidated(preset.rule, preset.scope);
+    if (!this.tracker.enabled) return false;
+    if (remember && this.binding.preset?.id === preset.id) {
+      this.binding.id = preset.id;
+      this.refresh();
+      this.host.changed();
+    }
+    return true;
+  }
+
+  get rememberedPreset(): string | undefined { return this.binding.id; }
+
   get bindingError(): string {
     return this.binding.error || (this.binding.id ? this.sessionWarning : "");
   }
@@ -159,8 +191,7 @@ export class AlertPanel {
   /** Restore silently, even for the active tab. Neither focus nor scrolling
    * belongs to a monitor which the user has not opened this session. */
   restore(id: string, active: boolean): void {
-    this.expanded = false;
-    this.activate(active);
+    this.background(active);
     const preset = this.binding.restore(id);
     if (preset) {
       this.fill(preset);
@@ -225,6 +256,7 @@ export class AlertPanel {
   }
 
   private edit(): void {
+    this.edited = true;
     this.tracker.validationError = "";
     if (this.binding.error || this.binding.note) {
       this.binding.dismiss();
@@ -247,6 +279,7 @@ export class AlertPanel {
   show(seed?: string): void {
     this.expanded = true;
     if (seed) {
+      this.edited = true;
       this.mode.value = "literal";
       this.pattern.value = seed;
       this.tracker.validationError = "";

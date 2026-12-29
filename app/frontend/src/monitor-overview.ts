@@ -2,7 +2,7 @@ import { ALERT_LIMIT, alertError } from "./alert-model";
 import { combinedAlerts, describeMonitor, monitorRows, summaryTsv, type MonitorEntry, type MonitorFilter,
   type MonitorOrder, type MonitorRow } from "./monitor-report";
 import { formatSavedAt, humanSize } from "./recovery";
-import { MonitorBatch, type BatchRun } from "./monitor-batch";
+import { MonitorBatch, type BatchRun, type PrepareAlerts } from "./monitor-batch";
 import "./monitor-overview.css";
 
 export type MonitorAction = "open" | "latest" | "change" | "follow" | "alerts";
@@ -10,6 +10,7 @@ interface OverviewHost {
   read(): MonitorEntry[];
   add(): void;
   batch: BatchRun;
+  prepare: PrepareAlerts;
   go(row: MonitorRow, action: MonitorAction): void;
   copy(tsv: string): Promise<void>;
   export(tsv: string): Promise<string | undefined>;
@@ -107,7 +108,7 @@ export class MonitorOverview {
     };
     this.button("batch").onclick = () => {
       if (this.batch || this.frozen) return;
-      this.batch = new MonitorBatch(this.shown, this.host.batch, message => {
+      this.batch = new MonitorBatch(this.shown, this.host.batch, this.host.prepare, message => {
         this.batch = undefined;
         if (this.closed) return;
         this.refresh();
@@ -198,7 +199,7 @@ export class MonitorOverview {
     this.button("export").title = `导出当前画面的 ${total.toLocaleString()} 条预览，含完整日志路径`;
     this.button("copy").disabled = this.busy || !rows.length;
     this.button("batch").disabled = this.busy || !rows.length || this.frozen;
-    this.button("batch").title = this.frozen ? "请先继续刷新" : "批量暂停或恢复筛选范围内的日志";
+    this.button("batch").title = this.frozen ? "请先继续刷新" : "批量暂停、恢复跟随或启用提醒预设";
     const empty = this.root.querySelector<HTMLElement>(".mo-empty")!;
     this.list.hidden = !rows.length;
     empty.hidden = !!rows.length;
