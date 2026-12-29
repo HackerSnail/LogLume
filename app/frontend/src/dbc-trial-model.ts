@@ -1,4 +1,4 @@
-import { busId, extended, messageId, typeLabel, type DbcSignal, type Page } from "./dbc-model";
+import { busId, extended, messageId, physicalBounds, typeLabel, type DbcSignal, type Page } from "./dbc-model";
 import { call, type DbcMsgSummary, type FrameJson, type SignalValueJson } from "./ipc";
 import { floatBits } from "./canseries";
 import { clipboardLine } from "./parser-results";
@@ -73,6 +73,24 @@ export function trialTsv(msg: DbcMsgSummary, data: number[], rows: TrialRow[]): 
 }
 
 export type InputMode = "raw" | "bits" | "physical";
+export function trialPresets(s: DbcSignal, mode: InputMode): [string, string][] {
+  if (mode === "physical") {
+    try {
+      const { lower, upper, constant } = physicalBounds(s);
+      return constant ? [["声明值", lower]] : [["声明下限", lower], ["声明上限", upper]];
+    } catch {
+      return [];
+    }
+  }
+  const width = BigInt(s.length);
+  if (mode === "bits") {
+    return [["全 0", "0x0"], ["全 1", "0x" + ((1n << width) - 1n).toString(16).toUpperCase()]];
+  }
+  if (s.kind === "f32" || s.kind === "f64") return [["−0", "-0"], ["+0", "0"]];
+  const span = 1n << (s.kind === "i" ? width - 1n : width);
+  return [["最小值", s.kind === "i" ? String(-span) : "0"], ["最大值", String(span - 1n)]];
+}
+
 export interface TrialEdit {
   message: number;
   position: number;

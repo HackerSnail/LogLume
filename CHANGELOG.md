@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-29 — DBC 试算可按枚举标签选值和预览边界，标出无法编码的代码
+
+**Files:** `crates/lumelog-can/src/dbc/check.rs`、`app/src-tauri/src/dbc_browser.rs`、`app/frontend/src/{can-limit-dbc,dbc-detail,dbc-model,dbc-trial,dbc-trial-model,dbc-trial-edit,dbc-trial.test}.ts`、`dbc-trial.css`、`README.md`、`docs/features.md`。
+**Why:** 绕开手抄状态代码和 64 位极值时的精度损失。定义与试算共用分页枚举和可表示性检查。选择后核对回读代码和文本再开放应用。物理值预设与趋势图共用声明范围校验，原始值和位模式可直接预览两端边界。
+**验证:** `cargo test --locked -p lumelog-app --lib dbc_browser::` 14 通过。`npm --prefix app/frontend test -- src/dbc-byte-diff.test.ts src/dbc-trial.test.ts src/can-limits.test.ts src/can-trace.test.ts src/can-trace-data.test.ts src/can-trace-export.test.ts src/canpanel.test.ts src/parser-export.test.ts src/menu-contract.test.ts src/dbc-model.test.ts src/dbc-browser.test.ts` 113 通过，`vitest run --maxWorkers=3 --minWorkers=1` 922 通过，`npm --prefix app/frontend run build` 通过。`cargo test --locked --workspace` 888 通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings` 通过。Windows WebView2 从 BLF 带入载荷，验证 10,002 项枚举分页、快速查询、u64 最大值、同名与空标签、320 像素宽窗口，f32 拒绝 16777217 并准确回读 16777218，核对负零和全 1 位模式。
+
 ## 2026-12-29 — DBC 离线试算可逐位翻转、设立比较基准和复制字节差异
 
 **Files:** `app/frontend/src/{dbc-trial,dbc-trial-bits,dbc-byte-diff,dbc-byte-diff.test}.ts`、`dbc-trial.css`、`README.md`、`docs/features.md`。

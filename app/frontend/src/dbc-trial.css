@@ -153,3 +153,32 @@
   .dbc-trial .dt-editor { margin: 0 9px 7px; }
   .dbc-trial .dt-editor input { flex-basis: 135px; }
 }
+
+.dbc-trial .dt-presets { margin-top: 5px; color: var(--dbc-key); font-size: var(--fs-12); }
+.dbc-trial .dt-presets button { white-space: normal; overflow-wrap: anywhere; padding: 2px 7px; }
+.dbc-trial .dt-presets span:empty, .dbc-trial .dt-presets:has(> button[hidden] + span:empty) { display: none; }
+.dbc-trial .dt-values .dbc-subtitle { margin: 7px 0 4px; font-size: var(--fs-12); }
+.dbc-trial .dt-values .dbc-subtitle input { flex: 0 1 280px; font-family: var(--font-ui); }
+.dbc-trial .dt-values .dbc-enum-rows { max-height: min(180px, 28vh); }
+.dbc-trial .dt-values .dt-code {
+  display: grid;
+  grid-template-columns: minmax(5ch, 22ch) minmax(0, 1fr) auto;
+  gap: 8px;
+  padding: 6px;
+  width: 100%;
+  text-align: left;
+  border: 0;
+  border-top: 1px solid var(--border-soft);
+  border-radius: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.dbc-trial .dt-values .dt-code:enabled:hover { background: var(--accent-soft); }
+.dbc-trial .dt-values .dt-code b { font: 600 var(--fs-12)/1.6 var(--font-mono); }
+.dbc-trial .dt-values .dt-code:disabled { opacity: 1; color: var(--dbc-ink); }
+.dbc-trial .dt-values .dt-code small { white-space: nowrap; }
+@media (max-width: 690px) {
+  .dbc-trial .dt-values .dt-code { grid-template-columns: minmax(0, 1fr) auto; gap: 2px; }
+  .dbc-trial .dt-values .dt-code span { grid-row: 2; grid-column: 1 / -1; }
+}

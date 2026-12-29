@@ -161,6 +161,7 @@ export class TrialDialog {
     this.scroller.onkeydown = e => this.key(e);
     this.root.oncancel = e => {
       e.preventDefault();
+      if (this.editor.dismissValues()) return;
       if (this.editor.close()) this.button("edit").focus();
       else if (!this.bytes.collapse()) this.close();
     };

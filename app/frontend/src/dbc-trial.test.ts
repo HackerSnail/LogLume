@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { call } from "./ipc";
 import { TrialDialog } from "./dbc-trial";
-import { candumpText, parsePayload, payloadText, TrialHistory, trialInput, trialTsv, type TrialPage, type TrialRow } from "./dbc-trial-model";
+import { candumpText, parsePayload, payloadText, TrialHistory, trialInput, trialPresets, trialTsv, type TrialPage, type TrialRow } from "./dbc-trial-model";
 import type { DbcSignal } from "./dbc-model";
 
 vi.mock("./ipc", () => ({ call: vi.fn(), IpcError: class extends Error {} }));
@@ -36,6 +36,19 @@ describe("manual DBC payloads", () => {
     expect(trialInput(r, "physical")).toBe("-0");
     r.value!.rawFloat = "NaN";
     expect(trialInput(r, "raw")).toBe("NaN");
+  });
+
+  it("offers exact signed and unsigned limits, raw IEEE zeros, bit patterns and valid declaration text", () => {
+    const field = { ...signal, length: 64, minimum: "-.2500", maximum: "2.50e0" };
+    expect(trialPresets(field, "physical")).toEqual([["声明下限", "-.2500"], ["声明上限", "2.50e0"]]);
+    expect(trialPresets({ ...field, minimum: "2.50" }, "physical")).toEqual([["声明值", "2.50"]]);
+    for (const maximum of ["NaN", "1e999", "1e-999", "9007199254740993", "-1", ""]) {
+      expect(trialPresets({ ...field, maximum }, "physical")).toEqual([]);
+    }
+    expect(trialPresets(field, "raw")[1][1]).toBe("18446744073709551615");
+    expect(trialPresets({ ...field, kind: "i" }, "raw").map(p => p[1])).toEqual(["-9223372036854775808", "9223372036854775807"]);
+    expect(trialPresets({ ...field, kind: "f64" }, "raw").map(p => p[1])).toEqual(["-0", "0"]);
+    expect(trialPresets({ ...field, length: 11 }, "bits")[1][1]).toBe("0x7FF");
   });
 
   it("groups a typing session, caps undo history and drops the redo branch after a replacement", () => {
@@ -232,6 +245,90 @@ describe("DBC trial dialog", () => {
     dlg.dispatchEvent(new Event("cancel", { cancelable: true }));
     expect(dlg.isConnected).toBe(true);
     expect(dlg.querySelector<HTMLElement>(".dt-editor")!.hidden).toBe(true);
+  });
+
+  it("searches enum pages on demand and only applies a matching label and exact code after preview", async () => {
+    const values = page(), r = values.rows[1];
+    r.signal = { ...r.signal, enumCount: 121, length: 64 };
+    const raw = "18446744073709551615";
+    const enumerations = { count: 121, offset: 0, limit: 60, rows: [
+      { raw: "-1", label: "", reachable: false }, { raw: "2", label: "Run", reachable: true },
+    ] };
+    const reply = { data: [255, 255], bits: "0xFFFFFFFFFFFFFFFF", affected: 0, warnings: [], examples: [],
+      value: { rawExact: raw, raw: Number(raw), unit: "", enumText: "Run", physical: 1 } };
+    send.mockResolvedValueOnce(values).mockResolvedValueOnce(enumerations)
+      .mockResolvedValueOnce({ ...enumerations, count: 1, rows: [{ raw, label: "Run", reachable: true }] })
+      .mockResolvedValueOnce(reply).mockResolvedValue(values);
+    const { dlg, btn, input } = open();
+    const field = dlg.querySelector<HTMLInputElement>(".dt-editor input")!;
+    const select = dlg.querySelector<HTMLButtonElement>("[data-edit=values]")!;
+    const apply = dlg.querySelector<HTMLButtonElement>("[data-edit=apply]")!;
+    await vi.waitFor(() => expect(btn("edit").disabled).toBe(false));
+    btn("edit").click();
+    expect(select.hidden).toBe(false);
+    expect(send).toHaveBeenCalledTimes(1);
+    select.click();
+    const codes = () => dlg.querySelectorAll<HTMLButtonElement>(".dt-code");
+    await vi.waitFor(() => expect(codes()).toHaveLength(2));
+    expect(codes()[0].disabled).toBe(true);
+    expect(codes()[0].textContent).toContain("空文本");
+    expect(dlg.querySelector(".dt-values .dbc-pages")!.textContent).toContain("/ 121");
+    const search = dlg.querySelector<HTMLInputElement>(".dt-values input")!;
+    search.value = "Run";
+    search.dispatchEvent(new Event("input"));
+    expect(codes()).toHaveLength(0);
+    await vi.waitFor(() => expect(codes()).toHaveLength(1));
+    expect(send.mock.calls[2]).toEqual(["dbc_values", { dbcId: 0, message: 0, position: 61, text: "Run", offset: 0 }]);
+    codes()[0].click();
+    await vi.waitFor(() => expect(apply.disabled).toBe(false));
+    expect(send.mock.calls[3][1]).toMatchObject({ edit: { text: raw, mode: "raw", position: 61 } });
+    expect(field.value).toBe(raw);
+    expect(input.value).toBe("01 FF");
+    expect(codes()).toHaveLength(0);
+    apply.click();
+    expect(input.value).toBe("FF FF");
+  });
+
+  it("blocks a different IEEE enum with the same text and keeps a closed picker closed after a late reply", async () => {
+    const values = page();
+    const s = values.rows[1].signal;
+    Object.assign(s, { kind: "f32", enumCount: 2, length: 32 });
+    const rows = { count: 1, offset: 0, limit: 60, rows: [{ raw: "2", label: "Same", reachable: true }] };
+    let complete!: (p: unknown) => void;
+    send.mockResolvedValueOnce(values).mockResolvedValueOnce(rows)
+      .mockResolvedValueOnce({ data: [0, 1], value: { raw: 0, rawFloat: "1.0", floatType: "f32", enumText: "Same", enumCode: "1" } })
+      .mockImplementationOnce(() => new Promise(done => { complete = done; }));
+    const { dlg, input, btn } = open();
+    await vi.waitFor(() => expect(btn("edit").disabled).toBe(false));
+    btn("edit").click();
+    const select = dlg.querySelector<HTMLButtonElement>("[data-edit=values]")!;
+    select.click();
+    await vi.waitFor(() => expect(dlg.querySelector(".dt-code")).not.toBeNull());
+    dlg.querySelector<HTMLButtonElement>(".dt-code")!.click();
+    await vi.waitFor(() => expect(dlg.querySelector(".dt-preview")!.textContent).toContain("不符"));
+    expect(dlg.querySelector<HTMLButtonElement>("[data-edit=apply]")!.disabled).toBe(true);
+    expect(input.value).toBe("01 FF");
+    select.click();
+    dlg.dispatchEvent(new Event("cancel", { cancelable: true }));
+    complete(rows);
+    await new Promise(requestAnimationFrame);
+    expect(dlg.querySelector(".dt-code")).toBeNull();
+    expect(dlg.querySelector<HTMLElement>(".dt-editor")!.hidden).toBe(false);
+    expect(document.activeElement).toBe(select);
+  });
+
+  it("starts a preview for a bound without changing the payload", async () => {
+    const change = { data: [1, 248], value: { raw: 0, physical: 0, unit: "" }, bits: "0x0",
+      affected: 0, examples: [], warnings: [] };
+    send.mockResolvedValueOnce(page()).mockResolvedValueOnce(change);
+    const { dlg, btn, input } = open();
+    await vi.waitFor(() => expect(btn("edit").disabled).toBe(false));
+    btn("edit").click();
+    expect(dlg.querySelector<HTMLButtonElement>("[data-edit=values]")!.hidden).toBe(true);
+    dlg.querySelector<HTMLButtonElement>(".dt-presets span button")!.click();
+    await vi.waitFor(() => expect(dlg.querySelector<HTMLButtonElement>("[data-edit=apply]")!.disabled).toBe(false));
+    expect(send.mock.calls[1][1]).toMatchObject({ edit: { text: "0", mode: "physical" } });
+    expect(input.value).toBe("01 FF");
   });
 
   it("discards late rows and stale copy actions, validates input and coalesces rapid changes", async () => {

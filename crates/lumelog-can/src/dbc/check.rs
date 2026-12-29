@@ -107,7 +107,11 @@ fn range_issue(s: &Signal, src: Option<&SignalSource>) -> Option<Kind> {
     }
 }
 
-fn enum_representable(s: &Signal, n: i128) -> bool {
+/// Can this signal hold the exact unscaled integer used as a VAL_ key?
+pub fn enum_representable(s: &Signal, n: i128) -> bool {
+    if !(i128::from(i64::MIN)..=i128::from(u64::MAX)).contains(&n) {
+        return false;
+    }
     // Tables are signed i64 through unsigned u64. Scaling and physical
     // bounds do not participate in the decoder's enum lookup.
     match s.value_type {

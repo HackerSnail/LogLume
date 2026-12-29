@@ -1,9 +1,10 @@
+import { compareDecimal, decimal } from "./decimal";
 import type { CanFilter } from "./canfilter";
 import { call, type DbcErrorJson, type DbcInfo, type DbcMsgSummary, type FrameJson } from "./ipc";
 import { clipboardLine } from "./parser-results";
 
 export interface Catalog { path: string; name: string; info: DbcInfo }
-export interface DbcValue { raw: string; label: string }
+export interface DbcValue { raw: string; label: string; reachable?: boolean }
 export interface DbcSignal {
   message: number;
   position: number;
@@ -123,6 +124,22 @@ export function typeLabel(s: DbcSignal): string {
 export function muxLabel(s: DbcSignal): string {
   if (!s.mux) return "常规";
   return s.mux === "M" ? "选择器 M" : "复用 " + s.mux;
+}
+
+/** Keep trailing zeroes and exponent notation. Do not offer a shortcut if the
+ * declared range would change in the double-precision physical value field. */
+export function physicalBounds(s: DbcSignal) {
+  const lower = s.minimum.trim(), upper = s.maximum.trim();
+  const a = decimal(lower), b = decimal(upper);
+  const at = `DBC 第 ${s.line} 行`;
+  if (!a || !b) throw new Error(at + "的限值不是有效十进制数");
+  const order = compareDecimal(a, b);
+  if (order > 0) throw new Error(at + "的下限高于上限");
+  const min = decimal(String(Number(lower))), max = decimal(String(Number(upper)));
+  if (!min || !max || compareDecimal(a, min) || compareDecimal(b, max)) {
+    throw new Error(at + "的限值超出物理读数精度");
+  }
+  return { lower, upper, line: s.line, constant: order === 0 };
 }
 
 export function formula(s: DbcSignal): string {

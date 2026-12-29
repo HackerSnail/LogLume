@@ -68,13 +68,15 @@ pub struct Query {
 pub struct EnumRow {
     raw: String,
     label: String,
+    reachable: bool,
 }
 
 impl EnumRow {
-    fn new((raw, label): &(i128, String)) -> Self {
+    fn new(signal: &Signal, (raw, label): &(i128, String)) -> Self {
         Self {
             raw: raw.to_string(),
             label: label.clone(),
+            reachable: lumelog_can::dbc::check::enum_representable(signal, *raw),
         }
     }
 }
@@ -224,7 +226,7 @@ fn signal_page(catalog: &DbcCatalog, query: Query) -> Result<Page<SignalRow>, Ip
                     si,
                     &catalog.lines[mi].signals[si],
                     s,
-                    matched.map(EnumRow::new),
+                    matched.map(|v| EnumRow::new(s, v)),
                 )
             });
         }
@@ -252,7 +254,7 @@ fn value_page(
             || v.1.to_lowercase().contains(&needle)
             || v.0.to_string().contains(&needle)
         {
-            result.add(|| EnumRow::new(v));
+            result.add(|| EnumRow::new(signal, v));
         }
     }
     Ok(result)
@@ -357,6 +359,7 @@ mod tests {
         let v = value_page(&c, 0, 0, "转", 0).unwrap();
         assert_eq!(v.count, 1);
         assert_eq!(v.rows[0].raw, "18446744073709551615");
+        assert!(v.rows[0].reachable);
         assert!(value_page(&c, 1, 12, "", 0).is_err());
     }
 
@@ -433,6 +436,40 @@ mod tests {
         assert_eq!(p.count, PAGE + 1);
         assert_eq!(p.rows.len(), 1);
         assert_eq!(p.rows[0].raw, PAGE.to_string());
+        assert!(!p.rows[0].reachable);
+    }
+
+    #[test]
+    fn enum_pages_flag_impossible_codes_without_discarding_their_labels() {
+        let c = parsed(concat!(
+            "BO_ 291 Codes: 16 Lab\n",
+            " SG_ A : 0|4@1- (1,0) [0|0] \"\" H\n",
+            " SG_ B : 8|32@1+ (2,-4) [0|0] \"\" H\n",
+            " SG_ C : 40|64@1- (0,0) [0|0] \"\" H\n",
+            "SIG_VALTYPE_ 291 B : 1;\n",
+            "SIG_VALTYPE_ 291 C : 2;\n",
+            "VAL_ 291 A -8 \"Low\" 8 \"Bad\" 7 \"High\";\n",
+            "VAL_ 291 B -1 \"Negative\" 16777217 \"Rounded\" 16777218 \"Good\";\n",
+            "VAL_ 291 C 9007199254740992 \"Yes\" 9007199254740993 \"No\" 9223372036854775808 \"Yes\";\n",
+        ));
+        for pos in 0..3 {
+            let p = value_page(&c, 0, pos, "", 0).unwrap();
+            assert_eq!(
+                p.rows.iter().map(|r| r.reachable).collect::<Vec<_>>(),
+                [true, false, true]
+            );
+        }
+        let m = signal_page(
+            &c,
+            Query {
+                text: "Rounded".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let row = m.rows[0].matched.as_ref().unwrap();
+        assert_eq!(row.raw, "16777217");
+        assert!(!row.reachable);
     }
 
     #[test]

@@ -101,11 +101,13 @@ export interface DetailActions {
   definition(message: number, position: number): void;
 }
 
-function enumTable(s: DbcSignal, host: DetailActions): HTMLElement {
+export function enumTable(s: DbcSignal, dbcId: number, makeRow: (v: DbcValue) => HTMLElement,
+  visible?: () => void): HTMLElement {
   const section = el("section", "dbc-values");
   const head = el("div", "dbc-subtitle", `枚举 · ${s.enumCount.toLocaleString()}`);
   const query = el("input");
   query.type = "search";
+  query.autocomplete = "off";
   query.placeholder = "查原始值或枚举文本";
   query.setAttribute("aria-label", "查原始值或枚举文本");
   head.append(query);
@@ -118,16 +120,10 @@ function enumTable(s: DbcSignal, host: DetailActions): HTMLElement {
     list.textContent = "正在读取枚举…";
     foot.replaceChildren();
     try {
-      const page = await readValues(host.dbcId, s, query.value, offset);
+      const page = await readValues(dbcId, s, query.value, offset);
       if (id !== ticket || !section.isConnected) return;
       const frag = document.createDocumentFragment();
-      for (const v of page.rows) {
-        const row = el("div", "dbc-value");
-        const raw = button(v.raw, "复制精确枚举代码", () => host.copy(v.raw), "dbc-raw");
-        const filter = button("筛选", "按此枚举代码替换报文筛选，浮点信号使用缩放前的整数", () => host.filter(v));
-        row.append(raw, el("span", "", v.label || "（空文本）"), filter);
-        frag.append(row);
-      }
+      for (const v of page.rows) frag.append(makeRow(v));
       if (!page.count) frag.append(el("div", "dbc-note", "没有匹配的枚举"));
       list.replaceChildren(frag);
       list.scrollTop = 0;
@@ -140,6 +136,8 @@ function enumTable(s: DbcSignal, host: DetailActions): HTMLElement {
       }
     } catch (e) {
       if (id === ticket && section.isConnected) list.textContent = errorMessage(e);
+    } finally {
+      if (id === ticket && section.isConnected) visible?.();
     }
   };
   query.oninput = () => {
@@ -219,8 +217,16 @@ export function renderDetail(root: HTMLElement, entry: Entry, host: DetailAction
   if (s.matched) {
     const v = s.matched;
     const note = el("div", "dbc-note", `命中枚举　${v.raw} · ${v.label} `);
-    note.append(button("筛选", "按命中枚举的代码替换报文筛选", () => host.filter(v)));
+    if (v.reachable === false) note.append(el("small", "warn", "信号无法精确表示该代码"));
+    else note.append(button("筛选", "按命中枚举的代码替换报文筛选", () => host.filter(v)));
     root.append(note);
   }
-  if (s.enumCount) root.append(enumTable(s, host));
+  if (s.enumCount) root.append(enumTable(s, host.dbcId, v => {
+    const row = el("div", "dbc-value");
+    const raw = button(v.raw, "复制精确枚举代码", () => host.copy(v.raw), "dbc-raw");
+    const filter = button("筛选", "按此枚举代码替换报文筛选，浮点信号使用缩放前的整数", () => host.filter(v));
+    const action = v.reachable === false ? el("small", "warn", "不可表示") : filter;
+    row.append(raw, el("span", "", v.label || "（空文本）"), action);
+    return row;
+  }));
 }

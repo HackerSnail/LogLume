@@ -1,9 +1,7 @@
 import type { DbcInfo } from "./ipc";
-import { frameDefinition, readSignals } from "./dbc-model";
-import { compareDecimal, decimal } from "./decimal";
+import { frameDefinition, physicalBounds, readSignals } from "./dbc-model";
 import { frameAt } from "./can-trace-data";
 import type { TraceRange } from "./can-trace-export";
-import { readLimits } from "./can-limits";
 
 interface DeclaredRange {
   lower: string;
@@ -25,18 +23,5 @@ export async function declaredRange(info: DbcInfo, range: TraceRange): Promise<D
   if (s?.position !== pos || s.message !== target.message || s.unit !== field.unit || s.name !== field.signalName) {
     throw new Error(mismatch);
   }
-  // Keep the original text, including trailing zeroes and exponent notation.
-  // Refuse bounds which would silently change when converted to a physical reading.
-  const lower = s.minimum.trim(), upper = s.maximum.trim();
-  const a = decimal(lower), b = decimal(upper);
-  const at = `DBC 第 ${s.line} 行`;
-  if (!a || !b) throw new Error(at + "的限值不是有效十进制数");
-  const order = compareDecimal(a, b);
-  if (order > 0) throw new Error(at + "的下限高于上限");
-  const limits = readLimits(lower, upper);
-  const min = decimal(String(limits.lower)), max = decimal(String(limits.upper));
-  if (!min || !max || compareDecimal(a, min) || compareDecimal(b, max)) {
-    throw new Error(at + "的限值超出物理读数精度");
-  }
-  return { lower, upper, line: s.line, constant: order === 0 };
+  return physicalBounds(s);
 }

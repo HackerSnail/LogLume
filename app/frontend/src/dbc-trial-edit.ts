@@ -1,5 +1,6 @@
-import { el, errorMessage } from "./dbc-detail";
-import { hexByte, previewEdit, trialInput, type InputMode, type TrialPreview, type TrialRow } from "./dbc-trial-model";
+import type { DbcValue } from "./dbc-model";
+import { button, el, enumTable, errorMessage } from "./dbc-detail";
+import { hexByte, previewEdit, trialInput, trialPresets, type InputMode, type TrialPreview, type TrialRow } from "./dbc-trial-model";
 
 const template = `
   <div class="dt-bar">
@@ -13,6 +14,11 @@ const template = `
     <button data-edit="apply" class="dbc-primary" disabled>应用到试算</button>
     <button data-edit="cancel">取消</button>
   </div>
+  <div class="dt-bar dt-presets">
+    <button data-edit="values" aria-expanded="false" hidden></button>
+    <span class="dt-bar"></span>
+  </div>
+  <div class="dt-values"></div>
   <div class="dt-preview" role="status"></div>`;
 
 interface Host {
@@ -30,6 +36,9 @@ export class TrialEditor {
   private mode: HTMLSelectElement;
   private value: HTMLInputElement;
   private output: HTMLElement;
+  private values: HTMLButtonElement;
+  private list: HTMLElement;
+  private presets: HTMLElement;
   private preview: HTMLButtonElement;
   private apply: HTMLButtonElement;
 
@@ -40,8 +49,12 @@ export class TrialEditor {
     this.output = root.querySelector(".dt-preview")!;
     this.preview = root.querySelector("[data-edit=preview]")!;
     this.apply = root.querySelector("[data-edit=apply]")!;
+    this.values = root.querySelector("[data-edit=values]")!;
+    this.list = root.querySelector(".dt-values")!;
+    this.presets = root.querySelector(".dt-presets span")!;
+    this.values.onclick = () => this.toggleValues();
     this.mode.onchange = () => this.populate();
-    this.value.oninput = () => this.reset();
+    this.value.oninput = () => { this.hideValues(); this.reset(); };
     this.value.onkeydown = e => {
       if (e.isComposing || e.key !== "Enter") return;
       e.preventDefault();
@@ -72,20 +85,72 @@ export class TrialEditor {
     const physical = v.physical !== null && !!row.signal.factor && (!v.rawExact || !!v.floatType);
     this.mode.value = physical ? "physical" : v.floatType && !Number.isFinite(Number(v.rawFloat)) ? "bits" : "raw";
     this.mode.options[0].disabled = !row.signal.factor;
+    this.values.hidden = !row.signal.enumCount;
     this.populate();
   }
 
   close() {
     if (this.root.hidden) return false;
     ++this.ticket;
+    this.hideValues();
     this.row = this.result = undefined;
     this.root.hidden = true;
     return true;
   }
 
-  private populate() {
+  private hideValues() {
+    this.values.setAttribute("aria-expanded", "false");
+    this.list.replaceChildren();
+    this.values.textContent = `选枚举 (${this.row?.signal.enumCount.toLocaleString() ?? 0})`;
+  }
+
+  private toggleValues() {
+    const row = this.row;
+    if (!row || !this.host.current()) return;
+    if (this.list.childElementCount) return this.hideValues();
+    this.reset();
+    this.values.setAttribute("aria-expanded", "true");
+    this.values.textContent = "收起枚举";
+    const table = enumTable(row.signal, this.host.dbcId, v => {
+      const cell = button("", "带入此原始值并预览", () => {
+        if (this.row !== row || !cell.isConnected || !this.host.current()) return;
+        this.mode.value = "raw";
+        this.populate(v.raw);
+        void this.run(v);
+      }, "dt-code");
+      cell.append(el("b", "", v.raw), el("span", "", v.label || "（空文本）"));
+      if (v.reachable === false) {
+        cell.disabled = true;
+        cell.title = "信号无法精确表示该代码";
+        cell.append(el("small", "warn", "不可表示"));
+      }
+      return cell;
+    }, () => this.reveal());
+    this.list.append(table);
+    table.querySelector("input")!.focus();
+    this.reveal();
+  }
+
+  dismissValues() {
+    if (!this.list.childElementCount) return false;
+    this.hideValues();
+    this.values.focus();
+    return true;
+  }
+
+  private populate(text?: string) {
     if (!this.row) return;
-    this.value.value = trialInput(this.row, this.mode.value as InputMode);
+    this.hideValues();
+    const mode = this.mode.value as InputMode;
+    this.value.value = text ?? trialInput(this.row, mode);
+    const options = trialPresets(this.row.signal, mode);
+    this.presets.replaceChildren(...options.map(([name, value]) => {
+      const label = mode === "physical" ? `${name} ${value}` : name;
+      return button(label, `预览 ${value}`, () => {
+        this.populate(value);
+        void this.run();
+      });
+    }));
     this.reset();
     this.value.focus();
     this.value.select();
@@ -110,9 +175,10 @@ export class TrialEditor {
       "输入目标物理值，整数信号取最接近的原始值。请核对回读结果。";
   }
 
-  private async run() {
+  private async run(chosen?: DbcValue) {
     const row = this.row;
     if (!row || this.preview.disabled || !this.host.current()) return;
+    this.hideValues();
     this.reset();
     const ticket = this.ticket;
     this.preview.disabled = true;
@@ -127,7 +193,11 @@ export class TrialEditor {
         [`字节 ${i}　${hexByte(this.data[i])} → ${hexByte(b)}`]);
       const v = result.value;
       const raw = v.rawFloat ?? v.rawExact ?? String(v.raw);
-      const physical = v.physical == null ? "无效" : String(v.physical);
+      const code = v.floatType ? v.enumCode : raw;
+      if (chosen && (code !== chosen.raw || v.enumText !== chosen.label)) {
+        throw new Error("回读的枚举代码或文本与所选项不符，请核对定义");
+      }
+      const physical = v.physical == null ? "无效" : Object.is(v.physical, -0) ? "-0" : String(v.physical);
       const summary = [`回读原始值 ${raw}`, result.bits, `物理值 ${physical} ${v.unit}`.trimEnd(),
         v.enumText === "" ? "空枚举文本" : v.enumText].filter(Boolean).join(" · ");
       this.output.replaceChildren(el("div", "", summary),

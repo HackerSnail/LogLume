@@ -128,7 +128,7 @@ Windows 需要 10 及以上，这是 Tauri v2 与 WebView2 运行时的最低要
 
 点任一字节或「逐位对照」，从位 7 到位 0 查看二进制数。下标是所选信号的原始值位号。用方向键移动，空格翻转，按 0 或 1 赋值。默认和原帧或本次打开时的载荷比较，也可以「设为基准」。变化处有圆点标记。可逐处跳转、还原单字节、恢复整个基准，或复制带异或掩码和 DBC 位号的差异表。新增和缺少的字节单列，不假定其值为零。
 
-选中已解码信号，点「修改信号…」，输入目标物理值、十进制原始值或十六进制位模式。按 Enter 预览回读值、变化字节和受影响的复用或重叠信号。整数信号按最接近的原始值编码。超出 DBC 声明范围会提示，超出实际位宽会阻止应用。确认后点「应用到试算」。载荷框支持 Ctrl+Z 撤销、Ctrl+Y 或 Ctrl+Shift+Z 重做。
+选中已解码信号，点「修改信号…」，输入目标物理值、十进制原始值或十六进制位模式。按 Enter 预览回读值、变化字节和受影响的复用或重叠信号。也可点「选枚举」按代码或文字搜索，点击某行预览。无法精确表示的代码会标出并禁用。快捷按钮随输入方式切换，可试算有效的声明上下限、整数极值、浮点正负零或全 0 / 全 1 位模式。整数信号按最接近的原始值编码。超出 DBC 声明范围会提示，超出实际位宽会阻止应用。确认后点「应用到试算」。载荷框支持 Ctrl+Z 撤销、Ctrl+Y 或 Ctrl+Shift+Z 重做。
 
 可复制 HEX、无时间戳的 candump 数据帧或当前页信号表。64 位整数请看原始值，物理值按双精度计算。试算只在本机内存中进行，关闭 DBC 浏览器会清空各报文的试算输入。不会修改文件或向设备发送报文。
 
@@ -455,7 +455,7 @@ Right-click a decoded frame or an ID summary row to open its DBC message. Right-
 
 Click any byte or 「逐位对照」 to inspect bits 7 through 0. Subscripts identify the selected signal's raw bits. Move with the arrow keys, toggle with Space or set a bit with 0 or 1. Compare against the captured or initial payload, or pin the current bytes with 「设为基准」. Jump between changes, restore one byte or the whole reference, and copy a TSV report with XOR masks and DBC bit positions. Missing and added bytes are listed separately.
 
-Select a decoded signal and click 「修改信号…」 to enter a physical value, a decimal raw value or a hexadecimal bit pattern. Press Enter to preview the decoded result, changed bytes and effects on overlapping or multiplexed signals. Integer signals use the nearest raw code. Exceeding a declared DBC limit produces a warning. Codes that do not fit the field are rejected. Click 「应用到试算」 to update the sample. Use Ctrl+Z to undo and Ctrl+Y or Ctrl+Shift+Z to redo in the payload box.
+Select a decoded signal and click 「修改信号…」 to enter a physical value, a decimal raw value or a hexadecimal bit pattern. Press Enter to preview the decoded result, changed bytes and effects on overlapping or multiplexed signals. Use 「选枚举」 to search by code or label. Codes the field cannot represent exactly are disabled. The shortcuts below the input preview declared limits, integer extrema, signed floating-point zeros or all-zero and all-one bit patterns. Integer signals use the nearest raw code. Exceeding a declared DBC limit produces a warning. Codes that do not fit the field are rejected. Click 「应用到试算」 to update the sample. Use Ctrl+Z to undo and Ctrl+Y or Ctrl+Shift+Z to redo in the payload box.
 
 Open 「结构检查」 for a read-only check of the imported snapshot. Filter by duplicate IDs and names, layout, multiplexing or values, or search for `0x123 Speed overlap`. The overlap diagram shows **DBC bit numbers** and highlights the bits shared by both signals. Follow either source line, or inspect the full definition and return to the same finding. 「复制检查结果」 copies all matching pages as TSV up to 16 MiB. Check 「导入告警」 separately for skipped declarations.
 
