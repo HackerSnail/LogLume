@@ -74,6 +74,7 @@ pub struct AlertStats {
 pub struct AlertScan {
     source: ReadSnapshot,
     start: u64,
+    end: u64,
     first: u64,
     last: u64,
 }
@@ -89,22 +90,64 @@ impl AlertScan {
         Ok(Self {
             source: doc.capture_source(true)?,
             start: offset.max(doc.bom_len() as u64),
+            end: doc.size(),
             first,
             last: doc.line_count() as u64,
         })
     }
 
+    /// Return only verified rows from an inclusive range. A streaming
+    /// consumer can advance by stats.scanned after publishing each batch
+    /// and use line_count() - 1 as the last complete line of a live log.
+    /// Limit retained previews and stop at a record boundary, even when a
+    /// single long record extends across many input blocks.
+    pub fn batch(
+        doc: &DocFile,
+        rule: &AlertRule,
+        first: u64,
+        through: u64,
+        max_hits: u64,
+    ) -> Result<(AlertStats, Vec<Alert>), CoreError> {
+        if through < first || through > doc.line_count() as u64 || max_hits == 0 {
+            return Err(CoreError::LineOutOfRange);
+        }
+        let mut scan = Self::capture(doc, first)?;
+        scan.end = doc
+            .line_byte_range((through - 1) as usize)
+            .ok_or(CoreError::LineOutOfRange)?
+            .1;
+        let mut hits = Vec::new();
+        let stats = scan
+            .scan(
+                rule,
+                Some(max_hits.min(1024)),
+                |hit| hits.push(hit),
+                |_, _, _| true,
+            )?
+            .expect("batch scans cannot be cancelled");
+        Ok((stats, hits))
+    }
+
     /// Emit one preview per matching source row, in order. Keep previews
     /// provisional until the final identity and prefix checks succeed.
     pub fn run(
+        self,
+        rule: &AlertRule,
+        hit: impl FnMut(Alert),
+        progress: impl FnMut(u64, u64, AlertStats) -> bool,
+    ) -> Result<Option<AlertStats>, CoreError> {
+        self.scan(rule, None, hit, progress)
+    }
+
+    fn scan(
         mut self,
         rule: &AlertRule,
+        hit_limit: Option<u64>,
         mut hit: impl FnMut(Alert),
         mut progress: impl FnMut(u64, u64, AlertStats) -> bool,
     ) -> Result<Option<AlertStats>, CoreError> {
         let label = self.source.encoding();
-        let size = self.source.size();
-        let total = size - self.start;
+        let total = self.end - self.start;
         let mut stats = AlertStats {
             last_line: self.last,
             ..AlertStats::default()
@@ -114,7 +157,7 @@ impl AlertScan {
         }
         let mut reader = RecordReader::at_offset(
             &mut self.source.file,
-            size,
+            self.end,
             label,
             self.start,
             MAX_ALERT_RECORD,
@@ -156,6 +199,12 @@ impl AlertScan {
                 }
             }
             let bytes = part.end - self.start;
+            if let Some(limit) = hit_limit {
+                // Do not hold an early match until the end of a sparse log.
+                if stats.matched >= limit || (part.complete && bytes >= 4 * 1024 * 1024) {
+                    break;
+                }
+            }
             if bytes >= next {
                 next = bytes + 256 * 1024;
                 if !progress(bytes, total, stats) {
@@ -343,6 +392,68 @@ mod tests {
         let now = scan(&doc, prior.last_line, &rule).0;
         assert!(!now.invalid && !now.invalid_tail);
         assert_eq!(now.matched, 1);
+    }
+
+    #[test]
+    fn verified_batches_count_only_the_requested_lines_and_stop_exactly_at_a_hit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("matched.log");
+        let rule = AlertRule::new("literal", "ERROR", true, false).unwrap();
+        for enc in [
+            EncodingLabel::Utf8Bom,
+            EncodingLabel::Utf16Le,
+            EncodingLabel::Utf16Be,
+            EncodingLabel::Gbk,
+        ] {
+            fs::write(
+                &path,
+                encode_all(enc, "ERROR\r\n\n甲ERROR\r\nERROR\nERROR").bytes,
+            )
+            .unwrap();
+            let doc = DocFile::open_with_encoding(&path, 1024, enc).unwrap();
+            let (stats, hits) = AlertScan::batch(&doc, &rule, 2, 4, 1).unwrap();
+            assert_eq!((stats.scanned, stats.matched), (2, 1));
+            assert_eq!((hits[0].line, hits[0].column), (3, 2));
+            let (stats, hits) = AlertScan::batch(&doc, &rule, 4, 4, 100).unwrap();
+            assert_eq!((stats.scanned, hits.len(), hits[0].line), (1, 1, 4));
+            let (stats, hits) = AlertScan::batch(&doc, &rule, 4, 5, 100).unwrap();
+            assert_eq!((stats.scanned, hits.len(), hits[1].line), (2, 2, 5));
+            for (start, end, max) in [(0, 2, 1), (3, 2, 1), (1, 6, 1), (1, 5, 0)] {
+                assert!(AlertScan::batch(&doc, &rule, start, end, max).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn batch_memory_is_bounded_and_the_next_page_starts_on_the_next_record() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("dense.log");
+        let rule = AlertRule::new("regex", ".*", true, false).unwrap();
+        fs::write(&path, "abc\n".repeat(2049)).unwrap();
+        let doc = DocFile::open(&path, 1 << 20).unwrap();
+        for (first, expected) in [(1, 1024), (1025, 1024), (2049, 1)] {
+            let (stats, hits) = AlertScan::batch(&doc, &rule, first, 2049, u64::MAX).unwrap();
+            assert_eq!(hits.len() as u64, expected);
+            assert_eq!(stats.scanned, expected);
+            assert_eq!(hits[0].line, first);
+            assert_eq!(hits.last().unwrap().line, first + expected - 1);
+        }
+    }
+
+    #[test]
+    fn byte_budget_never_splits_a_record_and_replaced_sources_are_rejected() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("sparse.log");
+        let rule = AlertRule::new("literal", "FAULT", true, false).unwrap();
+        let source = "z".repeat(4 * 1024 * 1024 + 33) + "FAULT\nFAULT\n";
+        fs::write(&path, source.as_bytes()).unwrap();
+        let doc = DocFile::open(&path, 8 << 20).unwrap();
+        let (stats, hits) = AlertScan::batch(&doc, &rule, 1, 2, 500).unwrap();
+        assert_eq!(stats.scanned, 1);
+        assert_eq!(hits[0].column, 4 * 1024 * 1024 + 34);
+        fs::rename(&path, tmp.path().join("old.log")).unwrap();
+        fs::write(&path, source.as_bytes()).unwrap();
+        assert!(AlertScan::batch(&doc, &rule, 2, 2, 500).is_err());
     }
 
     #[test]

@@ -217,6 +217,9 @@ lumelog search --file ecu.log --encoding utf16le --regex --pattern "故障码=[0
 lumelog find --dir logs --pattern "DTC-P6104" --include "*.log;*.txt" --exclude "backup;*_bak.*" --word
 lumelog filter --file bench.log --include ERROR --include WARN --any --exclude DEBUG --context 3 --out faults.log
 lumelog filter --file ecu.log --time-format clock --since 23:59:59.900 --until 00:00:00.100
+lumelog watch --file ecu.log --tail 1000 --min-level warn
+lumelog watch --file ecu.log --wait --pattern "bus[-_ ]?off|通信超时" --regex --ignore-case --max 1 --timeout-ms 60000 --check
+lumelog watch --file ecu.log --once --min-level error --check
 lumelog issues --file ecu.log --group fold --top 20 --exclude DEBUG --out issues.csv
 lumelog issues --file ecu.log --min-level error --time-format clock --since 23:59:50 --until 00:00:20 --top 0
 lumelog fields --file events.jsonl --input jsonl --head 5
@@ -251,6 +254,8 @@ CRLF 和 LF 视为相同，末行有没有换行仍会比较。`--ignore-case` �
 `find` 递归搜索目录中的磁盘文件，各文件独立识别编码，也可用 `--encoding` 指定。`--include` 和 `--exclude` 是文件名或相对路径通配符，忽略大小写，可重复或以分号分隔。`*`、`?` 不跨目录，`**/` 匹配零层或多层目录。`--no-recursive` 只查当前层，`--hidden-dirs` 包含点目录。始终略过 `.git`、`target`、`node_modules` 和目录内的链接。`--max-mib N` 可限制单个文件的大小。
 
 每行只报告首次命中，JSONL 提供相对路径、绝对路径、从 1 开始的行和列、上下文与编码。列和长度按 UTF-16 单元计，`mark` 为预览中从 0 开始、右端不含的高亮范围。默认最多 10,000 行，`truncated` 为真时扫描提前结束。`--max 0` 仅统计全部命中行。最后一条汇总跳过的二进制文件、超限文件和解码异常。读取失败或正则遇到超过 200 MiB 的行时继续搜索其他记录，打印诊断并以状态码 1 退出。字面查找可分块搜索超长行。
+
+`watch` 持续输出 JSONL，默认从新写完的行中查找错误及以上级别。可用 `--pattern` 指定文字，配合 `--regex`、`--word`、`--ignore-case`。用 `--tail N` 从最后 N 条记录开始，`--all` 从第一行开始，`--once` 只检查一次并包含无换行的末条。支持文件出现后再开始、截断和同路径轮转。脚本可用 `--max`、`--idle-ms`、`--timeout-ms` 结束监控，`--check` 在发现命中时返回 3。详见[命令行日志监控](docs/log-watch.md)。
 
 `issues` 在本地按关键词查找可能的告警、错误和致命故障，每行最多计一次。JSONL 默认列出最常见的 50 组和一条总计，附首末行、原文样例与时间。`--group message` 忽略常见行首时间戳和首尾空白，`exact` 按原行内容分组，`fold` 额外合并序号、线程、请求和耗时等字段的变化。`--min-level error` 只看错误及以上，`--top 0` 只计数。可复用 `filter` 的包含、排除、时间与行号条件，`--out` 将列出的组写入 CSV。关键词可能误报或漏报，请结合原文核对。单条记录限 200 MiB，超过 16 KiB 的记录或超出 20,000 组、16 MiB 分组键预算的新组会计入 `ungrouped`，总计仍包含这些命中。
 
@@ -562,6 +567,9 @@ lumelog search --file ecu.log --encoding utf16le --regex --pattern "DTC=[0-9]+" 
 lumelog find --dir logs --pattern "DTC-P6104" --include "*.log;*.txt" --exclude "backup;*_bak.*" --word
 lumelog filter --file bench.log --include ERROR --include WARN --any --exclude DEBUG --context 3 --out faults.log
 lumelog filter --file ecu.log --time-format clock --since 23:59:59.900 --until 00:00:00.100
+lumelog watch --file ecu.log --tail 1000 --min-level warn
+lumelog watch --file ecu.log --wait --pattern "bus[-_ ]?off|通信超时" --regex --ignore-case --max 1 --timeout-ms 60000 --check
+lumelog watch --file ecu.log --once --min-level error --check
 lumelog issues --file ecu.log --group fold --top 20 --exclude DEBUG --out issues.csv
 lumelog issues --file ecu.log --min-level error --time-format clock --since 23:59:50 --until 00:00:20 --top 0
 lumelog fields --file events.jsonl --input jsonl --head 5
@@ -596,6 +604,8 @@ LF and CRLF compare equal. A missing final newline still counts. `--ignore-case`
 `find` searches files on disk recursively, detecting the encoding of each file unless you specify `--encoding`. Repeat `--include` and `--exclude` or separate masks with a semicolon. Masks match names or root-relative paths case-insensitively. `*` and `?` stay within one component. `**/` matches zero or more directories. Use `--no-recursive` for the top level, `--hidden-dirs` to include dot directories and `--max-mib N` for a per-file size limit. The scanner skips links, `.git`, `target` and `node_modules`.
 
 JSONL reports the first match on each line with both paths, one-based line and column, context and encoding. Columns and lengths use UTF-16 units. `mark` is a zero-based half-open range in the preview. The default cap is 10,000 matching lines. A true `truncated` means scanning stopped early. `--max 0` counts all matching lines. The last object summarizes binary and oversized files and decode errors. Read failures and regex lines over 200 MiB produce diagnostics and exit status 1 after scanning the remaining records. Literal search streams even longer lines.
+
+`watch` streams JSONL and checks newly completed records for errors or fatal events by default. Select a literal with `--pattern` or add `--regex`, `--word` and `--ignore-case`. Start from the last N records with `--tail N` or from the beginning with `--all`. Use `--once` for a single pass that includes an unterminated last line. Use `--wait` to start before the file exists. A rotated log restarts at line one. Set `--max`, `--idle-ms` or `--timeout-ms` to end monitoring. With `--check`, a match returns exit code 3. A read failure or an inconclusive check with no matches returns 1.
 
 `issues` checks for warning, error and fatal keywords locally. Each matching line counts once. JSONL lists the 50 most frequent groups by default, followed by totals. `--group message` ignores common leading timestamps and outer whitespace. Use `exact` for literal grouping or `fold` to merge varying sequence, process, request and duration fields as well. `--min-level error` excludes warnings. `--top 0` counts only. The same inclusion, exclusion, line and time filters apply. `--out` exports listed groups as CSV. Check examples against the source because keywords can miss or misclassify a problem. Records are limited to 200 MiB. Hits over 16 KiB or beyond the 20,000-group or 16 MiB key budget still count and appear in `ungrouped`.
 

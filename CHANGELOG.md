@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-29 — 命令行持续检查新增日志，按级别或模式输出可供脚本消费的 JSONL 事件
+
+**Files:** `crates/lumelog-core/src/{alerts,bin/lumelog,bin/lumelog/watch}.rs`、`crates/lumelog-core/tests/cli_watch.rs`、`README.md`、`docs/features.md`、`docs/log-watch.md`。
+**Why:** 台架脚本需要在故障出现时收到带原始行列号的记录。新增 `lumelog watch`，复用桌面规则，按完整行分批核验输出。可从新增、末尾 N 条或全文开始，单次模式含未换行末条。支持等待文件、暂停后恢复、轮转、匹配上限、空闲与总时限、检查退出码。输出失败立即终止，避免回放半条事件。
+**验证:** `cargo test --locked -p lumelog-core --lib alerts::` 9 通过，`cargo test --locked -p lumelog-core --test cli_watch --test cli_smoke` 33 通过、1 忽略。`cargo test --locked --workspace` 964 通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings` 和 `cargo build --locked --release -p lumelog-core --bin lumelog` 通过。Windows 实测独占锁、文件连续失去和恢复、输出断管、240 毫秒时限最后一轮命中返回 3。272 MiB 持续写入第 8,388,609 行第 5,503 列命中。两份超过 4 GiB 的样本各检查末尾 1,000 条，分别命中 3 行与 1 行，原始行号和末行状态正确。
+
 ## 2026-12-29 — 按监控标签选择随会话恢复提醒，预设更新时保护正在运行的条件
 
 **Files:** `app/frontend/src/{alert-binding,alert-id,alert-preset-dialog,alert-presets,alert-view,alert-view.test,main,session,session.test,statusbar,statusbar.test,tabs,tabs.test}.ts`、`README.md`、`docs/features.md`。

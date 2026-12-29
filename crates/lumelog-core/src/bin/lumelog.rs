@@ -11,13 +11,14 @@
 //! lumelog diff   --file PATH --against PATH [--head N] [--out PATH] [--check]
 //! lumelog fields --file PATH [--input auto|jsonl|logfmt|text|regex] [--pattern RE] [--field KEY]... [--out PATH]
 //! lumelog issues --file PATH [--min-level warn|error|fatal] [--group message|exact|fold] [--top N]
+//! lumelog watch  --file PATH [--tail N | --all] [--pattern STR | --min-level warn|error|fatal]
 //! lumelog table  --file PATH [--where 2:ge:10] [--sort 2] [--head N] [--out PATH]
 //! lumelog save   --file PATH [--encoding LABEL] [--eol LF|CRLF] [--out PATH]   (new text on stdin)
 //! ```
 //!
 //! `open` prints a single JSON summary object. `search` prints newline-delimited
 //! JSON (one object per hit, then a stats object). Exit codes: `0` ok, `1` a
-//! runtime/engine error, `2` a usage error, `3` differences with `diff --check`.
+//! runtime/engine error, `2` a usage error, `3` differences with `diff --check` or matches with `watch --check`.
 
 #[path = "lumelog/diff.rs"]
 mod diff;
@@ -29,6 +30,8 @@ mod filter;
 mod issues;
 #[path = "lumelog/find.rs"]
 mod find;
+#[path = "lumelog/watch.rs"]
+mod watch;
 #[path = "lumelog/table.rs"]
 mod table;
 #[path = "lumelog/output.rs"]
@@ -45,7 +48,7 @@ use lumelog_core::search::{search_stream_capped, Match, Mode, SearchQuery};
 
 use lumelog_core::doc::file::MAX_DOCUMENT_BYTES as SIZE_LIMIT;
 
-const USAGE: &str = "usage: lumelog <open|search|filter|diff|fields|issues|table|save> --file PATH [options]\n\
+const USAGE: &str = "usage: lumelog <open|search|filter|diff|fields|issues|watch|table|save> --file PATH [options]\n\
        lumelog find --dir PATH --pattern STR [--regex] [--ignore-case] [--word] [--encoding LABEL]\n\
               [--include GLOB]... [--exclude GLOB]... [--no-recursive] [--hidden-dirs] [--max N] [--max-mib N]\n\
               JSONL, first hit per line, 1-based lines and UTF-16 columns. Default cap 10000 lines.\n\
@@ -73,6 +76,11 @@ const USAGE: &str = "usage: lumelog <open|search|filter|diff|fields|issues|table
               [filter conditions, line and time bounds] [--out report.csv [--overwrite]]\n\
               JSONL groups by frequency and final counts. Default top 50, --top 0 for counts only.\n\
               Message ignores leading timestamps. Fold also merges varying sequence, request and timing fields.\n\
+       watch  [--encoding LABEL] [--pattern STR [--regex] [--ignore-case] [--word] | --min-level warn|error|fatal]\n\
+              [--tail N | --all] [--max N] [--check] [--once | --wait] [--interval-ms N] [--idle-ms N] [--timeout-ms N]\n\
+              Follow new complete lines, default level error. JSONL ready, match, rotation and status events.\n\
+              --once scans existing records including an unfinished last line. --wait also retries an absent input.\n\
+              --interval-ms defaults to 500. --max stops at N matches. --check exits 3 if matches were found.\n\
        table  [--encoding LABEL] [--delimiter auto|comma|tab|semicolon|pipe|CHAR] [--skip N] [--no-header]\n\
               [--where COLUMN:OP:VALUE]... [--ignore-case] [--sort COLUMN [--desc] [--text-sort]]\n\
               [--head N] [--columns 3,1] [--out PATH [--format csv|tsv] [--line-numbers] [--no-bom] [--overwrite]]\n\
@@ -80,7 +88,7 @@ const USAGE: &str = "usage: lumelog <open|search|filter|diff|fields|issues|table
               Operators: contains, excludes, equals, regex, not-regex, empty, nonempty, lt, le, gt, ge, eq (numeric).\n\
               Prints JSON counts. --head previews JSON rows. --out exports every matching record.\n\
        save   [--encoding LABEL] [--eol LF|CRLF] [--out PATH]   (reads new text from stdin)\n\
-       --max 0 counts matches without printing them. --tail ignores a trailing line terminator.\n\
+       search --max 0 counts matches without printing them. --tail ignores a trailing line terminator.\n\
        Use --pattern=-text or --include=-text for a leading dash. Search byte offsets start at 0.\n\
        Use -h or --help for help. Exit status: 0 success, 1 file/engine error, 2 usage error.\n";
 
@@ -91,6 +99,7 @@ enum CliError {
     Usage(String),
     Engine(CoreError),
     Differences,
+    Matched,
 }
 
 impl From<CoreError> for CliError {
@@ -132,6 +141,7 @@ impl Args {
             "filter" => filter::OPTIONS,
             "find" => find::OPTIONS,
             "issues" => issues::OPTIONS,
+            "watch" => watch::OPTIONS,
             "table" => table::OPTIONS,
             "open" => &["file", "encoding", "line-count", "head", "tail"],
             "search" => &[
@@ -157,7 +167,7 @@ impl Args {
             }
             let switch = matches!(key.as_str(), "line-count" | "regex" | "ignore-case" | "stdin" | "any" | "keep-untimed" | "overwrite"
                 | "strict" | "errors-only" | "no-header" | "desc" | "text-sort" | "line-numbers" | "no-bom" | "word" | "no-recursive" | "hidden-dirs"
-                | "check" | "ignore-space");
+                | "check" | "ignore-space" | "once" | "wait" | "all");
             if switch && value.is_some() {
                 return Err(format!("--{key} does not take a value"));
             }
@@ -179,7 +189,7 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
     if matches!(argv[0].as_str(), "help" | "-h" | "--help")
-        || (matches!(argv[0].as_str(), "open" | "search" | "find" | "filter" | "diff" | "fields" | "issues" | "table" | "save")
+        || (matches!(argv[0].as_str(), "open" | "search" | "find" | "filter" | "diff" | "fields" | "issues" | "watch" | "table" | "save")
             && argv[1..].iter().any(|s| matches!(s.as_str(), "-h" | "--help")))
     {
         print!("{USAGE}");
@@ -206,6 +216,7 @@ fn main() -> ExitCode {
         "filter" => filter::run(&args, &mut lock),
         "find" => find::run(&args, &mut lock),
         "issues" => issues::run(&args, &mut lock),
+        "watch" => watch::run(&args, &mut lock),
         "table" => table::run(&args, &mut lock),
         "save" => cmd_save(&args, &mut lock),
         other => {
@@ -215,7 +226,7 @@ fn main() -> ExitCode {
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
-        Err(CliError::Differences) => ExitCode::from(3),
+        Err(CliError::Differences | CliError::Matched) => ExitCode::from(3),
         Err(CliError::Usage(msg)) => {
             eprintln!("lumelog: {msg}\n{USAGE}");
             ExitCode::from(2)
