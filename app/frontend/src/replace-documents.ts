@@ -1,5 +1,5 @@
 import { saveDecision } from "./save-dialog";
-import type { DocumentPlan, ReplaceTarget, ReviewedDocument } from "./replace-batch";
+import type { DocumentPlan, HistoryReview, ReplaceTarget, ReviewedDocument } from "./replace-batch";
 
 interface Item {
   root: HTMLElement;
@@ -154,22 +154,43 @@ export class ReplaceDocuments {
   }
 }
 
-export function confirmBatch(items: ReviewedDocument[]): Promise<"apply" | "cancel"> {
+interface ReviewRow { title: string; count?: number; reason?: string }
+
+function confirmationList(rows: ReviewRow[]): HTMLElement {
   const files = document.createElement("ul");
   files.id = "rp-confirm-files";
   files.tabIndex = 0;
-  let count = 0;
-  for (const { target, changes } of items) {
+  for (const { title, count, reason } of rows) {
     const row = document.createElement("li");
     const name = document.createElement("bdi");
-    name.textContent = target.title;
+    name.textContent = title;
     const total = document.createElement("strong");
-    total.textContent = changes.length.toLocaleString() + " 处";
+    if (reason) row.className = "skipped";
+    total.textContent = reason ? "跳过 · " + reason : count!.toLocaleString() + " 处";
     row.append(name, total);
     files.append(row);
-    count += changes.length;
   }
+  return files;
+}
+
+export function confirmBatch(items: ReviewedDocument[]): Promise<"apply" | "cancel"> {
+  const files = confirmationList(items.map(({ target, changes }) => ({ title: target.title, count: changes.length })));
+  const count = items.reduce((n, { changes }) => n + changes.length, 0);
   return saveDecision("rp-confirm", `替换 ${items.length} 份文档中的 ${count.toLocaleString()} 处？`,
     "更改仅应用到编辑器。各标签可单独撤销，保存时才写入文件。",
     [{ id: "cancel", label: "返回核对" }, { id: "apply", label: "确认替换" }], "cancel", files);
+}
+
+export function confirmHistory({ direction, items, skipped }: HistoryReview): Promise<"apply" | "cancel"> {
+  const action = direction === "undo" ? "撤销" : "重做";
+  const count = items.reduce((n, item) => n + item.entry.count, 0);
+  const files = confirmationList([
+    ...items.map(({ target, entry }) => ({ title: target.title, count: entry.count })), ...skipped,
+  ]);
+  if (!items.length) return saveDecision("rp-confirm", `没有可${action}的多文档替换`,
+    "只处理下一条编辑记录与上次多文档替换相符的标签。", [{ id: "cancel", label: "关闭" }], "cancel", files);
+  const note = skipped.length ? `将跳过 ${skipped.length} 份文档。` : "";
+  return saveDecision("rp-confirm", `${action} ${items.length} 份文档中的 ${count.toLocaleString()} 处替换？`,
+    note + "仅修改编辑器。已保存的文件需要再次保存才会写入磁盘。",
+    [{ id: "cancel", label: "取消" }, { id: "apply", label: `确认${action}` }], "cancel", files);
 }

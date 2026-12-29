@@ -212,6 +212,11 @@
 }
 #rp-confirm-files li + li { border-top: 1px solid var(--border); }
 #rp-confirm-files bdi { overflow-wrap: anywhere; }
+#rp-confirm-files .skipped { color: color-mix(in srgb, var(--fg) 45%, var(--muted)); }
+#rp-confirm-files .skipped strong { font: 12px/1.5 var(--font-ui); }
+@media (max-width: 540px) {
+  #rp-confirm-files .skipped { grid-template-columns: minmax(0, 1fr); gap: 3px; }
+}
 @media (max-width: 760px) {
   .rp-multi .rp-layout { flex-direction: column; flex-basis: 294px; }
   .rp-documents { flex: 0 0 132px; border-right: none; }

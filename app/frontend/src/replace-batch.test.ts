@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { EditorState, type Extension } from "@codemirror/state";
+import { EditorState, Transaction, type Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { history, undo } from "@codemirror/commands";
 import { replaceJob } from "./replace-job";
 import { MAX_CHANGES, MAX_INSERT, reviewReplacements, type ReplaceOptions } from "./replacetools";
-import { applyBatch, checkedDocuments, planBatch, type ReplaceTarget } from "./replace-batch";
+import { applyBatch, applyHistory, checkedDocuments, planBatch, reviewHistory, type ReplaceTarget } from "./replace-batch";
+import { replaceHistory } from "./replace-effect";
+import { confirmHistory } from "./replace-documents";
 
 vi.mock("./replace-job", () => ({ replaceJob: vi.fn() }));
 const views: EditorView[] = [];
@@ -13,7 +15,7 @@ const options: ReplaceOptions = { find: "A", mode: "literal", caseSensitive: tru
 const plan = (targets: ReplaceTarget[], opts = options, signal = new AbortController().signal) =>
   planBatch(targets, opts, signal, vi.fn());
 function target(text = "AB", extra: Extension = []): ReplaceTarget {
-  const state = EditorState.create({ doc: text, extensions: [history(), extra] });
+  const state = EditorState.create({ doc: text, extensions: [history(), replaceHistory, extra] });
   const view = new EditorView({ state });
   const id = views.push(view);
   return { id, name: "a.txt", title: `/dir${id}/a.txt`, dirty: false, view, current: () => true, activate: vi.fn() };
@@ -111,5 +113,95 @@ describe("reviewing changes across editors", () => {
     });
     expect(() => applyBatch(items)).toThrow(/核对.*dir1/);
     expect([a, b].map(text)).toEqual(["!🚗B", "AB"]);
+  });
+});
+
+describe("undo and redo the last replacement batch", () => {
+  it("replays the exact events, preserving earlier edits and ignoring selection moves", async () => {
+    const a = target(), b = target("AAA");
+    a.view.dispatch({ changes: { from: 0, insert: "edit " }, userEvent: "input.type" });
+    const receipt = applyBatch(checkedDocuments(await plan([a, b])));
+    expect(receipt.map(e => e.count)).toEqual([1, 3]);
+    expect(Object.keys(receipt[0]).sort()).toEqual(["count", "id", "mark", "title"]);
+    b.view.dispatch({ selection: { anchor: 2 } });
+    for (let i = 0; i < 3; i++) {
+      const review = reviewHistory(receipt, [b, a], "undo");
+      expect(review.skipped).toEqual([]);
+      expect([a, b].map(text)).toEqual(["edit 🚗B", "🚗🚗🚗"]);
+      applyHistory(review);
+      expect([a, b].map(text)).toEqual(["edit AB", "AAA"]);
+      applyHistory(reviewHistory(receipt, [a, b], "redo"));
+    }
+    expect(undo(a.view)).toBe(true);
+    expect(text(a)).toBe("edit AB");
+    expect(undo(a.view)).toBe(true);
+    expect(text(a)).toBe("AB");
+  });
+
+  it("skips unavailable, individually undone, remapped and newly edited tabs, including identical text", async () => {
+    const a = target(), b = target(), c = target(), d = target(), e = target(), f = target();
+    const receipt = applyBatch(checkedDocuments(await plan([a, b, c, d, e, f])));
+    b.view.dispatch({ changes: { from: 0, to: 2, insert: "🚗" }, userEvent: "input.type" });
+    expect(undo(c.view)).toBe(true);
+    d.view.dispatch({ changes: { from: 0, insert: "prefix" }, annotations: Transaction.addToHistory.of(false) });
+    e.current = () => false;
+    const review = reviewHistory(receipt, [a, b, c, d, e], "undo");
+    expect(review.items.map(i => i.entry.id)).toEqual([a.id]);
+    expect(review.skipped.map(s => s.reason)).toEqual([
+      "有其他编辑或记录已变", "已撤销", "有其他编辑或记录已变", "标签已关闭、只读或忙碌", "标签已关闭、只读或忙碌",
+    ]);
+    applyHistory(review);
+    expect([a, b, c, d, e, f].map(text)).toEqual(["AB", "🚗B", "AB", "prefix🚗B", "🚗B", "🚗B"]);
+    expect(reviewHistory(receipt, [a, b, c, d, e, f], "redo").items.map(i => i.entry.id)).toEqual([a.id, c.id]);
+    const copy = target();
+    copy.id = a.id;
+    applyBatch(checkedDocuments(await plan([copy])));
+    expect(reviewHistory(receipt, [copy], "undo").items).toHaveLength(0);
+  });
+
+  it("prevents committing a confirmation once another edit has landed", async () => {
+    const a = target(), b = target();
+    const receipt = applyBatch(checkedDocuments(await plan([a, b])));
+    const review = reviewHistory(receipt, [a, b], "undo");
+    b.view.dispatch({ changes: { from: 0, insert: "new " } });
+    expect(() => applyHistory(review)).toThrow(/dir2/);
+    expect([a, b].map(text)).toEqual(["🚗B", "new 🚗B"]);
+    expect(undo(b.view)).toBe(true);
+    applyHistory(reviewHistory(receipt, [a, b], "undo"));
+    expect([a, b].map(text)).toEqual(["AB", "AB"]);
+    b.view.dispatch({ changes: { from: 0, insert: "branch" } });
+    applyHistory(reviewHistory(receipt, [a, b], "redo"));
+    expect([a, b].map(text)).toEqual(["🚗B", "branchAB"]);
+  });
+
+  it("rolls back partial undo and partial redo with the opposite history command", async () => {
+    const a = target(), b = target();
+    const receipt = applyBatch(checkedDocuments(await plan([a, b])));
+    for (const direction of ["undo", "redo"] as const) {
+      const before = [a, b].map(text);
+      const spy = vi.spyOn(b.view, "dispatch").mockImplementationOnce(() => { throw new Error("failed"); });
+      expect(() => applyHistory(reviewHistory(receipt, [a, b], direction))).toThrow("failed");
+      expect([a, b].map(text)).toEqual(before);
+      spy.mockRestore();
+      applyHistory(reviewHistory(receipt, [a, b], direction));
+      expect([a, b].map(text)).toEqual(Array(2).fill(direction === "undo" ? "AB" : "🚗B"));
+    }
+  });
+
+  it("lists skipped paths, defaults to cancel and gives no apply option with nothing eligible", async () => {
+    const a = target(), b = target();
+    const receipt = applyBatch(checkedDocuments(await plan([a, b])));
+    const check = confirmHistory(reviewHistory(receipt, [a], "undo"));
+    expect(document.querySelector("#rp-confirm-files .skipped")?.textContent).toContain(b.title);
+    expect(document.querySelector("#save-decision-title")?.textContent).toContain("撤销 1 份文档中的 1 处");
+    expect((document.activeElement as HTMLElement).dataset.choice).toBe("cancel");
+    (document.activeElement as HTMLElement).click();
+    expect(await check).toBe("cancel");
+    const none = confirmHistory(reviewHistory(receipt, [a, b], "redo"));
+    expect(document.querySelector(".rp-confirm [data-choice=apply]")).toBeNull();
+    expect(document.querySelectorAll(".rp-confirm .skipped")).toHaveLength(2);
+    (document.activeElement as HTMLElement).click();
+    expect(await none).toBe("cancel");
+    expect([a, b].map(text)).toEqual(["🚗B", "🚗B"]);
   });
 });

@@ -4021,6 +4021,25 @@ async function openCompare(other?: number, inspectDisk?: number): Promise<void> 
 }
 
 let replaceDialog: import("./replace-view").ReplaceDialog | undefined;
+let lastReplacement: import("./replace-batch").BatchReceipt | undefined;
+
+async function replayReplacement(direction: import("./replace-batch").HistoryDirection): Promise<void> {
+  const receipt = lastReplacement;
+  if (!receipt) { toastMsg("本次打开软件后还没有执行多文档替换"); return; }
+  try {
+    const [{ reviewHistory, applyHistory }, { confirmHistory }] = await Promise.all([
+      import("./replace-batch"), import("./replace-documents"),
+    ]);
+    if (document.querySelector("dialog[open]") || lastReplacement !== receipt) return;
+    const review = reviewHistory(receipt, replacementTargets(), direction);
+    const result = await confirmHistory(review);
+    if (result !== "apply" || lastReplacement !== receipt) return;
+    applyHistory(review);
+    const action = direction === "undo" ? "撤销" : "重做";
+    const skipped = review.skipped.length ? `，已跳过 ${review.skipped.length} 份` : "";
+    toastMsg(`已${action} ${review.items.length} 份文档的替换${skipped}，未写入磁盘`);
+  } catch (e) { reportError(e); }
+}
 
 function replacementTargets(): import("./replace-batch").ReplaceTarget[] {
   const result: import("./replace-batch").ReplaceTarget[] = [];
@@ -4067,7 +4086,7 @@ async function openReplacePreview(seed?: import("./editor-find").FindPreview, mu
     }
     replaceDialog = new ReplaceDialog({
       id, view, name: basenameOf(state.path), valid, notify: toastMsg, create: newDraft,
-      targets: replacementTargets, multiple,
+      targets: replacementTargets, multiple, applied: receipt => { lastReplacement = receipt; },
       closed: () => { replaceDialog = undefined; },
     }, initial?.options, initial?.scope);
   } catch (e) { reportError(e); }
@@ -6217,6 +6236,8 @@ const ACTION_DEFS: ActionDef[] = [
   { id: "query", title: "行过滤 / 高亮命中…", run: () => openQueryPanel() },
   { id: "replace-preview", title: "查找并替换（预览）…", run: () => void openReplacePreview() },
   { id: "replace-tabs", title: "在多个文档中替换（预览）…", run: () => void openReplacePreview(undefined, true) },
+  { id: "replace-undo", title: "撤销上次多文档替换…", run: () => void replayReplacement("undo") },
+  { id: "replace-redo", title: "重做上次多文档替换…", run: () => void replayReplacement("redo") },
   { id: "compare", title: "文件对比：并排查看差异…", run: () => void openCompare() },
   { id: "fif", title: "在文件中查找…", run: () => openFindInFiles() },
   { id: "fif-tabs", title: "在已打开文档中查找…", run: () => openFindInFiles(undefined, true) },
@@ -6739,6 +6760,7 @@ function registerShortcuts(): void {
     else if (action === "query") openQueryPanel();
     else if (action === "replace-preview") void openReplacePreview();
     else if (action === "replace-tabs") void openReplacePreview(undefined, true);
+    else if (action === "replace-undo" || action === "replace-redo") void replayReplacement(action === "replace-undo" ? "undo" : "redo");
     else if (action === "compare") void openCompare();
     else if (action === "quick-open") void quickOpen();
     else if (action === "reopen") void reopenTab();

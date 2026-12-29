@@ -1,6 +1,7 @@
-import { isolateHistory, undo } from "@codemirror/commands";
+import { isolateHistory, redo, undo } from "@codemirror/commands";
 import { EditorView } from "@codemirror/view";
-import type { Text, Transaction } from "@codemirror/state";
+import { Transaction, type Text } from "@codemirror/state";
+import { replaceMark } from "./replace-effect";
 import { MAX_CHANGES, MAX_INSERT, type ReplaceOptions, type ReplacePlan, type Replacement } from "./replacetools";
 import { replaceJob } from "./replace-job";
 
@@ -89,7 +90,7 @@ export function checkedDocuments(plans: DocumentPlan[]): ReviewedDocument[] {
 
 /** Build and check every transaction before the first write. Dispatch in
  * one synchronous step. Undo only our own confirmed changes on failure. */
-export function applyBatch(items: ReviewedDocument[]): void {
+export function applyBatch(items: ReviewedDocument[]): BatchReceipt {
   requireUnique(items.map(i => i.target));
   const prepared = items.map(item => {
     ready(item);
@@ -103,13 +104,33 @@ export function applyBatch(items: ReviewedDocument[]): void {
       end = change.to;
     }
     const expected = state.changes(changes);
-    const tr = state.update({ changes: expected, annotations: isolateHistory.of("full"), userEvent: "input.replace.all" });
-    if (!tr.docChanged || (tr.changes !== expected && !tr.newDoc.eq(expected.apply(doc)))) {
+    const mark = Symbol();
+    const tr = state.update({ changes: expected, annotations: isolateHistory.of("full"),
+      effects: replaceMark.of(mark), userEvent: "input.replace.all" });
+    if (!tr.docChanged || tr.annotation(Transaction.addToHistory) === false ||
+        !tr.effects.some(e => e.is(replaceMark) && e.value === mark) ||
+        (tr.changes !== expected && !tr.newDoc.eq(expected.apply(doc)))) {
       throw new Error(`${target.title} 拒绝了改动，请重新预览`);
     }
-    return { item, tr };
+    const entry = { id: target.id, title: target.title, count: changes.length, mark };
+    return { item, tr, entry };
   });
-  const applied: typeof prepared = [];
+  commit(prepared, "undo");
+  return prepared.map(step => step.entry);
+}
+
+type Source = Pick<ReviewedDocument, "target" | "doc">;
+interface Prepared { item: Source; tr: Transaction }
+
+function historyEvent(view: EditorView, direction: HistoryDirection): Transaction | undefined {
+  let result: Transaction | undefined;
+  const command = direction === "undo" ? undo : redo;
+  command({ state: view.state, dispatch: action => { result = action; } });
+  return result;
+}
+
+function commit(prepared: Prepared[], rollbackDirection: HistoryDirection): void {
+  const applied: Prepared[] = [];
   try {
     for (const step of prepared) {
       const { item, tr } = step;
@@ -118,7 +139,7 @@ export function applyBatch(items: ReviewedDocument[]): void {
       if (view.state !== tr.startState) throw new Error(`${title} 已变化，请重新预览`);
       applied.push(step);
       view.dispatch(tr);
-      if (view.state.doc !== tr.newDoc) throw new Error(`未能完成对 ${title} 的替换`);
+      if (view.state.doc !== tr.newDoc) throw new Error(`未能完成对 ${title} 的操作`);
     }
   } catch (error) {
     const unreverted = [];
@@ -127,8 +148,7 @@ export function applyBatch(items: ReviewedDocument[]): void {
       if (view.state.doc === item.doc) continue;
       try {
         if (view.state.doc === tr.newDoc) {
-          let rollback: Transaction | undefined;
-          undo({ state: view.state, dispatch: action => { rollback = action; } });
+          const rollback = historyEvent(view, rollbackDirection);
           if (rollback && rollback.newDoc.eq(item.doc) && rollback.startState === view.state) {
             view.dispatch(rollback);
             if (view.state.doc === rollback.newDoc) continue;
@@ -137,7 +157,58 @@ export function applyBatch(items: ReviewedDocument[]): void {
       } catch { /* Report every target we could not restore below. */ }
       unreverted.push(title);
     }
-    if (unreverted.length) throw new Error("替换中断，请核对以下文档的改动，未自动保存。" + unreverted.join("、"));
+    if (unreverted.length) throw new Error("操作中断，请核对以下文档的改动，未自动保存。" + unreverted.join("、"));
     throw error;
   }
+}
+
+/** Retain identifiers only. Closed editors and their document text are
+ * never kept alive by the last batch. */
+interface Entry { id: number; title: string; count: number; mark: symbol }
+export type BatchReceipt = readonly Entry[];
+export type HistoryDirection = "undo" | "redo";
+interface HistoryItem extends Source { entry: Entry }
+export interface HistoryReview {
+  direction: HistoryDirection;
+  items: HistoryItem[];
+  skipped: { title: string; reason: string }[];
+}
+
+function markedEvent(view: EditorView, entry: Entry, direction: HistoryDirection): Transaction | undefined {
+  const event = historyEvent(view, direction);
+  if (event?.docChanged && event.effects.some(e => e.is(replaceMark) && e.value === entry.mark)) return event;
+}
+
+export function reviewHistory(
+  receipt: BatchReceipt, targets: ReplaceTarget[], direction: HistoryDirection,
+): HistoryReview {
+  const items: HistoryItem[] = [], skipped: HistoryReview["skipped"] = [];
+  const current = new Map(targets.map(target => [target.id, target]));
+  for (const entry of receipt) {
+    const target = current.get(entry.id);
+    const title = target?.title ?? entry.title;
+    if (!target || !target.current() || target.view.state.readOnly || !target.view.state.facet(EditorView.editable)) {
+      skipped.push({ title, reason: "标签已关闭、只读或忙碌" });
+    } else if (markedEvent(target.view, entry, direction)) {
+      items.push({ target, entry, doc: target.view.state.doc });
+    } else {
+      const opposite = markedEvent(target.view, entry, direction === "undo" ? "redo" : "undo");
+      const reason = opposite ? (direction === "undo" ? "已撤销" : "已应用") : "有其他编辑或记录已变";
+      skipped.push({ title, reason });
+    }
+  }
+  return { direction, items, skipped };
+}
+
+/** Re-check history after the confirmation dialog. A new edit, a manual
+ * undo, or a reload must not silently move us onto a different event. */
+export function applyHistory({ direction, items }: HistoryReview): void {
+  requireUnique(items.map(i => i.target));
+  const prepared = items.map(item => {
+    ready(item);
+    const tr = markedEvent(item.target.view, item.entry, direction);
+    if (!tr) throw new Error(`${item.target.title} 的编辑记录已变化，请重新核对`);
+    return { item, tr };
+  });
+  commit(prepared, direction === "undo" ? "redo" : "undo");
 }

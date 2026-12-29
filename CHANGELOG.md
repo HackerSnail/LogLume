@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-30 — 批量撤销和重做最近一次多文档替换，跳过独立编辑并保留磁盘版本
+
+**Files:** `app/frontend/src/{editor,replace-effect,replace-batch,replace-batch.test,replace-documents,replace-view,keymap,main}.ts`、`app/frontend/src/replace-view.css`、`app/src-tauri/src/menu.rs`、`README.md`、`docs/features.md`。
+**Why:** 替换后逐个标签按撤销容易漏项或撤掉其他编辑。为各文档的历史事件附带独立标记，菜单和命令面板可核对最后一批的可操作清单、路径及跳过原因。只处理下一条历史事件相符的标签，确认后再次预检，部分派发失败时按反方向核验并回退。本批仅记住标识、名称及计数，关闭的编辑器和原文不会被清单占用。
+**验证:** `npm --prefix app/frontend test -- src/replace-view.test.ts src/replace-batch.test.ts src/replacetools.test.ts src/text-job.test.ts src/editor-find.test.ts src/editor.test.ts src/save-dialog.test.ts src/save-flow.test.ts src/menu-contract.test.ts src/keymap.test.ts src/findtabs.test.ts src/virtualscroll.test.ts src/editorops.test.ts src/editortools.test.ts` 169 通过，`vitest run --maxWorkers=3 --minWorkers=1` 1117 通过，`npm --prefix app/frontend run build` 通过。`cargo test --locked --workspace` 985 通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings` 通过。Windows WebView2 4 份 6 处替换，一份保存、一份单独撤销、一份追加文字。再批量撤销仅操作 2 份 3 处，重做 3 份 5 处，检查追加文字和磁盘版本均保留。撤销后续输入再对 4 份全部撤销、重做成功。436 像素宽核对清单通过。
+
 ## 2026-12-30 — 跨可编辑标签预览并按文件或命中勾选替换，应用前核对完整路径
 
 **Files:** `app/frontend/src/{replace-batch,replace-batch.test,replace-documents,replace-list,replace-view,replace-view.test,replacetools,save-dialog,keymap,main}.ts`、`app/frontend/src/replace-view.css`、`app/src-tauri/src/menu.rs`、`README.md`、`docs/features.md`。

@@ -69,6 +69,7 @@ import {
   type LanguageSupport,
 } from "@codemirror/language";
 import { loadAllText, type DocInfo } from "./ipc";
+import { replaceHistory } from "./replace-effect";
 import { editorClipboardRows } from "./clipboard";
 import { editorNavigation, type EditorNavigation } from "./editor-navigation";
 import { BOOKMARKS_PER_DOC_MAX, cleanBookmarks } from "./bookmarks-store";
@@ -921,6 +922,7 @@ function buildState(
       highlightActiveLine(),
       history(),
       rowHistory,
+      replaceHistory,
       foldGutter(),
       drawSelection(),
       indentOnInput(),

@@ -1,7 +1,7 @@
 import type { Text } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { ReplaceList } from "./replace-list";
-import { applyBatch, checkedDocuments, planBatch, type DocumentPlan, type ReplaceTarget } from "./replace-batch";
+import { applyBatch, checkedDocuments, planBatch, type BatchReceipt, type DocumentPlan, type ReplaceTarget } from "./replace-batch";
 import { confirmBatch, ReplaceDocuments } from "./replace-documents";
 import { applyReviewed, changePreview, replaceJob, revealChange, selectionInputs } from "./replace-job";
 import type { ReplaceOptions, ReplacePlan } from "./replacetools";
@@ -15,6 +15,7 @@ interface Host {
   valid(): boolean;
   targets?(): ReplaceTarget[];
   multiple?: boolean;
+  applied?(receipt: BatchReceipt): void;
   closed(): void;
   create(text: string, name: string): Promise<boolean>;
   notify(message: string): void;
@@ -361,11 +362,12 @@ export class ReplaceDialog {
         if (choice !== "apply" || !this.valid() || documents !== this.documents || !this.plan ||
             this.signature !== this.formKey()) return;
         this.applying = true;
-        applyBatch(items);
+        const receipt = applyBatch(items);
+        this.host.applied?.(receipt);
         this.close();
         this.host.view.focus();
         const count = items.reduce((n, item) => n + item.changes.length, 0);
-        this.host.notify(`已替换 ${items.length} 份文档中的 ${count.toLocaleString()} 处，尚未写盘。各标签可单独撤销`);
+        this.host.notify(`已替换 ${items.length} 份文档中的 ${count.toLocaleString()} 处，尚未写盘。可在命令面板撤销上次多文档替换`);
       } catch (e) {
         if (this.root.isConnected) this.reset(e instanceof Error ? e.message : String(e), true);
       } finally {
