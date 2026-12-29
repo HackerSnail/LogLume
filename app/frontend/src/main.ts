@@ -3881,6 +3881,7 @@ function openFindInFiles(initial?: string, inTabs = false): void {
       create: newDraft,
       reveal: revealFileMatch,
       marks: resultBookmarkSource,
+      extract: resultTextSource,
       replace: async range => {
         await openReplacePreview({ options: range.options }, true, range);
         return !!replaceDialog;
@@ -3888,6 +3889,24 @@ function openFindInFiles(initial?: string, inTabs = false): void {
     });
     directorySearch.show(initial, inTabs ? "open" : undefined);
   }).catch(reportError);
+}
+
+function resultTextSource(tab: FifTab): import("./find-extract").ExtractSource | undefined {
+  const id = tab.docId;
+  const state = docStates.get(id);
+  if (!state || !currentSearchTab(tab)) return;
+  const editor = editors.get(id);
+  const doc = editor?.view.state.doc;
+  const list = lists.get(id);
+  if (!doc && (!list || indexing.has(id) || state.partialIndex)) return;
+  const total = doc ? doc.lines - Number(!doc.line(doc.lines).length) : tab.prefix?.records ?? state.totalLines;
+  return {
+    doc, total,
+    current: () => docStates.get(id) === state && currentSearchTab(tab) &&
+      !watchReloading.has(id) && !switchingEncoding.has(id) &&
+      (doc ? editors.get(id) === editor && editor?.view.state.doc === doc
+        : lists.get(id) === list && (!!tab.prefix || state.revision === tab.revision)),
+  };
 }
 
 function resultBookmarkSource(tab: FifTab): import("./find-result-marks").MarkSource | undefined {

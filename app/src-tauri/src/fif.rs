@@ -4,6 +4,7 @@
 use crate::dto::IpcError;
 use crate::input::LineInput;
 use crate::state::AppDocs;
+use lumelog_core::doc::RecordPrefix;
 use lumelog_core::encoding::EncodingLabel;
 use lumelog_core::error::CoreError;
 use lumelog_core::fif::{scan, Event, FifHit, FifMatcher, FifStats, Masks, OpenDocument, Options};
@@ -34,7 +35,10 @@ fn source_error(reason: impl Into<String>) -> IpcError {
 }
 
 impl Document {
-    fn source(self, docs: &AppDocs) -> Result<(String, OpenDocument), IpcError> {
+    fn source(
+        self,
+        docs: &AppDocs,
+    ) -> Result<(String, OpenDocument, Option<RecordPrefix>), IpcError> {
         if self.name.is_empty() {
             return Err(invalid("缺少文档名称"));
         }
@@ -53,7 +57,15 @@ impl Document {
             None => OpenDocument::capture(&doc)
                 .map_err(|e| source_error(format!("无法读取原文，{e}")))?,
         };
-        Ok((self.name, source))
+        // Keep the exact indexed byte boundary for extracting a search
+        // result after a monitored file has grown, including its last row.
+        let prefix = if matches!(source, OpenDocument::File(_)) && doc.index_done() {
+            let prefix = doc.record_prefix();
+            prefix.matches(&doc).then_some(prefix)
+        } else {
+            None
+        };
+        Ok((self.name, source, prefix))
     }
 }
 
@@ -156,6 +168,8 @@ pub struct Summary {
     truncated: bool,
     issues: Vec<String>,
     batches: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prefix: Option<RecordPrefix>,
 }
 
 fn invalid(message: impl Into<String>) -> IpcError {
@@ -250,12 +264,14 @@ impl Request {
             Ok(())
         };
         let stopped = || cancel.load(Ordering::Relaxed);
+        let mut prefix = None;
         let s = if let Some((docs, requested)) = document {
             if !self.root.is_empty() || self.encoding.is_some() {
                 return Err(invalid("查找已打开文档时使用当前编码，无需目录"));
             }
             let probe = requested.probe;
-            let (name, source) = requested.source(docs)?;
+            let (name, source, original) = requested.source(docs)?;
+            prefix = original;
             source
                 .scan(&name, &matcher, &options, probe, events, stopped)
                 .map_err(|e| source_error(format!("文档读取失败或已变化，{e}")))?
@@ -278,6 +294,7 @@ impl Request {
             truncated: s.truncated,
             issues,
             batches: batch.sequence,
+            prefix: prefix.filter(|_| batch.sequence != 0),
         })
     }
 }
@@ -460,6 +477,7 @@ mod tests {
         let (stats, rows) = run(&req, make(Some("DTC edited\n".repeat(577)))).unwrap();
         assert_eq!((stats.files, stats.hits, stats.batches), (1, 577, 4));
         assert!(rows.iter().all(|row| row == "DTC edited"));
+        assert!(stats.prefix.is_none());
         assert_eq!(run(&req, make(None)).unwrap().1, ["DTC disk"]);
         assert_eq!(run(&req, make(Some(String::new()))).unwrap().0.hits, 0);
         let mut stale = make(None);
@@ -474,6 +492,58 @@ mod tests {
         req.root = tmp.path().display().to_string();
         assert_eq!(run(&req, make(None)).unwrap_err().code, "invalid_argument");
         assert_eq!(fs::read_to_string(&path).unwrap(), "DTC disk\n");
+    }
+
+    #[test]
+    fn open_results_capture_only_the_searched_prefix_including_the_last_unterminated_line() {
+        use lumelog_core::doc::DocFile;
+        use std::io::Write;
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("growing.log");
+        fs::write(&path, "begin\nDTC first\nDTC partial").unwrap();
+        let docs = AppDocs::default();
+        let file = DocFile::open(&path, u64::MAX).unwrap();
+        let revision = file.revision();
+        let id = docs.insert(file);
+        let input = || Document {
+            doc_id: id,
+            probe: false,
+            name: "growing.log".into(),
+            input: LineInput {
+                revision,
+                encoding: "UTF-8".into(),
+                text: None,
+            },
+        };
+        let mut req = request(Path::new(""));
+        let run = |r: &Request| {
+            r.run(
+                Some((&docs, input())),
+                1,
+                &AtomicBool::new(false),
+                |_| Ok(()),
+                |_| Ok(()),
+            )
+            .unwrap()
+        };
+        let prefix = run(&req).prefix.unwrap();
+        assert_eq!(prefix.records, 3);
+        req.max_hits = 0;
+        assert!(run(&req).prefix.is_none());
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(b" completed\nDTC next\n")
+            .unwrap();
+        let doc = docs.get(id).unwrap();
+        let mut doc = doc.lock().unwrap();
+        doc.try_append().unwrap();
+        let mut selected = doc.select_record_prefix(&[[1, 2]], &prefix).unwrap();
+        assert_eq!(
+            selected.text(true, 1000).unwrap(),
+            "2\tDTC first\n3\tDTC partial"
+        );
     }
 
     #[test]

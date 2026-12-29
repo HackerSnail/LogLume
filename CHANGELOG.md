@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-30 — 提取跨标签结果完整原文和去重前后文，保留监控查找时的原末行
+
+**Files:** `app/frontend/src/{find-extract,find-extract-view,find-extract.test,findfiles,findtabs,findtabs.test,ipc,main}.ts`、`app/frontend/src/findfiles.css`、`app/src-tauri/src/fif.rs`、`README.md`、`docs/features.md`。
+**Why:** 清单预览可能截短长行，监控日志后来补写的内容也可能混进原结果。新增按文档勾选、完整原行号、标题、前后文合并、复制、新建文档和另存 UTF-8 文本。已建索引的磁盘查找返回可校验的读取边界，提取时排除后来追加的字节。编辑器读取未保存的快照。合计限制 16 MiB，取消、超限和来源变化时不发布部分结果。
+**验证:** `npm --prefix app/frontend test -- src/find-extract.test.ts src/find-result-marks.test.ts src/findfiles.test.ts src/find-lines.test.ts src/findtabs.test.ts src/ipc-doc.test.ts src/bookmark-model.test.ts src/bookmark-view.test.ts src/editor-find.test.ts src/save-dialog.test.ts src/monitor-poll.test.ts src/listview-dom.test.ts` 123 通过，`vitest run --maxWorkers=3 --minWorkers=1` 1135 通过，`npm --prefix app/frontend run build` 通过。`cargo test --locked --workspace` 986 通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings` 通过。`cargo test --locked -p lumelog-app --lib fif::` 6 通过。Windows WebView2 从 5 个标签查到 9 行，带前后文去重为 14 行，10 万字符长行完整，UTF-16 追加后仍保留原末行，GBK 和未保存草稿正确。实际另存 100,431 字节，单行新建文档、436 像素窗口通过。17 MiB 超限不覆盖既有文件，取消提取保留原复制文字。
+
 ## 2026-12-30 — 按跨标签查找结果批量添加和移除书签，保留其他行及未保存位置
 
 **Files:** `app/frontend/src/{find-result-marks,find-result-marks.test,findfiles,editor,main,save-dialog}.ts`、`app/frontend/src/findfiles.css`、`README.md`、`docs/features.md`。

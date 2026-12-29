@@ -1,6 +1,6 @@
-import { open } from "@tauri-apps/plugin-dialog";
+import { open, save } from "@tauri-apps/plugin-dialog";
 import { ENCODINGS } from "./encoding-menu";
-import { fifRun, IpcError, type FifHit, type FifRequest, type FifStats } from "./ipc";
+import { exportText, fifRun, IpcError, type FifHit, type FifRequest, type FifStats } from "./ipc";
 import { humanSize } from "./recovery";
 import { containingFolder, FindResults, formatHit } from "./findresults";
 import { inScope, scopeNames, searchTabs, type TabScope, type TabSearch } from "./findtabs";
@@ -11,6 +11,7 @@ interface Host {
   tabs?: TabSearch;
   replace?(range: FoundLines): Promise<boolean>;
   marks?: import("./find-result-marks").LookupMarks;
+  extract?: import("./find-extract").LookupSource;
   currentPath(): string;
   reveal(hit: FifHit): Promise<boolean>;
   create(text: string, name: string): Promise<boolean>;
@@ -110,6 +111,7 @@ export class FindFiles {
         <button data-act="path">复制路径</button>
         <button data-act="all" title="复制筛选后的全部结果，含文件名、行列和预览">复制清单</button>
         <button data-act="draft" title="把筛选后的结果清单放入新文档">新建清单</button>
+        <button data-act="extract" hidden>提取原文…</button>
         <button data-act="marks" hidden>结果行书签…</button>
         <button data-act="replace" hidden>在结果行中替换…</button>
         <button data-act="clear">清空结果</button>
@@ -142,6 +144,7 @@ export class FindFiles {
         case "clear": this.clear(); break;
         case "replace": void this.replaceRows(); break;
         case "marks": void this.markRows(); break;
+        case "extract": void this.extractRows(); break;
         case "prev": this.results.cycle(-1); break;
         case "next": this.results.cycle(1); break;
         case "open": void this.reveal(); break;
@@ -304,11 +307,14 @@ export class FindFiles {
   private syncRowActions(): void {
     const button = this.button("replace");
     const marks = this.button("marks");
+    const extract = this.button("extract");
+    extract.hidden = !this.host.extract || !this.lastScope;
     button.hidden = !this.host.replace || !this.lastScope || this.lastScope === "monitors";
     marks.hidden = !this.host.marks || !this.lastScope;
-    if (button.hidden && marks.hidden) return;
+    if (button.hidden && marks.hidden && extract.hidden) return;
     const changed = this.changed();
-    marks.disabled = button.disabled = !this.results.count || this.opening || !!this.task || changed;
+    extract.disabled = marks.disabled = button.disabled = !this.results.count || this.opening || !!this.task || changed;
+    extract.title = changed ? "查找条件已改动，请重新查找" : "提取完整命中行和前后文，可复制、新建文档或另存文本";
     marks.title = changed ? "查找条件已改动，请重新查找" : "对筛选后的有效结果行批量新增或移除书签";
     button.title = changed ? "查找条件已改动，请重新查找" : "只在筛选后的可编辑结果行内预览替换，跳过只读或过期标签";
   }
@@ -340,7 +346,7 @@ export class FindFiles {
       this.button(act).disabled = !r.count || this.opening || draft;
       this.button(act).title = draft ? "草稿尚无磁盘路径" : "复制完整路径";
     }
-    this.button("clear").disabled = !!this.task || !this.last;
+    this.button("clear").disabled = !!this.task || this.opening || !this.last;
     this.get(".ff-counter").textContent = `${count(r.position)} / ${count(r.count)}`;
   }
 
@@ -355,6 +361,67 @@ export class FindFiles {
     this.get("details").hidden = true;
     this.results.reset();
     this.status();
+  }
+
+  private async extractRows(): Promise<void> {
+    if (this.opening || this.task || !this.host.extract || !this.results.count || !this.lastScope || !this.last || this.changed()) return;
+    const cancel = this.button("cancel");
+    const form = this.get<HTMLFieldSetElement>("fieldset");
+    const narrow = this.input("narrow");
+    const status = this.get(".ff-status");
+    const info = this.get(".ff-scanning");
+    this.opening = true;
+    this.sync();
+    try {
+      const [{ chooseExtract }, { checkExtract, extractText }] = await Promise.all([
+        import("./find-extract-view"), import("./find-extract"),
+      ]);
+      if (!this.dialog.open || this.changed() || !this.last || !this.results.count) return;
+      const range = foundLines(this.results.filtered, this.last, this.partial);
+      const selection = await chooseExtract(range, this.host.extract);
+      if (!selection || !this.dialog.open) return;
+      const { groups, layout, action } = selection;
+      checkExtract(groups);
+      const name = "查找结果-原文.txt";
+      const path = action === "export" ? await save({ defaultPath: name }) : undefined;
+      if ((action === "export" && !path) || !this.dialog.open) return;
+      const task = this.task = new AbortController();
+      form.disabled = narrow.disabled = true;
+      cancel.disabled = cancel.hidden = false;
+      cancel.focus();
+      this.tell();
+      const text = await extractText(groups, layout, task.signal, (index, name) => {
+        status.textContent = `正在提取完整原文 · ${index + 1} / ${groups.length}`;
+        info.textContent = info.title = name;
+      });
+      if (!this.dialog.open || task.signal.aborted) return;
+      checkExtract(groups);
+      cancel.disabled = true;
+      status.textContent = "正在输出…";
+      const lines = count(groups.reduce((sum, g) => sum + g.range.count, 0));
+      if (action === "export" && path) {
+        await exportText(path, text);
+        this.tell(`已导出 ${lines} 行原文至 ${path}`);
+      } else if (action === "draft") {
+        if (await this.host.create(text, name)) this.hide();
+        else this.tell("未能新建文档，请重试", true);
+      } else {
+        await this.host.copy(text);
+        this.tell(`已复制 ${groups.length} 份文档的 ${lines} 行原文`);
+      }
+    } catch (e) {
+      if (e instanceof DOMException && e.name === "AbortError") this.tell("已停止提取，未输出内容");
+      else this.tell(message(e), true);
+    } finally {
+      this.task = undefined;
+      this.opening = false;
+      form.disabled = narrow.disabled = false;
+      cancel.hidden = true;
+      info.textContent = info.title = "";
+      this.results.refresh();
+      this.status();
+      if (this.dialog.open) this.button("extract").focus({ preventScroll: true });
+    }
   }
 
   private async markRows(): Promise<void> {
@@ -398,6 +465,7 @@ export class FindFiles {
   }
 
   private async share(kind: string): Promise<void> {
+    if (this.opening) return;
     const h = this.results.current;
     if (!h || (kind === "path" && h.tab?.kind === "draft")) return;
     try {

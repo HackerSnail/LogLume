@@ -2367,6 +2367,8 @@ export interface FifRow {
 /** Display and lifetime information only. Never retain an editor buffer
  * in result rows or a remembered query. */
 export interface FifTab {
+  /** Indexed disk boundary returned with an open-file search. */
+  prefix?: RecordPrefix;
   docId: number;
   position: number;
   name: string;
@@ -2396,6 +2398,7 @@ export interface FifProgress {
 }
 
 export interface FifStats {
+  prefix?: RecordPrefix;
   files: number;
   matchedFiles: number;
   skipped: number;

@@ -173,6 +173,11 @@ dialog.ff {
 .ff-hit mark:empty { border-left: 2px solid var(--accent); height: 14px; align-self: center; }
 .ff footer { padding: 10px 16px 12px; flex-wrap: wrap; }
 .ff footer span { margin-right: auto; }
+.ff footer:has([data-act=extract]:not([hidden])) span { display: none; }
+.ff footer [data-act=extract] { margin-left: auto; }
+@media (max-width: 760px) {
+  .ff footer [data-act=extract] { margin-left: 0; }
+}
 .ff-menu {
   position: absolute;
   background: var(--bg);
@@ -204,10 +209,10 @@ dialog.ff {
 
 .ff-mark-dialog .modal-3way-box { width: min(670px, 94vw); }
 .ff-mark-dialog button:disabled { opacity: .5; cursor: default; }
-#ff-marks { display: flex; flex-direction: column; gap: 9px; font-size: 13px; min-height: 148px; }
-#ff-marks .fm-tools, #ff-marks .fm-tools label { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-#ff-marks .fm-tools { justify-content: space-between; }
-#ff-marks select {
+:is(#ff-marks, #ff-extract) { display: flex; flex-direction: column; gap: 9px; font-size: 13px; min-height: 148px; }
+:is(#ff-marks, #ff-extract) .fm-tools, :is(#ff-marks, #ff-extract) .fm-tools label { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+:is(#ff-marks, #ff-extract) .fm-tools { justify-content: space-between; }
+:is(#ff-marks, #ff-extract) select {
   font: inherit;
   border: 1px solid var(--border);
   border-radius: var(--r-sm);
@@ -215,10 +220,10 @@ dialog.ff {
   color: inherit;
   background: var(--bg);
 }
-#ff-marks input { accent-color: var(--accent); margin: 0; width: 14px; height: 14px; }
-#ff-marks :is(select, input, .fm-list):focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
-#ff-marks .fm-list { overflow: auto; max-height: 43vh; min-height: 52px; border-block: 1px solid var(--border); }
-#ff-marks .fm-list label {
+:is(#ff-marks, #ff-extract) input[type=checkbox] { accent-color: var(--accent); margin: 0; width: 14px; height: 14px; }
+:is(#ff-marks, #ff-extract) :is(select, input, .fm-list):focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+:is(#ff-marks, #ff-extract) .fm-list { overflow: auto; max-height: 43vh; min-height: 52px; border-block: 1px solid var(--border); }
+:is(#ff-marks, #ff-extract) .fm-list label {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
   gap: 3px 10px;
@@ -226,9 +231,25 @@ dialog.ff {
   cursor: pointer;
   align-items: center;
 }
-#ff-marks .fm-list label:has(:disabled) { cursor: default; background: var(--bg-panel); }
-#ff-marks .fm-list label:has(:enabled):hover { background: var(--hover); }
-#ff-marks .fm-list label + label { border-top: 1px solid var(--border); }
-#ff-marks bdi { overflow-wrap: anywhere; font: 12px/1.5 var(--font-mono); }
-#ff-marks .fm-list span { grid-column: 2; font-size: 12px; color: color-mix(in srgb, var(--fg) 38%, var(--muted)); }
-#ff-marks .fm-summary { font-size: 12px; font-variant-numeric: tabular-nums; }
+:is(#ff-marks, #ff-extract) .fm-list label:has(:disabled) { cursor: default; background: var(--bg-panel); }
+:is(#ff-marks, #ff-extract) .fm-list label:has(:enabled):hover { background: var(--hover); }
+:is(#ff-marks, #ff-extract) .fm-list label + label { border-top: 1px solid var(--border); }
+:is(#ff-marks, #ff-extract) bdi { overflow-wrap: anywhere; font: 12px/1.5 var(--font-mono); }
+:is(#ff-marks, #ff-extract) .fm-list span { grid-column: 2; font-size: 12px; color: color-mix(in srgb, var(--fg) 38%, var(--muted)); }
+:is(#ff-marks, #ff-extract) .fm-summary { font-size: 12px; font-variant-numeric: tabular-nums; }
+
+#ff-extract input[type=number] {
+  width: 70px;
+  padding: 5px;
+  color: inherit;
+  background: var(--bg-input);
+  font: inherit;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+}
+#ff-extract .fm-tools span { font-size: 12px; color: color-mix(in srgb, var(--fg) 38%, var(--muted)); }
+#ff-extract .fm-summary.error { color: var(--danger); }
+@media (max-height: 510px) {
+  #ff-extract { flex: none; }
+  #ff-extract .fm-list { max-height: 24vh; }
+}

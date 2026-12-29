@@ -70,6 +70,18 @@ describe("search across open document snapshots", () => {
     expect(tick).toHaveBeenLastCalledWith(expect.objectContaining({ hits: 4, bytes: 276, files: 4 }));
   });
 
+  it("keeps disk boundaries per result tab and never attaches one to an editor payload", async () => {
+    const { publish, run } = setup();
+    const prefix = { origin: 7, revision: 2, records: 3, size: 146, head: [4], tail: null, digest: [1, 2] };
+    call.mockImplementation(async (_, d, send) => {
+      send(part());
+      return summary(1, { prefix: d.docId === 3 ? { ...prefix, revision: 4 } : prefix });
+    });
+    await run();
+    expect(publish.mock.calls.map(([b]) => b.files[0].tab.prefix)).toEqual([undefined, undefined, prefix, undefined]);
+    expect(docs[2].prefix).toBeUndefined();
+  });
+
   it("distinguishes an exact cap from a hit in another tab without accidentally enabling count-only", async () => {
     const { run, publish } = setup();
     const stats = await run(2);

@@ -89,8 +89,10 @@ export async function searchTabs(
       throw new Error("查找结果传输不完整，请重新查找");
     }
     if (probe && stats.hits) throw new Error("查找结果超过显示上限，请重新查找");
+    const prefix = input.text === null && stats.prefix?.revision === tab.revision ? stats.prefix : undefined;
+    const resultTab = { ...tab, prefix };
     for (const batch of batches) {
-      const files = batch.files.map(f => ({ ...f, tab, path: absolute, absolute, encoding: tab.encoding }));
+      const files = batch.files.map(f => ({ ...f, tab: resultTab, path: absolute, absolute, encoding: tab.encoding }));
       publish({ sequence: totals.batches++, files });
     }
     for (const key of fields) totals[key] += stats[key];
