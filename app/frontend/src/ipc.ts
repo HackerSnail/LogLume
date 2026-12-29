@@ -1893,6 +1893,7 @@ export function keymapReset(): Promise<void> {
 
 /** Result of a tail poll; `rotated` means reopen with `docReload`. */
 export interface TailAppend {
+  encoding: string;
   canEdit: boolean;
   revision: number;
   rotated: boolean;

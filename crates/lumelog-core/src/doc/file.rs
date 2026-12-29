@@ -35,6 +35,7 @@ pub struct DocFile {
     path: PathBuf,
     index: LineIndex,
     label: EncodingLabel,
+    explicit_encoding: bool,
     bom_len: usize,
     eol_style: EolStyle,
     mtime: SystemTime,
@@ -160,6 +161,7 @@ impl DocFile {
             path: path.to_path_buf(),
             index: LineIndex::empty(),
             label,
+            explicit_encoding: false,
             bom_len: encoding::leading_bom_len(label, &head),
             eol_style,
             mtime,
@@ -304,7 +306,14 @@ impl DocFile {
             return Ok(AppendOutcome::Rotated);
         }
         // Compare only the *old* prefix, then enlarge it for the next poll.
-        let head = read_at(&mut probe, 0, new_size.min(512) as usize)?;
+        // The first write may contain only part of a BOM or one byte
+        // of a multi-byte character. Revisit the original guess only while
+        // there is no completed row, no BOM, and no explicit user choice.
+        let detect = new_size > self.size && self.size < 512 && self.line_count() == 1
+            && !self.explicit_encoding && self.bom_len == 0
+            && !matches!(self.label, EncodingLabel::Utf16Le | EncodingLabel::Utf16Be);
+        let sample = read_at(&mut probe, 0, new_size.min(if detect { 64 * 1024 } else { 512 }) as usize)?;
+        let head = &sample[..sample.len().min(512)];
         if head.len() < self.head_len || head_sig(&head[..self.head_len]) != self.head_sig
             || sample_tail(&mut probe, self.size)? != self.tail_sig
         {
@@ -326,27 +335,37 @@ impl DocFile {
         }
         let tail_sig = sample_tail(&mut probe, new_size)?;
         let before = self.line_count();
-        let mut carry = self.u16_carry;
+        let label = if detect { encoding::detect_growing(&sample) } else { self.label };
+        let rebuild = self.needs_reindex(label);
+        let mut replacement = rebuild.then(LineIndex::empty);
+        let offset = if rebuild { 0 } else { self.size };
+        let mut carry = if rebuild { None } else { self.u16_carry };
         // Keep both the index and its digest at the old version on short reads.
         let mut content = if new_size <= super::MAX_TEXT_BYTES {
-            self.indexed_content.clone()
+            if rebuild { Some(Box::default()) } else { self.indexed_content.clone() }
         } else {
             None
         };
         if let Err(e) = extend_from_file(
-            &mut probe, self.label, &mut self.index, &mut carry,
-            self.size..new_size, READ_CHUNK, &mut |_, bytes| {
+            &mut probe, label, replacement.as_mut().unwrap_or(&mut self.index), &mut carry,
+            offset..new_size, READ_CHUNK, &mut |_, bytes| {
                 if let Some(hash) = &mut content {
                     hash.update(bytes);
                 }
             },
         ) {
-            self.index.rollback_append(before, self.size);
+            if !rebuild {
+                self.index.rollback_append(before, self.size);
+            }
             if matches!(&e, CoreError::Io(err) if err.kind() == std::io::ErrorKind::UnexpectedEof) {
                 return Ok(AppendOutcome::Rotated);
             }
             return Err(e);
         }
+        if let Some(index) = replacement {
+            self.index = index;
+        }
+        self.label = label;
         self.invalidate_tail(before);
         self.file = probe;
         self.revision = NEXT_REVISION.fetch_add(1, Ordering::Relaxed);
@@ -356,11 +375,11 @@ impl DocFile {
         self.u16_carry = carry;
         self.mtime = changed;
         if self.head_len < 512 {
-            self.eol_style = detect_eol(&encoding::decode_all(self.label, &head).text);
+            self.eol_style = detect_eol(&encoding::decode_all(self.label, &sample).text);
         }
-        self.bom_len = encoding::leading_bom_len(self.label, &head);
+        self.bom_len = encoding::leading_bom_len(self.label, head);
         self.head_len = head.len();
-        self.head_sig = head_sig(&head);
+        self.head_sig = head_sig(head);
         self.tail_sig = tail_sig;
         Ok(AppendOutcome::Appended {
             lines_added: (self.index.line_count() - before) as u64,
@@ -405,6 +424,7 @@ impl DocFile {
     /// Keep the old label and offsets if a read fails halfway through.
     pub fn set_encoding(&mut self, label: EncodingLabel) -> Result<(), CoreError> {
         if self.label == label {
+            self.explicit_encoding = true;
             return Ok(());
         }
         let mut head = vec![0; self.size.min(64 * 1024) as usize];
@@ -422,6 +442,7 @@ impl DocFile {
         self.eol_style = detect_eol(&encoding::decode_all(label, &head).text);
         self.bom_len = encoding::leading_bom_len(label, &head);
         self.label = label;
+        self.explicit_encoding = true;
         self.cache.clear();
         self.cache_bytes = 0;
         Ok(())
@@ -808,6 +829,71 @@ mod append_tests {
         assert_eq!(doc.chunk_at(1, 1).unwrap().text, "partial\r\n");
         assert_eq!(doc.chunk_at(2, 1).unwrap().text, "new");
         fs::remove_dir_all(p.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn split_boms_are_redetected_without_losing_the_prefix_or_its_digest() {
+        for label in [EncodingLabel::Utf16Le, EncodingLabel::Utf16Be, EncodingLabel::Utf8Bom] {
+            let bytes = encoding::encode_all(label, "🚗 ERROR\r\n下一行\n").bytes;
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("split.log");
+            for start in 0..encoding::bom_len(label) {
+                fs::write(&path, &bytes[..start]).unwrap();
+                let mut doc = DocFile::open(&path, 1024).unwrap();
+                for byte in &bytes[start..] {
+                    append(&path, &[*byte]);
+                    assert!(matches!(doc.try_append().unwrap(), AppendOutcome::Appended { .. }));
+                    let _ = doc.chunk_at(0, doc.line_count()).unwrap();
+                }
+                let fresh = DocFile::open(&path, 1024).unwrap();
+                assert_eq!(doc.encoding(), label);
+                assert_eq!(doc.index, fresh.index);
+                assert_eq!(doc.bom_len(), encoding::bom_len(label));
+                assert_eq!(doc.indexed_digest(), fresh.indexed_digest());
+                assert_eq!(doc.try_append().unwrap(), AppendOutcome::NoChange);
+                assert_eq!(doc.chunk_at(0, 3).unwrap().text, "🚗 ERROR\r\n下一行\n");
+            }
+        }
+    }
+
+    #[test]
+    fn partial_unmarked_utf16_rebuilds_before_an_odd_byte_looks_like_a_newline() {
+        for label in [EncodingLabel::Utf16Le, EncodingLabel::Utf16Be] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("without-bom.log");
+            let bytes = &encoding::encode_all(label, "ERROR\n下一行\r\n").bytes[2..];
+            fs::write(&path, &bytes[..1]).unwrap();
+            let mut doc = DocFile::open(&path, 1024).unwrap();
+            append(&path, &bytes[1..11]);
+            doc.try_append().unwrap();
+            assert_eq!(doc.encoding(), label);
+            assert_eq!(doc.line_count(), 1);
+            append(&path, &bytes[11..]);
+            doc.try_append().unwrap();
+            assert_eq!(doc.line_count(), 3);
+            assert_eq!(doc.chunk_at(0, 3).unwrap().text, "ERROR\n下一行\r\n");
+        }
+    }
+
+    #[test]
+    fn manual_codec_even_when_unchanged_and_completed_rows_prevent_automatic_reinterpretation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("manual.log");
+        for label in [EncodingLabel::Utf8, EncodingLabel::Gbk] {
+            fs::write(&path, []).unwrap();
+            let mut doc = DocFile::open_with_encoding(&path, 1024, label).unwrap();
+            append(&path, b"\xff");
+            doc.try_append().unwrap();
+            append(&path, b"\xfeA\0\n\0");
+            doc.try_append().unwrap();
+            assert_eq!(doc.encoding(), label);
+            assert_eq!(doc.bom_len(), 0);
+        }
+        fs::write(&path, b"ok\n").unwrap();
+        let mut doc = DocFile::open(&path, 1024).unwrap();
+        append(&path, b"\xff\xfeE\0R\0R\0O\0R\0\n\0");
+        doc.try_append().unwrap();
+        assert_eq!(doc.encoding(), EncodingLabel::Utf8);
     }
 
     #[test]

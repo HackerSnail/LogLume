@@ -396,3 +396,26 @@ fn closing_a_pipe_is_a_terminal_output_error_even_with_wait_enabled() {
     assert_eq!(output.status.code(), Some(1));
     assert!(!output.stderr.is_empty());
 }
+
+#[test]
+fn a_delayed_bom_changes_the_initial_encoding_without_rotating_or_missing_line_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("partial-bom.log");
+    for codec in [Utf8Bom, Utf16Le, Utf16Be] {
+        let bytes = encode_all(codec, "ERROR\n").bytes;
+        fs::write(&path, []).unwrap();
+        let mut stream = Live::open(&path, &["--max", "1", "--pattern", "^ERROR$", "--regex"]);
+        stream.event("ready");
+        let mut writer = OpenOptions::new().append(true).open(&path).unwrap();
+        writer.write_all(&bytes[..1]).unwrap();
+        stream.event("first_write");
+        writer.write_all(&bytes[1..]).unwrap();
+        let correction = stream.event("encoding_changed");
+        assert_eq!(correction["encoding"], codec.as_str());
+        assert_eq!(correction["generation"], 1);
+        assert_eq!(stream.event("match")["line"], 1);
+        let totals = stream.finish("max", 0);
+        assert_eq!(totals["scanned"], 1);
+        assert_eq!(totals["invalid"], false);
+    }
+}

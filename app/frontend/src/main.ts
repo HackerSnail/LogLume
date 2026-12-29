@@ -5507,16 +5507,23 @@ async function handleReadonlyAppend(docId: number, path: string): Promise<void> 
       return;
     }
     const previous = ds.totalLines;
+    const firstWrite = ds.size === 0;
+    const encodingChanged = r.encoding !== ds.encoding;
     const st = followStates.get(docId);
     trackAppend(st, ds, r);
     ds.size = r.size;
+    ds.encoding = r.encoding;
+    if (encodingChanged) ds.invalid = 0;
     ds.canEdit = r.canEdit;
     ds.revision = r.revision;
     ds.mtime = r.mtimeMillis;
     ds.eol = r.eol;
     ds.totalLines = r.totalLines;
     indexed.set(docId, r.totalLines);
-    alertPanels.get(docId)?.tracker.append();
+    const tracker = alertPanels.get(docId)?.tracker;
+    if (firstWrite) tracker?.replace("firstWrite");
+    else tracker?.append();
+    if (encodingChanged) refreshSidebar();
     preserveFollow(docId, () => {
       invalidateDocumentTools(docId);
       list.refreshTail(previous);
@@ -5524,6 +5531,10 @@ async function handleReadonlyAppend(docId: number, path: string): Promise<void> 
     if (st?.on && !st.paused) list.scrollToBottom();
     if (docId === tabs.active()?.info.docId) {
       if (st?.paused) followActions.show(docId, st);
+      if (encodingChanged) {
+        status.setEncoding(r.encoding);
+        status.setInvalidCount(ds.invalid);
+      }
       status.setEol(r.eol);
       status.setFollowAvailable(true, ds.monitor, ds.canEdit);
       updateInspector(docId);

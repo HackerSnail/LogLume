@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-29 — 分段写入 BOM 时修正监控编码，桌面与命令行都不漏首行
+
+**Files:** `crates/lumelog-core/src/{doc/file,encoding/mod,bin/lumelog/watch}.rs`、`crates/lumelog-core/tests/cli_watch.rs`、`app/src-tauri/src/{commands,dto}.rs`、`app/frontend/src/{main,ipc}.ts`、`docs/features.md`、`docs/log-watch.md`。
+**Why:** 先写一个字节再补齐 BOM 时，三种编码都曾漏掉第 1 行 ERROR。让核心在初始短样本没有完整行且未指定编码时复核编码，必要时按 UTF-16 重新构建首行索引与校验值。桌面首次写入原地更新，命令行以 encoding_changed 通知并保持代次，明确选择过的编码不变。
+**验证:** `cargo test --locked -p lumelog-core --lib append_tests::` 16 通过，`cargo test --locked -p lumelog-core --test cli_watch` 14 通过，`cargo test --locked -p lumelog-app --lib empty_monitor_detects` 1 通过。`npm --prefix app/frontend test -- src/alert-presets.test.ts src/alert-model.test.ts src/alert-view.test.ts src/ipc-doc.test.ts src/monitor.test.ts src/monitor-poll.test.ts src/keymap.test.ts src/menu-contract.test.ts src/tabs.test.ts src/statusbar.test.ts src/listview-dom.test.ts src/recordview.test.ts src/navigation.test.ts src/session.test.ts` 180 通过，`vitest run --maxWorkers=3 --minWorkers=1` 1058 通过，`npm --prefix app/frontend run build` 通过。`cargo test --locked --workspace` 968 通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings` 通过。Windows WebView2 逐字节写入 UTF-8 BOM、UTF-16 LE、UTF-16 BE，并验证手动 GBK 和无 BOM UTF-16 LE 的奇数尾字节。5 组均准确定位第 1 行第 1 列，暂停时继续读中文次行，未发起文档重载。`cargo build --locked --release -p lumelog-core --bin lumelog` 后分段 BOM 三组各匹配 1 行，无解码异常和文件轮转。
+
 ## 2026-12-29 — 命令行持续检查新增日志，按级别或模式输出可供脚本消费的 JSONL 事件
 
 **Files:** `crates/lumelog-core/src/{alerts,bin/lumelog,bin/lumelog/watch}.rs`、`crates/lumelog-core/tests/cli_watch.rs`、`README.md`、`docs/features.md`、`docs/log-watch.md`。

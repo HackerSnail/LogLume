@@ -225,19 +225,14 @@ impl Watch {
         if !source.doc.tail_probe()?.changed()? && !self.waiting {
             return Ok(Update::Unchanged);
         }
-        // Keep the old handle until the replacement opened successfully.
-        // Auto-detect the encoding on the first write to an empty log.
-        if source.doc.size() == 0 {
-            let new = Source::open(options, source.generation, false)?;
-            if new.doc.size() == 0 {
-                *source = new;
-                return Ok(Update::Unchanged);
-            }
-            *source = new;
-            return Ok(Update::Opened("first_write"));
-        }
+        let empty = source.doc.size() == 0;
+        let label = source.doc.encoding();
         match source.doc.try_append()? {
             AppendOutcome::NoChange => Ok(Update::Unchanged),
+            AppendOutcome::Appended { .. } if empty => Ok(Update::Opened("first_write")),
+            AppendOutcome::Appended { .. } if source.doc.encoding() != label => {
+                Ok(Update::Opened("encoding_changed"))
+            }
             AppendOutcome::Appended { .. } => Ok(Update::Growth),
             AppendOutcome::Rotated => {
                 *source = Source::open(options, source.generation + 1, false)?;

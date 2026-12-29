@@ -64,7 +64,7 @@ switch ($LASTEXITCODE) {
 {"event":"match","generation":1,"line":2,"column":1,"length":5,"level":"error","text":"ERROR first","mark":[0,5],"partial":false}
 ```
 
-- `ready` 给出编码、字节长度、已有记录数和起始行号。`first_write` 表示空文件收到首批内容。`rotation` 表示文件轮转，`generation` 递增。
+- `ready` 给出编码、字节长度、已有记录数和起始行号。`first_write` 表示空文件收到首批内容。若写入程序分段发送 BOM，`encoding_changed` 会在首行补齐编码信息时修正最初判断，文件代次不变。`rotation` 表示文件轮转，`generation` 递增。
 - `match` 每条源记录最多一次，`line` 和 `column` 从 1 开始，列号和长度以 UTF-16 单元计。`text` 是可能截断的预览。`mark` 是预览内从 0 开始、右端不含的高亮区间。按文字或正则匹配时 `level` 为 `null`。单次扫描中的未换行末条带有 `partial=true`。
 - `waiting` 表示暂不可读。原文件恢复后发出 `resumed`，新文件可读时发出相应的打开或轮转事件。`warning` 报告一批记录中跳过的行数与解码状态。
 - `summary` 给出结束原因 `once`、`max`、`idle` 或 `timeout`，以及跨轮转累计的 `scanned`、`matched`、`skipped` 和 `invalid`。`pending` 表示当前索引中仍有未处理的记录，可能只是半行。`incomplete` 表示到达总时限仍有完整行未检查。`waiting` 表示截止时仍在等待输入。

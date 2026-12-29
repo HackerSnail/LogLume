@@ -409,14 +409,9 @@ fn tail_append(state: &AppDocs, doc_id: u64) -> Result<TailAppendJson, IpcError>
     let mut doc = arc
         .lock()
         .map_err(|_| IpcError::new("io", "document mutex poisoned"))?;
-    // Empty files have no encoding sample. Once the first bytes arrive,
-    // reopen to detect a BOM and the correct line boundaries before following.
-    let result = if doc.size() == 0 && std::fs::metadata(doc.path()).is_ok_and(|m| m.len() > 0) {
-        AppendOutcome::Rotated
-    } else {
-        doc.try_append().map_err(IpcError::from_core)?
-    };
+    let result = doc.try_append().map_err(IpcError::from_core)?;
     Ok(TailAppendJson {
+        encoding: doc.encoding().as_str().into(),
         can_edit: doc.size() <= EDIT_THRESHOLD,
         revision: doc.revision(),
         rotated: result == AppendOutcome::Rotated,
@@ -1832,7 +1827,7 @@ mod tail_tests {
     }
 
     #[test]
-    fn empty_monitor_reopens_first_bytes_to_detect_the_real_encoding() {
+    fn empty_monitor_detects_the_first_bytes_without_reopening() {
         let file = tempfile::NamedTempFile::new().unwrap();
         let doc = open_for_index(file.path(), None).unwrap();
         let monitor = open_info(&doc, true);
@@ -1842,11 +1837,10 @@ mod tail_tests {
         let id = docs.insert(doc);
         assert!(!tail_append(&docs, id).unwrap().rotated);
         std::fs::write(file.path(), b"\xff\xfeA\0\n\0B\0").unwrap();
-        assert!(tail_append(&docs, id).unwrap().rotated);
-        let info = reload_doc(&docs, id, None).unwrap();
+        let info = tail_append(&docs, id).unwrap();
+        assert!(!info.rotated);
         assert_eq!(info.encoding, EncodingLabel::Utf16Le.as_str());
-        assert_eq!(info.total_lines, Some(2));
-        assert!(docs.finish_reload(id, info.revision, true));
+        assert_eq!(info.total_lines, 2);
         assert_eq!(docs.get(id).unwrap().lock().unwrap().text_at(1, 1).unwrap().text, "B");
     }
 

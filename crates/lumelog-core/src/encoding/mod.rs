@@ -197,6 +197,19 @@ fn has_gb18030_four_byte(head: &[u8]) -> bool {
     })
 }
 
+/// A writer can leave half of the final UTF-16 unit in the current
+/// sample. Test only complete pairs for NUL parity, keeping BOM priority.
+/// The stricter detection used by ordinary file opens is unchanged.
+pub(crate) fn detect_growing(head: &[u8]) -> EncodingLabel {
+    let detected = detect(head);
+    if !head.len().is_multiple_of(2) && leading_bom_len(detected, head) == 0 {
+        if let Some(wide) = detect_utf16_without_bom(&head[..head.len() - 1]) {
+            return wide;
+        }
+    }
+    detected
+}
+
 /// Detect the encoding of a file from its leading bytes (spec §5.2).
 /// `head` is the first up-to-64KB of the file.
 pub fn detect(head: &[u8]) -> EncodingLabel {
