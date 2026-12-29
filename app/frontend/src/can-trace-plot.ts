@@ -137,7 +137,7 @@ export function plotTrace(svg: SVGSVGElement, group: Group, values: Float64Array
     axis, stats,
     limits(overlay?: LimitsOverlay) {
       marks.replaceChildren();
-      if (!overlay || !stats.count) return;
+      if (!overlay) return;
       const extent = (range: Span) => {
         const lo = Math.max(span.lo, range.lo), hi = Math.min(span.hi, range.hi);
         if (lo > hi) return;
@@ -148,7 +148,7 @@ export function plotTrace(svg: SVGSVGElement, group: Group, values: Float64Array
       const window = extent(overlay.span);
       if (!window) return;
       for (const [bound, upper] of [[overlay.limits.lower, false], [overlay.limits.upper, true]] as const) {
-        if (bound === undefined) continue;
+        if (bound === undefined || !stats.count) continue;
         const at = bound < min ? bottom : bound > max ? top : valueY(bound);
         if (min !== max || (upper ? min > bound : min < bound)) {
           marks.append(shape("rect", "tr-outside", { ...window,

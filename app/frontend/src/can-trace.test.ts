@@ -181,6 +181,90 @@ describe("CAN trace dialog", () => {
     expect(root.querySelector(".tl-note")!.textContent).toContain("下限");
   });
 
+  it("aligns both plots by sample, including gaps and separately measured reference deltas", async () => {
+    const writeText = vi.fn(async (_text: string) => {});
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    const { root, select, button, cursor, reveal } = await open([
+      { ...frame(5, 2), dataHex: "10" }, { ...frame(6, 4), channel: 1 },
+      { ...frame(7, null), dataHex: "15" }, { ...frame(9, 3), dataHex: "" }, frame(10, 1),
+    ]);
+    await select("compare", "b0");
+    const primary = root.querySelector(".tr-primary")!, second = root.querySelector(".tr-secondary")!;
+    const plot = second.querySelector<HTMLElement>(".tr-plot")!;
+    const altKey = (key: string) => plot.dispatchEvent(new KeyboardEvent("keydown", { key }));
+    expect(root.querySelectorAll(".tr-wave")).toHaveLength(2);
+    expect(root.querySelector<HTMLOptionElement>("[name=compare] [value=s0]")!.disabled).toBe(true);
+    expect(primary.querySelector(".tr-mean")!.textContent).toBe("2");
+    expect(second.querySelector(".tr-mean")!.textContent).toBe("97.3333");
+    altKey(" ");
+    button("gap").click();
+    expect(cursor.value).toBe("2");
+    expect(plot.getAttribute("aria-valuetext")).toContain("第 7 行，字节 0 21");
+    expect(root.querySelector(".tr-ref")!.textContent).toContain("ΔVoltage — V · Δ字节 0 5");
+    expect(primary.querySelector(".tr-guide")!.getAttribute("x1")).toBe(second.querySelector(".tr-guide")!.getAttribute("x1"));
+    button("compare-gap").click();
+    expect(cursor.value).toBe("3");
+    expect(root.querySelector(".tr-other-value")!.textContent).toContain("缺少字节");
+    expect(root.querySelector<SVGElement>(".tr-secondary .tr-point")!.style.display).toBe("none");
+    altKey("+");
+    expect(primary.querySelector(".tr-count")!.textContent).toContain("/ 2");
+    expect(second.querySelector(".tr-count")!.textContent).toContain("/ 2");
+    button("copy").click();
+    const [header, pin, current] = writeText.mock.calls[0][0].split("\n").map(line => line.split("\t"));
+    expect(pin[0]).toBe("5");
+    expect(current[0]).toBe("9");
+    expect(current[header.indexOf("对照状态")]).toBe("缺少字节");
+    expect(current[header.indexOf("读数差")]).toBe("1");
+    altKey("0");
+    button("compare-high").click();
+    expect(cursor.value).toBe("4");
+    altKey("Enter");
+    expect(reveal).toHaveBeenCalledWith(4);
+  });
+
+  it("keeps limit bands on the primary only, shares the event window, and clears it on a swap", async () => {
+    const { root, select, button, cursor } = await open([frame(1, -3), frame(2, 2), frame(3, -6)]);
+    button("limits").click();
+    root.querySelector<HTMLInputElement>("[name=lower]")!.value = "0";
+    root.querySelector<HTMLButtonElement>("[data-limit=run]")!.click();
+    await vi.waitFor(() => expect(root.querySelector(".tr-event")).not.toBeNull());
+    await select("compare", "dlc");
+    expect(root.querySelectorAll(".tr-limit")).toHaveLength(1);
+    expect(root.querySelector(".tr-secondary .tr-outside")).toBeNull();
+    expect(root.querySelectorAll(".tr-event")).toHaveLength(2);
+    button("pin").click();
+    button("low").click();
+    button("swap").click();
+    await new Promise(requestAnimationFrame);
+    expect(root.querySelector<HTMLSelectElement>("[name=field]")!.value).toBe("dlc");
+    expect(root.querySelector<HTMLSelectElement>("[name=compare]")!.value).toBe("s0");
+    expect(cursor.value).toBe("3");
+    expect(root.querySelector(".tr-ref")!.textContent).toContain("ΔVoltage -3 V");
+    expect(root.querySelectorAll(".tr-event")).toHaveLength(0);
+    expect(button("limits").getAttribute("aria-expanded")).toBe("false");
+    await select("field", "s0");
+    expect(root.querySelector<HTMLSelectElement>("[name=compare]")!.value).toBe("dlc");
+    await select("compare", "");
+    expect(root.querySelectorAll(".tr-guide")).toHaveLength(1);
+    expect(root.querySelector(".tr-value")!.textContent).toBe("-6 V");
+    expect(root.querySelector(".tr-other-value")!.textContent).toBe("");
+    expect(button("swap").hidden).toBe(true);
+  });
+
+  it("rejects obsolete selections and can inspect a secondary when the primary has no values", async () => {
+    const { root, select, button, key } = await open([frame(7, null), frame(8, null)], true);
+    await Promise.all([select("compare", "interval"), select("compare", "dlc"), select("compare", "b0")]);
+    expect(root.querySelector(".tr-primary .tr-empty")).not.toBeNull();
+    expect(root.querySelector(".tr-secondary .tr-name")!.textContent).toBe("字节 0");
+    expect(root.querySelectorAll(".tr-point")).toHaveLength(2);
+    expect(root.querySelector(".tr-other-value")!.textContent).toContain("0xFF");
+    expect(button("high").disabled).toBe(true);
+    expect(button("compare-high").disabled).toBe(false);
+    key("End");
+    expect(button("reveal").textContent).toBe("选中第 8 帧");
+    expect(root.querySelector(".tr-secondary svg")!.outerHTML).not.toMatch(/NaN|Infinity/);
+  });
+
   it("cannot reveal a row after the underlying table has been replaced", async () => {
     const { current, button, reveal } = await open([frame(1, 0)]);
     current.mockReturnValue(false);

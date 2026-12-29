@@ -1,10 +1,9 @@
 import { kindLabel } from "./canseries";
-import { clipboardLine } from "./parser-results";
 import { IpcError } from "./ipc";
-import { exportTrace, type TraceFile } from "./can-trace-export";
-import { collectGroup, compactNumber, frameAt, fullSpan, readValues, slideSpan, timeDelta, valueText, zoomSpan,
-  type Channel, type Group, type Span, type TraceSource } from "./can-trace-data";
-import { plotTrace, type TracePlot } from "./can-trace-plot";
+import { exportTrace, traceText, type TraceFile, type TraceRange } from "./can-trace-export";
+import { collectGroup, compactNumber, frameAt, fullSpan, readValues, slideSpan, timeDelta, zoomSpan,
+  type Group, type Span, type TraceSeries, type TraceSource } from "./can-trace-data";
+import { TraceLane } from "./can-trace-lane";
 import type { Excursions } from "./can-limits";
 import { LimitPanel } from "./can-limit-view";
 import { exportExcursions } from "./can-limit-export";
@@ -26,23 +25,16 @@ const template = `
   <div class="tr-wait" role="status">正在整理同组报文…</div>
   <section hidden>
     <div class="tr-toolbar">
-      <label class="tr-choice">读数<select name="field"></select></label>
+      <label class="tr-choice">主读数<select name="field"></select></label>
+      <button data-do="swap" title="交换上下图，保留选帧和参考，清除主读数越界检查" aria-label="交换主读数和对照读数" hidden>⇄</button>
+      <label class="tr-choice">对照<select name="compare" aria-label="对照读数"><option value="">无</option></select></label>
       <label>横轴<select name="axis"><option value="time">相对时间 (ms)</option><option value="index">组内帧序号</option></select></label>
       <label><input type="checkbox" name="step">阶梯线</label>
     </div>
-    <div class="tr-about"></div>
+    <div class="tr-about"><span class="tr-source"></span><span class="tr-dual-hint" hidden> 纵轴独立，横轴和光标同步。越界只检查主读数。</span></div>
     <fieldset>
-      <div class="tr-metrics">
-        <span class="tr-count"></span>
-        <button data-do="limits" aria-expanded="false" title="逐帧检查读数，定位连续越界段">越界检查</button>
-        <button data-do="low" title="定位当前区间的最小值">最低 <b></b></button>
-        <span>平均 <b class="tr-mean"></b></span>
-        <button data-do="high" title="定位当前区间的最大值">最高 <b></b></button>
-        <button data-do="gap" title="定位区间中首个缺失或无效读数">缺值 <b></b></button>
-      </div>
-      <div class="tr-plot" role="slider" tabindex="0" aria-label="趋势图读数，左右移动，回车定位">
-        <svg aria-hidden="true"></svg>
-      </div>
+      <div class="tr-lane tr-primary"></div>
+      <div class="tr-lane tr-secondary" hidden></div>
       <div class="tr-chartbar">
         <span class="tr-window"></span>
         <button data-do="prev" title="向前平移半个区间">上一段</button>
@@ -59,7 +51,10 @@ const template = `
           <span class="tr-of"></span>
           <button data-do="right" aria-label="下一帧">›</button>
           <span class="tr-time"></span>
-          <strong class="tr-value"></strong>
+          <div class="tr-values">
+            <strong class="tr-value"></strong>
+            <strong class="tr-other-value" hidden></strong>
+          </div>
         </div>
         <div class="tr-compare"><button data-do="pin" title="与当前帧对比（空格）">设为参考</button>
           <span class="tr-ref"></span>
@@ -80,8 +75,9 @@ const template = `
 
 export class TraceView {
   private readonly root = document.createElement("dialog");
-  private readonly plot: HTMLDivElement;
-  private readonly svg: SVGSVGElement;
+  private readonly mainLane: TraceLane;
+  private readonly altLane: TraceLane;
+  private readonly compareSelect: HTMLSelectElement;
   private readonly scope: HTMLFieldSetElement;
   private readonly select: HTMLSelectElement;
   private readonly axis: HTMLSelectElement;
@@ -92,13 +88,12 @@ export class TraceView {
   private pending = 0;
   private job = new AbortController();
   private group!: Group;
-  private field!: Channel;
-  private values!: Float64Array;
+  private primary!: TraceSeries;
+  private comparison?: TraceSeries;
   private span!: Span;
   private cursor = 0;
   private pin?: number;
-  private chart?: TracePlot;
-  private dragging?: { at: number; x: number; pointerId: number };
+  private dragging?: { at: number; x: number; pointerId: number; lane: TraceLane };
   private writing?: AbortController;
   private committing = false;
   private done = false;
@@ -107,8 +102,11 @@ export class TraceView {
     this.root.className = "can-trace";
     this.root.setAttribute("aria-labelledby", "trace-heading");
     this.root.innerHTML = template;
-    this.plot = this.get(".tr-plot");
-    this.svg = this.get("svg");
+    const lane = (selector: string, primary: boolean) =>
+      new TraceLane(this.get(selector), primary, i => this.line(i), i => this.seek(i));
+    this.mainLane = lane(".tr-primary", true);
+    this.altLane = lane(".tr-secondary", false);
+    this.compareSelect = this.get("[name=compare]");
     this.scope = this.get("fieldset");
     this.select = this.get("[name=field]");
     this.axis = this.get("[name=axis]");
@@ -116,22 +114,33 @@ export class TraceView {
     this.input = this.get("[name=cursor]");
     this.limits = new LimitPanel(this.get(".tr-limits"), this.button("limits"), {
       binary: host.binary, canExport: !!host.file, active: () => this.active,
-      range: () => ({ group: this.group, field: this.field, values: this.values, span: this.span }),
+      range: () => ({ group: this.group, ...this.primary, span: this.span }),
       cursor: () => this.cursor, seek: index => this.seek(index),
       zoom: (span, peak) => { this.cursor = peak; this.setSpan(span); },
-      mark: overlay => this.chart?.limits(overlay),
+      mark: overlay => {
+        this.mainLane.chart?.limits(overlay);
+        // Carry just the selected time range across. Units can be different.
+        this.altLane.chart?.limits(overlay?.selected ? { ...overlay, limits: {} } : undefined);
+      },
       export: report => void this.exportRange(report),
     });
     const f = host.index.rows[host.selected];
     const label = [`CAN${f.channel}`, f.canIdHex, kindLabel(f), f.msgName].filter(Boolean).join(" · ");
     const identity = this.get(".tr-identity");
     identity.title = identity.textContent = label;
-    this.select.onchange = () => void this.changeField();
+    this.select.onchange = () => {
+      if (this.select.value === this.compareSelect.value) this.compareSelect.value = this.primary?.field.key ?? "";
+      void this.changeField();
+    };
+    this.compareSelect.onchange = () => void this.changeField();
+    this.action("swap", () => {
+      if (!this.active || !this.comparison) return;
+      this.select.value = this.comparison.field.key;
+      this.compareSelect.value = this.primary.field.key;
+      void this.changeField();
+    });
     this.axis.onchange = this.step.onchange = () => this.repaint();
     this.action("close", () => this.close());
-    this.action("low", () => this.seek(this.chart!.stats.low));
-    this.action("high", () => this.seek(this.chart!.stats.high));
-    this.action("gap", () => this.seek(this.chart!.stats.gap));
     this.action("left", () => this.seek(this.cursor - 1));
     this.action("right", () => this.seek(this.cursor + 1));
     this.action("prev", () => this.slide(-1));
@@ -150,14 +159,14 @@ export class TraceView {
     });
     this.action("pin", () => this.togglePin());
     this.input.onchange = () => this.jump();
-    this.plot.onkeydown = event => this.key(event);
     this.input.onkeydown = event => {
       if (event.isComposing || event.key !== "Enter") return;
       event.preventDefault();
       this.jump();
-      this.plot.focus();
+      this.mainLane.plot.focus();
     };
-    this.pointer();
+    this.pointer(this.mainLane);
+    this.pointer(this.altLane);
     this.root.oncancel = e => { e.preventDefault(); if (!this.committing) this.close(); };
     this.root.onclose = () => this.close();
     document.body.append(this.root);
@@ -184,7 +193,7 @@ export class TraceView {
   }
   private button(name: string) { return this.get<HTMLButtonElement>(`[data-do="${name}"]`); }
   private action(name: string, fn: () => void) { this.button(name).onclick = fn; }
-  private get active() { return !this.done && !this.writing && !!this.chart && this.host.current(); }
+  private get active() { return !this.done && !this.writing && !!this.mainLane.chart && this.host.current(); }
 
   private feedback(text: string): void {
     const status = this.get(".tr-wait");
@@ -211,43 +220,62 @@ export class TraceView {
       if (!bytes.childElementCount) bytes.remove();
       this.select.value = group.channels.find(c => c.key === this.host.field)?.key ??
         (signals.childElementCount || bytes.childElementCount ? group.channels[0].key : "dlc");
+      for (const child of this.select.children) this.compareSelect.append(child.cloneNode(true));
+      this.compareSelect.value = "";
       if (group.timeIssue) {
         this.axis.value = "index";
         this.axis.options[0].disabled = true;
       }
       this.get(".tr-of").textContent = "/ " + this.host.count.toLocaleString();
-      this.get(".tr-about").textContent = (group.timeIssue ? group.timeIssue + "，使用帧序号。" : "") +
+      this.get(".tr-source").textContent = (group.timeIssue ? group.timeIssue + "，使用帧序号。" : "") +
         "仅含打开时通过筛选的同组帧。缺值处断开，区间统计忽略缺值。";
       this.get("section").hidden = false;
       if (typeof ResizeObserver === "function") {
         this.resize = new ResizeObserver(() => this.repaint());
-        this.resize.observe(this.plot);
+        this.resize.observe(this.mainLane.plot);
+        this.resize.observe(this.altLane.plot);
       }
       await this.changeField();
-      if (!this.done && !this.scope.disabled) this.plot.focus({ preventScroll: true });
+      if (!this.done && !this.scope.disabled) this.mainLane.plot.focus({ preventScroll: true });
     } catch (e) {
       if (!this.done) this.feedback(String(e));
     }
   }
 
   private async changeField(): Promise<void> {
-    this.limits.clear();
+    const key = this.select.value;
+    if (this.compareSelect.value === key) this.compareSelect.value = "";
+    const other = this.compareSelect.value;
+    for (const option of this.compareSelect.options) option.disabled = option.value === key;
+    if (key !== this.primary?.field.key) this.limits.clear();
     this.job.abort();
     const job = this.job = new AbortController();
     this.dragging = undefined;
-    this.chart = undefined;
+    this.mainLane.clear();
+    this.altLane.clear();
+    this.button("swap").hidden = this.get(".tr-dual-hint").hidden = !other;
+    this.root.classList.toggle("tr-dual", !!other);
     this.get(".tr-tip").textContent = "单击选帧，拖动选区放大，方向键逐帧移动";
     this.scope.disabled = this.scope.hidden = true;
     this.get(".tr-output").hidden = this.button("reveal").hidden = this.button("copy").hidden = true;
     this.root.setAttribute("aria-busy", "true");
-    try {
-      const field = this.group.channels.find(c => c.key === this.select.value)!;
+    const read = async (name: string): Promise<TraceSeries> => {
+      // Reuse at most the two current arrays. Swapping plots requires no
+      // payload scan and changing one selector leaves the other data intact.
+      if (this.primary?.field.key === name) return this.primary;
+      if (this.comparison?.field.key === name) return this.comparison;
+      const field = this.group.channels.find(c => c.key === name)!;
       this.feedback("正在读取 " + field.label + "…");
-      const values = await readValues(this.group, field, job.signal);
+      return { field, values: await readValues(this.group, field, job.signal) };
+    };
+    try {
+      const main = await read(key);
+      if (job.signal.aborted) return;
+      const compare = other ? await read(other) : undefined;
       if (job.signal.aborted) return;
       if (!this.host.current()) return this.close();
-      this.field = field;
-      this.values = values;
+      this.primary = main;
+      this.comparison = compare;
       this.scope.hidden = this.scope.disabled = false;
       this.get(".tr-output").hidden = !this.host.file;
       this.button("copy").hidden = this.button("reveal").hidden = false;
@@ -270,28 +298,16 @@ export class TraceView {
 
   private draw(): void {
     const { lo, hi } = this.span;
-    this.chart = plotTrace(this.svg, this.group, this.values, this.span, this.axis.value === "time", this.step.checked);
+    const time = this.axis.value === "time", step = this.step.checked;
+    const { axis } = this.mainLane.draw(this.group, this.primary, this.span, time, step, !!this.comparison);
+    if (this.comparison) this.altLane.draw(this.group, this.comparison, this.span, time, step, true);
     this.limits.paint();
-    const { stats, axis } = this.chart;
-    this.get(".tr-count").textContent = `有效 ${stats.count.toLocaleString()} / ${(hi - lo + 1).toLocaleString()}`;
-    this.get(".tr-mean").textContent = compactNumber(stats.mean);
-    this.get(".tr-mean").title = stats.count ? String(stats.mean) : "";
-    for (const which of ["low", "high", "gap"] as const) {
-      const b = this.button(which), at = stats[which];
-      const n = which === "gap" ? hi - lo + 1 - stats.count : this.values[at];
-      b.disabled = at < 0;
-      b.querySelector("b")!.textContent = which === "gap" ? n.toLocaleString() : compactNumber(n);
-      if (at >= 0) b.title = `${n} · ${this.line(at)}，点击定位`;
-      else b.title = "当前区间无对应读数";
-    }
     const unit = axis.timed ? "相对时间 (ms)" : "组内帧序号";
     this.get(".tr-window").textContent = `${unit} · 第 ${(lo + 1).toLocaleString()}–${(hi + 1).toLocaleString()} 帧`;
     this.button("prev").disabled = lo === 0;
     this.button("next").disabled = hi === this.host.count - 1;
     this.button("in").disabled = hi - lo < 2;
     this.button("out").disabled = this.button("reset").disabled = hi - lo + 1 === this.host.count;
-    this.plot.setAttribute("aria-valuemin", "1");
-    this.plot.setAttribute("aria-valuemax", String(this.host.count));
     this.readout();
   }
 
@@ -302,18 +318,18 @@ export class TraceView {
   private readout(): void {
     const i = this.cursor;
     const current = frameAt(this.group, i);
-    this.chart!.mark(i, this.pin);
     this.input.value = String(i + 1);
     this.button("left").disabled = i === 0;
     this.button("right").disabled = i === this.host.count - 1;
-    const reading = valueText(this.group, this.field, i, this.values[i]);
-    this.get(".tr-value").textContent = reading;
-    this.get(".tr-value").title = reading;
+    const reading = this.mainLane.read(this.group, this.primary, i, this.pin);
+    const value = this.get(".tr-value"), other = this.get(".tr-other-value");
+    value.title = value.textContent = this.comparison ? `${this.primary.field.label}  ${reading}` : reading;
+    other.hidden = !this.comparison;
+    other.title = other.textContent = this.comparison
+      ? `${this.comparison.field.label}  ${this.altLane.read(this.group, this.comparison, i, this.pin)}` : "";
     const ts = current.timestampMs;
     this.get(".tr-time").textContent = ts === undefined ? "缺时间戳" : `${ts} ms`;
     this.button("reveal").textContent = (this.host.binary ? "选中" : "定位") + this.line(i);
-    this.plot.setAttribute("aria-valuenow", String(i + 1));
-    this.plot.setAttribute("aria-valuetext", `${this.line(i)}，${this.field.label} ${reading}`);
     const pin = this.button("pin");
     pin.setAttribute("aria-pressed", String(this.pin !== undefined));
     pin.textContent = this.pin === undefined ? "设为参考" : "清除参考";
@@ -323,8 +339,12 @@ export class TraceView {
     } else {
       const before = frameAt(this.group, this.pin).timestampMs;
       const ms = timeDelta(ts, before);
-      const delta = this.values[i] - this.values[this.pin];
-      ref.textContent = `参考组内第 ${this.pin + 1} 帧 · Δt ${compactNumber(ms, 10)} ms · Δ值 ${compactNumber(delta, 10)} ${this.field.unit}`;
+      const delta = ({ field, values }: TraceSeries) => {
+        const label = this.comparison ? field.label : "值";
+        return `Δ${label} ${compactNumber(values[i] - values[this.pin!], 10)} ${field.unit}`.trimEnd();
+      };
+      ref.textContent = `参考组内第 ${this.pin + 1} 帧 · Δt ${compactNumber(ms, 10)} ms · ${delta(this.primary)}` +
+        (this.comparison ? " · " + delta(this.comparison) : "");
     }
   }
 
@@ -375,10 +395,14 @@ export class TraceView {
     this.host.reveal(row);
   }
 
+  private range(): TraceRange {
+    return { group: this.group, ...this.primary, compare: this.comparison, span: this.span, pin: this.pin };
+  }
+
   private async exportRange(report?: Excursions): Promise<void> {
     const file = this.host.file;
     if (!file || !this.active) return;
-    const range = { group: this.group, field: this.field, values: this.values, span: this.span, pin: this.pin };
+    const range = this.range();
     const count = (report?.count ?? range.span.hi - range.span.lo + 1).toLocaleString();
     const unit = report ? "段" : "帧";
     const format = this.get<HTMLSelectElement>("[name=format]").value === "tsv" ? "tsv" : "csv";
@@ -422,17 +446,11 @@ export class TraceView {
 
   private async copy(): Promise<void> {
     if (!this.active) return;
-    const row = (i: number) => {
-      const f = frameAt(this.group, i);
-      return [f.lineNumber, i + 1, f.timestampMs ?? "", f.channel, f.canIdHex, kindLabel(f), this.field.label,
-        Number.isFinite(this.values[i]) ? this.values[i] : "", this.field.unit, f.dataHex];
-    };
-    const rows = [[this.host.binary ? "帧号" : "行号", "组内帧序号", "时间 (ms)", "通道", "ID", "帧类型", "读数", "值", "单位", "数据"]];
-    const items = this.pin === undefined || this.pin === this.cursor ? [this.cursor] : [this.pin, this.cursor];
-    const text = [...rows, ...items.map(row)].map(r => clipboardLine(r.map(String))).join("\n");
+    const pair = this.pin !== undefined && this.pin !== this.cursor;
+    const text = traceText(this.range(), this.cursor, this.host.binary);
     try {
       await navigator.clipboard.writeText(text);
-      this.get(".tr-tip").textContent = items.length === 1 ? "已复制当前读数" : "已复制参考帧和当前读数";
+      this.get(".tr-tip").textContent = pair ? "已复制参考帧和当前读数" : "已复制当前读数";
     } catch { this.get(".tr-tip").textContent = "剪贴板不可用"; }
   }
 
@@ -457,39 +475,47 @@ export class TraceView {
     e.stopPropagation();
   }
 
-  private pointer(): void {
-    this.plot.onpointerdown = e => {
-      if (!this.active || e.button !== 0 || !e.isPrimary) return;
-      this.dragging = { pointerId: e.pointerId, at: this.chart!.indexAt(e.clientX), x: e.clientX };
-      this.plot.setPointerCapture(e.pointerId);
-      this.plot.focus({ preventScroll: true });
+  private brush(a: number, b: number) {
+    this.mainLane.chart?.brush(a, b);
+    this.altLane.chart?.brush(a, b);
+  }
+
+  private pointer(lane: TraceLane): void {
+    const plot = lane.plot;
+    plot.onkeydown = e => this.key(e);
+    plot.onpointerdown = e => {
+      if (!this.active || !lane.chart || this.dragging || e.button !== 0 || !e.isPrimary) return;
+      this.dragging = { lane, pointerId: e.pointerId, at: lane.chart.indexAt(e.clientX), x: e.clientX };
+      plot.setPointerCapture(e.pointerId);
+      plot.focus({ preventScroll: true });
     };
-    this.plot.onpointermove = e => {
-      if (!this.active || this.dragging?.pointerId !== e.pointerId) return;
-      const at = this.chart!.indexAt(e.clientX);
-      this.chart!.brush(this.dragging.at, at);
+    plot.onpointermove = e => {
+      if (!this.active || !lane.chart || this.dragging?.lane !== lane || this.dragging.pointerId !== e.pointerId) return;
+      const at = lane.chart.indexAt(e.clientX);
+      this.brush(this.dragging.at, at);
       this.seek(at);
     };
-    this.plot.onpointerup = e => {
+    plot.onpointerup = e => {
       const start = this.dragging;
-      if (!this.active || !start || start.pointerId !== e.pointerId) return;
+      if (!this.active || !lane.chart || start?.lane !== lane || start.pointerId !== e.pointerId) return;
       this.dragging = undefined;
-      this.chart!.brush(0, 0);
-      const at = this.chart!.indexAt(e.clientX);
+      this.brush(0, 0);
+      const at = lane.chart.indexAt(e.clientX);
       if (Math.abs(e.clientX - start.x) >= 5 && start.at !== at) {
         this.cursor = start.at;
         this.setSpan({ lo: Math.min(start.at, at), hi: Math.max(start.at, at) });
       } else this.seek(at);
     };
-    this.plot.onlostpointercapture = () => {
+    plot.onlostpointercapture = e => {
+      if (this.dragging?.lane !== lane || this.dragging.pointerId !== e.pointerId) return;
       this.dragging = undefined;
-      this.chart?.brush(0, 0);
+      this.brush(0, 0);
     };
-    this.plot.ondblclick = () => this.reveal();
-    this.plot.addEventListener("wheel", e => {
-      if (!this.active || this.dragging || !e.deltaY || e.ctrlKey || e.metaKey) return;
+    plot.ondblclick = () => this.reveal();
+    plot.addEventListener("wheel", e => {
+      if (!this.active || !lane.chart || this.dragging || !e.deltaY || e.ctrlKey || e.metaKey) return;
       e.preventDefault();
-      this.zoom(e.deltaY < 0 ? .65 : 1 / .65, this.chart!.indexAt(e.clientX));
+      this.zoom(e.deltaY < 0 ? .65 : 1 / .65, lane.chart.indexAt(e.clientX));
     }, { passive: false });
   }
 }

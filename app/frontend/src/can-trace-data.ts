@@ -16,6 +16,11 @@ export interface Channel {
   byte?: number;
 }
 
+export interface TraceSeries {
+  field: Channel;
+  values: Float64Array;
+}
+
 export interface Group {
   source: TraceSource;
   /** Offsets into the filtered table, in file order. Frame payloads stay there. */

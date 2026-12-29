@@ -5,7 +5,7 @@ import { CanViewIndex } from "./canseries";
 import { scanLimits } from "./can-limits";
 import { excursionColumns, excursionRow, excursionText, exportExcursions } from "./can-limit-export";
 import { collectGroup, readValues, timeDelta } from "./can-trace-data";
-import { exportTrace, traceColumns, traceRows, type TraceRange } from "./can-trace-export";
+import { exportTrace, traceColumns, traceRows, traceText, type TraceRange } from "./can-trace-export";
 
 vi.mock("@tauri-apps/plugin-dialog", () => ({ save: vi.fn() }));
 vi.mock("./ipc", () => ({ call: vi.fn() }));
@@ -62,6 +62,56 @@ describe("CAN trace exports", () => {
     ], "s0");
     const status = traceColumns(data).findIndex(c => c.key === "status");
     expect([...traceRows(data)].map(row => row.cells[status])).toEqual(["枚举空文本", "枚举未定义", ""]);
+  });
+
+  it("joins paired signals by frame offset and preserves sparse definitions and independent gaps", async () => {
+    const t = { name: "Temp", unit: "°C", physical: -4, raw: 1, dbcIndex: 0 };
+    const b = { name: "Temp", unit: "=V", physical: 8, raw: 2, dbcIndex: 3 };
+    const data = await range([
+      { ...frame(0), signals: [t, b] },
+      { ...frame(1), signals: [{ ...b, raw: 2 ** 64, rawExact: "18446744073709551615", physical: 17, enumText: "Max" }] },
+      { ...frame(2), signals: [{ ...t, physical: 3 }] },
+      { ...frame(3), signals: [t, { ...b, physical: null, floatType: "f32", raw: 0x7f800000, rawFloat: "inf" }] },
+    ], "s0");
+    const field = data.group.channels.find(c => c.key === "s3")!;
+    data.compare = { field, values: await readValues(data.group, field, signal) };
+    data.pin = 0;
+    data.span = { lo: 1, hi: 3 };
+    const columns = traceColumns(data);
+    expect(new Set(columns.map(c => c.key)).size).toBe(columns.length);
+    const rows = [...traceRows(data)].map(r => {
+      expect(r.cells.length).toBe(columns.length);
+      return Object.fromEntries(columns.map(({ key }, i) => [key, r.cells[i]]));
+    });
+    expect(rows[0]).toMatchObject({ index: "2", value: "", status: "缺少信号", definition: "1", deltaValue: "",
+      compareReading: "Temp（定义 4）", compareValue: "17", compareUnit: "=V", compareDefinition: "4",
+      compareRaw: "18446744073709551615", compareLabel: "Max", compareDeltaValue: "9", reference: "1", deltaTime: "1" });
+    expect(rows[1]).toMatchObject({ value: "3", deltaValue: "7", compareStatus: "缺少信号",
+      compareValue: "", compareRaw: "", compareDefinition: "4", compareDeltaValue: "" });
+    expect(rows[2]).toMatchObject({ compareRaw: "inf", compareStatus: "inf", compareBits: "0x7F800000" });
+    const text = traceText(data, 1, true).split("\n").map(line => line.split("\t"));
+    expect(text[0]).toEqual(["帧号", ...columns.map(c => c.label)]);
+    expect(text.map(r => r[0])).toEqual(["帧号", "3", "5"]);
+    expect(text[2]).toContain("'=V");
+    expect(text[2][text[2].length - 1]).toBe("9");
+    expect(traceText(data, 0, false).split("\n")).toHaveLength(2);
+  });
+
+  it("exports a second byte or interval without inventing DBC columns or changing the primary schema", async () => {
+    const data = await range([frame(1), frame(2)], "b1");
+    const before = traceColumns(data);
+    const field = data.group.channels.find(c => c.key === "interval")!;
+    data.compare = { field, values: await readValues(data.group, field, signal) };
+    const columns = traceColumns(data);
+    expect(columns.slice(0, before.length)).toEqual(before);
+    expect(columns.slice(before.length).map(c => c.label)).toEqual(["对照读数", "对照值", "对照单位", "对照状态"]);
+    expect([...traceRows(data)].map(r => r.cells.slice(-4))).toEqual([
+      ["相邻帧间隔", "", "ms", "间隔不可用"], ["相邻帧间隔", "1", "ms", ""],
+    ]);
+    send.mockResolvedValueOnce(2).mockResolvedValueOnce(2);
+    await expect(exportTrace(file, data, "csv", signal, vi.fn())).resolves.toBe(2);
+    expect(send.mock.calls[0][1]).toMatchObject({ request: { count: 2, columns } });
+    expect(vi.mocked(save).mock.calls[0][0]?.defaultPath).toBe("CAN.blf-CAN1-0x123-b1-interval-1-2.csv");
   });
 
   it("sends every frame in a dense range with bounded batches, never just pixel extrema", async () => {

@@ -1,6 +1,7 @@
 .can-trace {
   --tr-note: color-mix(in srgb, var(--fg) 48%, var(--muted));
   --tr-color: color-mix(in srgb, var(--accent) 84%, var(--fg));
+  --tr-compare: color-mix(in srgb, var(--success) 64%, var(--fg));
   --tr-warn: color-mix(in srgb, var(--danger) 75%, var(--fg));
   --tr-stroke: color-mix(in srgb, var(--fg) 12%, transparent);
   color: var(--fg);
@@ -59,7 +60,7 @@
 .can-trace section { padding: 14px 18px; }
 .can-trace .tr-toolbar { gap: 10px 18px; }
 .can-trace label { flex-wrap: nowrap; white-space: nowrap; min-width: 0; }
-.can-trace .tr-choice { flex: 1 1 260px; }
+.can-trace .tr-choice { flex: 1 1 202px; }
 .can-trace .tr-choice select { flex: 1; font-weight: 600; }
 .can-trace .tr-about { margin: 7px 0 13px; }
 .can-trace fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
@@ -68,7 +69,7 @@
 .can-trace :is(.tr-count, .tr-window) { margin-right: auto; }
 .can-trace .tr-metrics b { color: var(--fg); font-size: 1.14em; margin-left: 3px; }
 .can-trace .tr-metrics button:enabled b { color: var(--tr-color); }
-.can-trace .tr-metrics button[data-do=gap]:enabled b { color: var(--tr-warn); }
+.can-trace .tr-metrics button[data-stat=gap]:enabled b { color: var(--tr-warn); }
 .can-trace .tr-plot {
   height: clamp(218px, 39vh, 430px);
   border: 1px solid var(--border);
@@ -98,7 +99,13 @@
 .can-trace .tr-cursor input { width: 10ch; text-align: right; }
 .can-trace .tr-cursor button { font-size: 17px; line-height: 1.2; }
 .can-trace .tr-time { margin-inline: 10px; }
-.can-trace .tr-value { margin-left: auto; color: var(--tr-color); font: 600 17px/1.5 var(--font-mono); overflow-wrap: anywhere; }
+.can-trace .tr-values {
+  display: flex; flex-wrap: wrap; gap: 2px 18px; justify-content: flex-end;
+  margin-left: auto; min-width: 0; color: var(--tr-color);
+  font: 600 17px/1.5 var(--font-mono); overflow-wrap: anywhere;
+}
+.can-trace.tr-dual .tr-values { font-size: 15px; }
+.can-trace .tr-other-value { color: var(--tr-compare); white-space: pre-wrap; }
 .can-trace .tr-compare { margin-top: 9px; }
 .can-trace .tr-compare [aria-pressed=true] { color: var(--tr-warn); border-color: currentColor; }
 .can-trace .tr-ref { overflow-wrap: anywhere; }
@@ -144,3 +151,32 @@
 .can-trace .tr-outside { fill: var(--danger); fill-opacity: .08; }
 .can-trace .tr-event { fill: var(--tr-warn); fill-opacity: .2; }
 .can-trace:has(.tr-limits:not([hidden])) .tr-plot { height: clamp(156px, 28vh, 310px); }
+
+.can-trace .tr-secondary { --tr-color: var(--tr-compare); margin-top: 8px; }
+.can-trace .tr-secondary .tr-event { fill: var(--tr-color); fill-opacity: .12; }
+.can-trace .tr-name {
+  min-width: 0; max-width: min(40%, 270px); white-space: nowrap; overflow: hidden;
+  text-overflow: ellipsis; color: var(--tr-color); font-weight: 600;
+}
+.can-trace .tr-name::before {
+  content: ""; display: inline-block; width: 12px; height: 3px;
+  background: currentColor; vertical-align: middle; margin-right: 6px;
+}
+.can-trace.tr-dual .tr-toolbar { column-gap: 10px; }
+.can-trace.tr-dual [data-do=swap] { font: 18px/1 var(--font-ui); padding: 4px 7px; }
+.can-trace.tr-dual .tr-lane .tr-plot { height: clamp(152px, 22vh, 275px); }
+.can-trace.tr-dual .tr-metrics { padding-bottom: 4px; gap: 2px 10px; }
+.can-trace.tr-dual .tr-about { margin-bottom: 7px; }
+.can-trace.tr-dual:has(.tr-limits:not([hidden])) .tr-lane .tr-plot { height: clamp(144px, 18vh, 228px); }
+@media (max-width: 710px) {
+  .can-trace .tr-toolbar { column-gap: 8px; }
+  .can-trace .tr-choice { flex-basis: 43%; }
+  .can-trace .tr-name { max-width: 50%; }
+  .can-trace.tr-dual .tr-metrics { gap: 2px 5px; }
+  .can-trace.tr-dual .tr-values { width: 100%; justify-content: space-between; }
+}
+@media (max-width: 520px) {
+  .can-trace .tr-choice { flex-basis: calc(100% - 50px); }
+  .can-trace .tr-metrics .tr-count { margin-right: 0; }
+  .can-trace .tr-name { margin-right: auto; }
+}

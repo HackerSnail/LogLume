@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-29 — CAN 趋势按同组帧同步对照两个读数，保留独立刻度、缺值与参考差
+
+**Files:** `app/frontend/src/{can-trace,can-trace.test,can-trace-data,can-trace-lane,can-trace-plot,can-trace-export,can-trace-export.test}.ts`、`can-trace.css`、`README.md`、`docs/features.md`。
+**Why:** 排查扭矩、计数器和间隔的关联需要逐帧核对。上下图独立计算纵轴、指标和缺值，共享参考帧、光标、选区和缩放。越界限值仅作用于主读数，切换对照列保留检查，交换主次复用两列数据并清除旧限值。复制和区间导出将两列读数、来源和差值放在同一帧，保留单读数原有格式。
+**验证:** `npm --prefix app/frontend test -- src/can-limits.test.ts src/can-trace.test.ts src/can-trace-data.test.ts src/can-trace-export.test.ts src/canpanel.test.ts src/parser-export.test.ts src/menu-contract.test.ts` 64 通过，`vitest run --maxWorkers=3 --minWorkers=1` 874 通过，`npm --prefix app/frontend run build` 通过。Windows WebView2 实测 Torque / Counter 联动，CSV 50,000 行逐一比对原始数据与参考差，25 个缺值未移位。BLF 字节和间隔 TSV 2,000 帧逐一核验。拖选、滚轮、按键和交换主次后双图光标同位，340–980 px 九种宽度均无横向溢出。
+
 ## 2026-12-29 — 搜索快捷键、按组合键反查占用，并让八项数据工具可直接绑定
 
 **Files:** `app/frontend/src/{keymap,keymap.test,keymap-ui,keymap-ui.test,main,menu-contract.test,canpanel,canpanel.test}.ts`、`styles.css`、`app/src-tauri/src/menu.rs`、`README.md`、`docs/features.md`。
