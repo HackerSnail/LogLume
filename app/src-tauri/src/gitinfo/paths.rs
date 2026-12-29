@@ -5,7 +5,11 @@ use git2::{
     build::CheckoutBuilder, ErrorCode, Index, IndexEntry, IndexTime, Oid, Repository, Status,
 };
 use std::fs;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
+
+mod conflicts;
+pub use conflicts::{git_conflict_plan, git_resolve_conflict, GitConflictPlan};
 
 fn index(repo: &Repository) -> Result<Index, String> {
     repo.index()
@@ -89,9 +93,13 @@ fn head_entry(repo: &Repository, path: &Path) -> Result<Option<IndexEntry>, Stri
     if !matches!(mode, 0o100644 | 0o100755 | 0o120000) {
         return Err("[git]不能对目录或子模块执行单文件操作".into());
     }
-    // Do not inherit stat data from the working copy. Its bytes can differ.
-    Ok(Some(IndexEntry {
-        id: file.id(),
+    Ok(Some(clean_entry(path, file.id(), mode)))
+}
+
+// Do not inherit stat data from the working copy or a conflict stage.
+fn clean_entry(path: &Path, id: Oid, mode: u32) -> IndexEntry {
+    IndexEntry {
+        id,
         mode,
         path: path.as_os_str().as_encoded_bytes().to_vec(),
         ctime: IndexTime::new(0, 0),
@@ -103,7 +111,7 @@ fn head_entry(repo: &Repository, path: &Path) -> Result<Option<IndexEntry>, Stri
         file_size: 0,
         flags: 0,
         flags_extended: 0,
-    }))
+    }
 }
 
 fn identity(entry: Option<&IndexEntry>) -> Option<(Oid, u32)> {
@@ -118,7 +126,7 @@ fn guard_file_slot(index: &Index, path: &Path) -> Result<(), String> {
             .ancestors()
             .skip(1)
             .take_while(|p| !p.as_os_str().is_empty())
-            .any(|p| index.get_path(p, 0).is_some())
+            .any(|p| (0..=3).any(|stage| index.get_path(p, stage).is_some()))
     {
         return Err("[git]该文件与暂存区中的目录或父文件冲突，请分别处理".into());
     }
@@ -245,14 +253,14 @@ pub struct GitDiscardPlan {
 struct Review {
     plan: GitDiscardPlan,
     index_revision: String,
-    disk_stamp: Option<(u64, Option<std::time::SystemTime>, bool)>,
+    disk_stamp: Option<DiskStamp>,
     before: Option<IndexEntry>,
     head: Option<IndexEntry>,
 }
 
-fn metadata_stamp(
-    disk: Option<&fs::Metadata>,
-) -> Option<(u64, Option<std::time::SystemTime>, bool)> {
+type DiskStamp = (u64, Option<std::time::SystemTime>, bool);
+
+fn metadata_stamp(disk: Option<&fs::Metadata>) -> Option<DiskStamp> {
     disk.map(|meta| (meta.len(), meta.modified().ok(), meta.is_symlink()))
 }
 
@@ -268,10 +276,52 @@ impl Review {
 
 const CHANGED: &str = "[git_changed]文件、分支或暂存区已变化，未丢弃改动，请刷新后重新确认";
 
+fn disk_revision(
+    repo: &Repository,
+    path: &Path,
+    disk: Option<&fs::Metadata>,
+) -> Result<u64, String> {
+    const CHANGED: &str = "[git_changed]核对期间文件已变化，请刷新后重试";
+    let mut stamp = DefaultHasher::new();
+    let bytes = disk.map(fs::Metadata::len);
+    bytes.hash(&mut stamp);
+    if let Some(meta) = disk {
+        let full = workdir(repo)?.join(path);
+        meta.modified().ok().hash(&mut stamp);
+        meta.permissions().readonly().hash(&mut stamp);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            meta.mode().hash(&mut stamp);
+        }
+        meta.is_symlink().hash(&mut stamp);
+        if meta.is_symlink() {
+            fs::read_link(&full)
+                .map_err(|e| format!("[git]读取文件链接失败：{e}"))?
+                .hash(&mut stamp);
+        } else {
+            let handle = same_file::Handle::from_path(&full)
+                .map_err(|e| format!("[git]读取文件标识失败：{e}"))?;
+            handle.hash(&mut stamp);
+            Oid::hash_file(git2::ObjectType::Blob, &full)
+                .map_err(|e| format!("[git]核对文件内容失败：{e}"))?
+                .hash(&mut stamp);
+            let after = work_file(repo, path)?.ok_or(CHANGED)?;
+            if after.is_symlink()
+                || after.len() != meta.len()
+                || after.modified().ok() != meta.modified().ok()
+                || same_file::Handle::from_path(&full).map_err(|_| CHANGED)? != handle
+            {
+                return Err(CHANGED.into());
+            }
+        }
+    }
+    Ok(stamp.finish())
+}
+
 /// A status code alone cannot tell two different edits apart. Compare the
 /// actual bytes as well. Hashing does not write the unstaged data into Git.
 fn inspect(repo: &Repository, rel: &str, working_only: bool) -> Result<Review, String> {
-    use std::hash::{DefaultHasher, Hash, Hasher};
     let path = safe_rel(rel)?;
     let disk = work_file(repo, path)?;
     let status = file_status(repo, rel)?;
@@ -313,37 +363,7 @@ fn inspect(repo: &Repository, rel: &str, working_only: bool) -> Result<Review, S
     let index_revision = super::changes::revision(repo, &index)?;
     index_revision.hash(&mut stamp);
     let bytes = disk.as_ref().map(fs::Metadata::len);
-    bytes.hash(&mut stamp);
-    if let Some(meta) = &disk {
-        let full = workdir(repo)?.join(path);
-        meta.modified().ok().hash(&mut stamp);
-        meta.permissions().readonly().hash(&mut stamp);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            meta.mode().hash(&mut stamp);
-        }
-        if meta.is_symlink() {
-            fs::read_link(&full)
-                .map_err(|e| format!("[git]读取文件链接失败：{e}"))?
-                .hash(&mut stamp);
-        } else {
-            let handle = same_file::Handle::from_path(&full)
-                .map_err(|e| format!("[git]读取文件标识失败：{e}"))?;
-            handle.hash(&mut stamp);
-            Oid::hash_file(git2::ObjectType::Blob, &full)
-                .map_err(|e| format!("[git]核对文件内容失败：{e}"))?
-                .hash(&mut stamp);
-            let after = work_file(repo, path)?.ok_or(CHANGED)?;
-            if after.is_symlink()
-                || after.len() != meta.len()
-                || after.modified().ok() != meta.modified().ok()
-                || same_file::Handle::from_path(&full).map_err(|_| CHANGED)? != handle
-            {
-                return Err(CHANGED.into());
-            }
-        }
-    }
+    disk_revision(repo, path, disk.as_ref())?.hash(&mut stamp);
     let plan = GitDiscardPlan {
         revision: format!("{:016x}", stamp.finish()),
         staged,
@@ -368,6 +388,37 @@ pub fn git_discard_plan(
     Ok(inspect(&open_repo(root)?, rel, working_only)?.plan)
 }
 
+// Checkout can take time. Reopen the index to preserve concurrent updates,
+// including unrelated files staged by another Git client.
+fn recheck(
+    repo: &Repository,
+    path: &Path,
+    index_revision: &str,
+    disk_stamp: Option<DiskStamp>,
+    changed: &str,
+) -> Result<Index, String> {
+    let mut index = index(repo)?;
+    index
+        .read(true)
+        .map_err(|e| format!("[git]重读暂存区失败：{e}"))?;
+    if super::changes::revision(repo, &index)? != index_revision
+        || metadata_stamp(work_file(repo, path)?.as_ref()) != disk_stamp
+    {
+        return Err(changed.into());
+    }
+    Ok(index)
+}
+
+fn install(prepared: Option<Prepared>, full: &Path, exists: bool) -> std::io::Result<()> {
+    if let Some(p) = prepared {
+        fs::rename(&p.file, full)
+    } else if exists {
+        fs::remove_file(full)
+    } else {
+        Ok(())
+    }
+}
+
 pub fn git_discard_path(
     root: &Path,
     rel: &str,
@@ -389,17 +440,13 @@ pub fn git_discard_path(
         .map(|e| prepare(&repo, path, e))
         .transpose()?;
     let full = workdir(&repo)?.join(path);
-    // Checkout can take time. Re-read the index and HEAD before writing, so
-    // even an unrelated change from another Git client will not be lost.
-    let refreshed = open_repo(root)?;
-    let mut index = index(&refreshed)?;
-    if super::changes::revision(&refreshed, &index)? != state.index_revision {
-        return Err(CHANGED.into());
-    }
-    let current = work_file(&refreshed, path)?;
-    if metadata_stamp(current.as_ref()) != state.disk_stamp {
-        return Err(CHANGED.into());
-    }
+    let mut index = recheck(
+        &repo,
+        path,
+        &state.index_revision,
+        state.disk_stamp,
+        CHANGED,
+    )?;
     let Review {
         plan, before, head, ..
     } = state;
@@ -407,13 +454,7 @@ pub fn git_discard_path(
     if staged {
         replace_entry(&mut index, path, head.as_ref())?;
     }
-    let result = if let Some(p) = prepared {
-        fs::rename(&p.file, &full)
-    } else if plan.bytes.is_some() {
-        fs::remove_file(&full)
-    } else {
-        Ok(())
-    };
+    let result = install(prepared, &full, plan.bytes.is_some());
     if let Err(e) = result {
         // A read-only or open destination may refuse replacement. Revert
         // only our own index entry and keep all unrelated entries intact.

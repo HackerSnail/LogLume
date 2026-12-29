@@ -367,6 +367,15 @@ pub struct GitFileStatus {
     pub kind: String,
     pub staged: bool,
     pub worktree: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conflict: Option<GitConflictSides>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct GitConflictSides {
+    pub ours: bool,
+    pub theirs: bool,
+    pub base: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -391,6 +400,8 @@ pub struct GitCommitFile {
 mod changes;
 #[cfg(test)]
 mod path_tests;
+#[cfg(test)]
+mod conflict_tests;
 pub use changes::{git_status, GitChanges, Selection as GitSelection};
 
 /// Walk HEAD backwards (time order), cap `limit`. Empty repo → empty list.
@@ -530,7 +541,10 @@ fn workdir(repo: &Repository) -> Result<std::path::PathBuf, String> {
 }
 
 mod paths;
-pub use paths::{git_discard_path, git_discard_plan, git_stage_path, git_unstage_path, GitDiscardPlan};
+pub use paths::{
+    git_conflict_plan, git_discard_path, git_discard_plan, git_resolve_conflict, git_stage_path,
+    git_unstage_path, GitConflictPlan, GitDiscardPlan,
+};
 
 #[derive(Debug, Serialize)]
 pub struct GitBranchInfo {
@@ -1502,8 +1516,11 @@ pub fn git_conflicts(root: &Path) -> Result<Vec<GitConflictInfo>, String> {
             .as_ref()
             .or(conflict.their.as_ref())
             .or(conflict.ancestor.as_ref())
-            .map(|e| String::from_utf8_lossy(&e.path).to_string())
-            .unwrap_or_default();
+            .map(|e| std::str::from_utf8(&e.path))
+            .transpose()
+            .map_err(|_| "[git]冲突文件名无法无损转换为 UTF-8，请使用 Git 客户端处理")?
+            .unwrap_or_default()
+            .to_owned();
         if path.is_empty() {
             continue;
         }
@@ -1515,57 +1532,6 @@ pub fn git_conflicts(root: &Path) -> Result<Vec<GitConflictInfo>, String> {
         });
     }
     Ok(out)
-}
-
-/// Resolve one conflict by taking a side: `ours` (用本地) or `theirs`
-/// (用远端). Writes that blob to the worktree and re-adds the path, which
-/// collapses the three index stages into stage 0.
-pub fn git_resolve_conflict(root: &Path, rel: &str, side: &str) -> Result<(), String> {
-    if side != "ours" && side != "theirs" {
-        return Err("[git]冲突处理方式只能是 ours 或 theirs".to_string());
-    }
-    let repo = open_repo(root)?;
-    let path = safe_rel(rel)?;
-    let mut index = repo.index().map_err(|e| format!("[git]读取索引失败：{e}"))?;
-    let mut chosen: Option<git2::Oid> = None;
-    for conflict in index
-        .conflicts()
-        .map_err(|e| format!("[git]读取冲突失败：{e}"))?
-    {
-        let conflict = conflict.map_err(|e| format!("[git]读取冲突失败：{e}"))?;
-        let current = conflict
-            .our
-            .as_ref()
-            .or(conflict.their.as_ref())
-            .or(conflict.ancestor.as_ref())
-            .map(|e| String::from_utf8_lossy(&e.path).to_string())
-            .unwrap_or_default();
-        if current != rel {
-            continue;
-        }
-        let entry = if side == "ours" {
-            conflict.our.as_ref()
-        } else {
-            conflict.their.as_ref()
-        };
-        chosen = entry.map(|e| e.id);
-        break;
-    }
-    let oid = chosen.ok_or_else(|| {
-        format!("[git_conflict]{rel} 不是冲突文件，或所选一侧不存在")
-    })?;
-    let blob = repo
-        .find_blob(oid)
-        .map_err(|e| format!("[git]读取所选版本失败：{e}"))?;
-    let full = workdir(&repo)?.join(path);
-    if let Some(dir) = full.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| format!("[git]创建目录失败：{e}"))?;
-    }
-    std::fs::write(&full, blob.content()).map_err(|e| format!("[git]写入冲突文件失败：{e}"))?;
-    index
-        .add_path(path)
-        .map_err(|e| format!("[git]标记冲突已解决失败：{e}"))?;
-    index.write().map_err(|e| format!("[git]写索引失败：{e}"))
 }
 
 #[cfg(test)]
@@ -2108,7 +2074,8 @@ mod tests {
         merge(&repo);
         let err = git_merge_commit(dir, "merge side").unwrap_err();
         assert!(err.starts_with("[git_conflict]"), "err was: {err}");
-        git_resolve_conflict(dir, "a.log", "theirs").unwrap();
+        let plan = git_conflict_plan(dir, "a.log", "theirs").unwrap();
+        git_resolve_conflict(dir, "a.log", "theirs", true, &plan.revision).unwrap();
         assert_eq!(read_text(&file), "side\n");
         assert!(git_conflicts(dir).unwrap().is_empty());
         let hash = git_merge_commit(dir, "merge side").unwrap();

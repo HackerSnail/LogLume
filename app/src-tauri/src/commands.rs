@@ -3002,19 +3002,33 @@ pub fn git_merge_abort(root: String) -> Result<(), IpcError> {
 
 /// Unmerged index entries for the conflict rows.
 #[tauri::command]
-pub fn git_conflicts(root: String) -> Result<Vec<crate::gitinfo::GitConflictInfo>, IpcError> {
-    crate::gitinfo::git_conflicts(Path::new(&root)).map_err(git_err)
+pub async fn git_conflicts(root: String) -> Result<Vec<crate::gitinfo::GitConflictInfo>, IpcError> {
+    git_read(move || crate::gitinfo::git_conflicts(Path::new(&root))).await
 }
 
-/// Resolve one conflict with `ours` (用本地) or `theirs` (用远端).
 #[tauri::command]
-pub fn git_resolve_conflict(
+pub async fn git_conflict_plan(
     root: String,
     path: String,
     side: String,
-) -> Result<(), IpcError> {
-    crate::gitinfo::git_resolve_conflict(Path::new(&root), &path, &side).map_err(git_err)
+) -> Result<crate::gitinfo::GitConflictPlan, IpcError> {
+    git_read(move || crate::gitinfo::git_conflict_plan(Path::new(&root), &path, &side)).await
 }
+
+#[tauri::command]
+pub async fn git_resolve_conflict(
+    root: String,
+    path: String,
+    side: String,
+    confirmed: bool,
+    revision: String,
+) -> Result<(), IpcError> {
+    git_file_task(move || {
+        crate::gitinfo::git_resolve_conflict(Path::new(&root), &path, &side, confirmed, &revision)
+    })
+    .await
+}
+
 /// Reveal a file in the system file manager (right-click menu parity).
 #[tauri::command]
 pub fn reveal_in_folder(path: String) -> Result<(), IpcError> {

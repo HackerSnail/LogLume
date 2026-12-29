@@ -1,6 +1,6 @@
 //! The panel must never infer what will be committed from the visible page.
 //! Count every change, including paths we cannot round-trip as UTF-8.
-use super::{open_repo, GitFileStatus};
+use super::{open_repo, GitConflictSides, GitFileStatus};
 use git2::Status;
 use serde::Serialize;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -52,6 +52,12 @@ fn kind(s: Status, staged: bool) -> Option<&'static str> {
 // cache updates and include the HEAD reference for branch switches.
 pub(super) fn revision(repo: &git2::Repository, index: &git2::Index) -> Result<String, String> {
     let mut stamp = DefaultHasher::new();
+    std::mem::discriminant(&repo.state()).hash(&mut stamp);
+    if repo.state() == git2::RepositoryState::Merge {
+        git2::Oid::hash_file(git2::ObjectType::Blob, repo.path().join("MERGE_HEAD"))
+            .map_err(|e| format!("[git]读取合并来源失败：{e}"))?
+            .hash(&mut stamp);
+    }
     let head = repo.find_reference("HEAD").map_err(|e| e.to_string())?;
     head.symbolic_target_bytes().hash(&mut stamp);
     match repo.head() {
@@ -70,9 +76,9 @@ pub(super) fn revision(repo: &git2::Repository, index: &git2::Index) -> Result<S
 
 pub fn git_status(root: &Path) -> Result<GitChanges, String> {
     let repo = open_repo(root)?;
-    let index = repo.index().map_err(|e| e.to_string())?;
+    let stages = repo.index().map_err(|e| e.to_string())?;
     let mut out = GitChanges {
-        revision: revision(&repo, &index)?,
+        revision: revision(&repo, &stages)?,
         ..GitChanges::default()
     };
     let mut opts = git2::StatusOptions::new();
@@ -109,6 +115,14 @@ pub fn git_status(root: &Path) -> Result<GitChanges, String> {
             kind: primary.into(),
             staged: index.is_some(),
             worktree,
+            conflict: conflict.then(|| {
+                let path = Path::new(path);
+                GitConflictSides {
+                    ours: stages.get_path(path, 2).is_some(),
+                    theirs: stages.get_path(path, 3).is_some(),
+                    base: stages.get_path(path, 1).is_some(),
+                }
+            }),
         });
     }
     out.all_revision = format!("{:016x}", all.finish());

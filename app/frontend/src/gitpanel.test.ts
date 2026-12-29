@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   GitBranchInfo,
   GitCommit,
+  GitConflictPlan,
   GitDiffPreview,
   GitDiscardPlan,
   GitFileChange,
@@ -31,7 +32,8 @@ const stagePath = vi.fn<(root: string, path: string) => Promise<void>>();
 const unstagePath = vi.fn<(root: string, path: string) => Promise<void>>();
 const discardPlan = vi.fn<(root: string, path: string, workingOnly: boolean) => Promise<GitDiscardPlan>>();
 const discardPath = vi.fn<(root: string, path: string, confirmed: boolean, workingOnly: boolean, revision: string) => Promise<void>>();
-const resolveConflict = vi.fn<(root: string, path: string, side: string) => Promise<void>>();
+const conflictPlan = vi.fn<(root: string, path: string, side: string) => Promise<GitConflictPlan>>();
+const resolveConflict = vi.fn<(root: string, path: string, side: string, confirmed: boolean, revision: string) => Promise<void>>();
 const fetchRemote = vi.fn<(root: string) => Promise<string>>();
 const pullRemote = vi.fn<(root: string) => Promise<{ status: string; message: string }>>();
 const pushRemote = vi.fn<(root: string, setUpstream?: boolean) => Promise<string>>();
@@ -81,7 +83,8 @@ vi.mock("./ipc", () => ({
   gitUnstagePath: (r: string, p: string) => unstagePath(r, p),
   gitDiscardPlan: (...args: Parameters<typeof discardPlan>) => discardPlan(...args),
   gitDiscardPath: (...args: Parameters<typeof discardPath>) => discardPath(...args),
-  gitResolveConflict: (r: string, p: string, s: string) => resolveConflict(r, p, s),
+  gitConflictPlan: (...args: Parameters<typeof conflictPlan>) => conflictPlan(...args),
+  gitResolveConflict: (...args: Parameters<typeof resolveConflict>) => resolveConflict(...args),
   gitFetch: (r: string) => fetchRemote(r),
   gitPull: (r: string) => pullRemote(r),
   gitPush: (r: string, u?: boolean) => pushRemote(r, u),
@@ -189,6 +192,7 @@ beforeEach(() => {
   unstagePath.mockResolvedValue(undefined);
   discardPlan.mockResolvedValue({ staged: false, worktree: true, bytes: 12, effect: "head", revision: "live" });
   discardPath.mockResolvedValue(undefined);
+  conflictPlan.mockResolvedValue({ revision: "checked", index_revision: "index", bytes: 12, target_id: "a1234567890", target_bytes: 0 });
   resolveConflict.mockResolvedValue(undefined);
   fetchRemote.mockResolvedValue("已从 origin 获取最新引用");
   pullRemote.mockResolvedValue({ status: "up_to_date", message: "已是最新（origin/main）" });
@@ -702,6 +706,78 @@ describe("Git panel parity", () => {
     expect(toast).toHaveBeenCalledWith("已切换到分支 feature");
   });
 
+  it("resolves by confirmed blob ID and treats zero-byte files as replacements", async () => {
+    probe.mockResolvedValue(repoInfo());
+    log.mockResolvedValue([]);
+    status.mockResolvedValue([{ ...change("a", "conflicted"), conflict: { base: false, ours: true, theirs: true } }]);
+    const { box, toast } = mount();
+    await settle();
+    expect(box.querySelector(".git-phase")?.textContent).toBe("双方新增");
+    const button = box.querySelector<HTMLButtonElement>('[title="用对方版本解决（theirs）"]')!;
+    button.click();
+    button.click();
+    await settle();
+    expect(conflictPlan).toHaveBeenCalledOnce();
+    expect(conflictPlan).toHaveBeenCalledWith("/repo/", "a", "theirs");
+    expect(ask.mock.calls[0][0]).toContain("a1234567（0 字节）");
+    expect(ask.mock.calls[0][0]).toContain("覆盖磁盘文件");
+    expect(ask.mock.calls[0][1]).toMatchObject({ kind: "warning", okLabel: "采用对方版本" });
+    expect(resolveConflict).toHaveBeenCalledWith("/repo/", "a", "theirs", true, "checked");
+    expect(toast).toHaveBeenCalledWith("已用对方版本解决：a");
+  });
+
+  it("labels the missing side and confirms deletion separately from a missing working copy", async () => {
+    probe.mockResolvedValue(repoInfo());
+    log.mockResolvedValue([]);
+    status.mockResolvedValue([{ ...change("gone.txt", "conflicted"), conflict: { base: true, ours: false, theirs: true } }]);
+    const plan = { revision: "remove", index_revision: "index", bytes: 12, target_id: null, target_bytes: null };
+    conflictPlan.mockResolvedValueOnce(plan).mockResolvedValueOnce({ ...plan, bytes: null });
+    const { box } = mount();
+    await settle();
+    expect(box.querySelector(".git-phase")!.textContent).toBe("本地删除");
+    box.querySelector<HTMLElement>(".git-item")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true }));
+    const remove = document.querySelector<HTMLButtonElement>(".ctx-menu-item.danger")!;
+    expect(remove.textContent).toContain("按本地一侧删除文件");
+    ask.mockResolvedValueOnce(false);
+    remove.click();
+    await settle();
+    expect(ask.mock.calls[0][0]).toContain("将删除磁盘文件");
+    expect(ask.mock.calls[0][1]).toMatchObject({ okLabel: "确认删除" });
+    expect(resolveConflict).not.toHaveBeenCalled();
+    box.querySelector<HTMLButtonElement>('[title="按本地一侧删除文件（ours）"]')!.click();
+    await settle();
+    expect(ask.mock.calls[1][0]).toContain("将保留删除状态");
+    expect(ask.mock.calls[1][1]).toMatchObject({ okLabel: "确认保留删除" });
+    expect(resolveConflict).toHaveBeenCalledWith("/repo/", "gone.txt", "ours", true, "remove");
+  });
+
+  it("rejects stale conflict rows before showing a dialog and after switching tabs", async () => {
+    probe.mockResolvedValue(repoInfo());
+    log.mockResolvedValue([]);
+    status.mockResolvedValue([{ ...change("work", "conflicted"), conflict: { base: true, ours: true, theirs: false } }]);
+    const { box, toast } = mount();
+    await settle();
+    const pick = () => box.querySelector<HTMLButtonElement>('[title="用本地版本解决（ours）"]')!.click();
+    const plan = { revision: "new", index_revision: "other", bytes: 0, target_id: "a", target_bytes: 12 };
+    conflictPlan.mockResolvedValueOnce(plan)
+      .mockResolvedValueOnce({ ...plan, index_revision: "index", target_id: null, target_bytes: null });
+    pick();
+    await settle();
+    pick();
+    await settle();
+    expect(toast).toHaveBeenCalledTimes(2);
+    expect(ask).not.toHaveBeenCalled();
+    let answer!: (ok: boolean) => void;
+    ask.mockImplementationOnce(() => new Promise(resolve => { answer = resolve; }));
+    pick();
+    await settle();
+    expect(ask).toHaveBeenCalledOnce();
+    box.remove();
+    answer(true);
+    await settle();
+    expect(resolveConflict).not.toHaveBeenCalled();
+  });
+
   it("switches the commit form for a merge in progress", async () => {
     probe.mockResolvedValue(repoInfo());
     status.mockResolvedValue([change("a.log", "conflicted")]);
@@ -721,7 +797,7 @@ describe("Git panel parity", () => {
     );
     // Conflicts offer exactly the local/remote side pickers.
     expect(box.querySelectorAll('.git-row-tool[title="用本地版本解决（ours）"]')).toHaveLength(1);
-    expect(box.querySelectorAll('.git-row-tool[title="用远端版本解决（theirs）"]')).toHaveLength(1);
+    expect(box.querySelectorAll('.git-row-tool[title="用对方版本解决（theirs）"]')).toHaveLength(1);
 
     // Refresh with no conflicts → the merge can be committed with the message.
     status.mockResolvedValue([]);

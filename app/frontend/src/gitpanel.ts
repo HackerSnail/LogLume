@@ -19,6 +19,7 @@ import {
   gitCheckoutCommit,
   gitCommitChanges,
   gitCommitFiles,
+  gitConflictPlan,
   gitDiffFile,
   gitDiscardPath,
   gitDiscardPlan,
@@ -46,6 +47,7 @@ import {
   type GitChanges,
   type GitCommit,
   type GitCommitFile,
+  type GitConflictSide,
   type GitFileChange,
   type GitDiscardPlan,
   type GitInfo,
@@ -82,6 +84,29 @@ const KIND_LABEL: Record<string, string> = {
   typechange: "类型变化",
 };
 
+function diskSize(bytes: number | null): string {
+  return bytes === null ? "当前磁盘上没有此文件" : `磁盘大小 ${bytes.toLocaleString()} 字节`;
+}
+
+function conflictLabel(c: GitFileChange): string {
+  const s = c.conflict;
+  if (!s) return "";
+  if (!s.ours && !s.theirs) return "双方缺失";
+  if (!s.ours) return s.base ? "本地删除" : "本地缺失";
+  if (!s.theirs) return s.base ? "对方删除" : "对方缺失";
+  return s.base ? "双方修改" : "双方新增";
+}
+
+function sideLabel(side: GitConflictSide): string {
+  return side === "ours" ? "本地" : "对方";
+}
+
+function conflictAction(c: GitFileChange, side: GitConflictSide): string {
+  return c.conflict?.[side] === false
+    ? `按${sideLabel(side)}一侧删除文件（${side}）`
+    : `用${sideLabel(side)}版本解决（${side}）`;
+}
+
 function discardMessage(file: string, plan: GitDiscardPlan, workingOnly: boolean): string {
   const where = !workingOnly && plan.staged ? "同时还原暂存区和磁盘文件。" : "";
   const effect = {
@@ -91,7 +116,7 @@ function discardMessage(file: string, plan: GitDiscardPlan, workingOnly: boolean
       plan.staged ? "将从磁盘删除此文件，并移除暂存的新文件。" : "将从磁盘删除此未跟踪文件。",
     unstage: "磁盘文件已不存在，将移除暂存区内的新增版本。",
   }[plan.effect];
-  const size = plan.bytes === null ? "当前磁盘上没有此文件" : `磁盘大小 ${plan.bytes.toLocaleString()} 字节`;
+  const size = diskSize(plan.bytes);
   return `${file}\n${size}\n\n${effect}\n此操作无法撤销。`;
 }
 
@@ -354,6 +379,7 @@ export function mountGitPanel(box: HTMLElement, path: string, hooks: GitPanelHoo
     lastCommits = commits;
     buildHead(info, changes.total);
     renderBody(root, info, changes, commits, merging);
+    syncCommit?.();
   }
 
   function placeholder(text: string): void {
@@ -762,7 +788,7 @@ export function mountGitPanel(box: HTMLElement, path: string, hooks: GitPanelHoo
         : "提交磁盘上的全部变更，筛选不影响范围";
       msg.readOnly = busy;
       msg.style.height = "auto";
-      msg.style.height = `${Math.min(msg.scrollHeight, 160)}px`;
+      msg.style.height = `${Math.min(msg.scrollHeight + 2, 160)}px`;
     };
     syncCommit = sync;
     scope.onchange = sync;
@@ -855,12 +881,13 @@ export function mountGitPanel(box: HTMLElement, path: string, hooks: GitPanelHoo
         : "合并进行中 · 冲突已全部解决";
     const hint = el("span", "git-merge-hint");
     hint.textContent =
-      conflicts > 0 ? "在「变更」中逐项选择用本地 / 用远端" : "可以提交合并";
+      conflicts > 0 ? "在「变更」中逐项核对本地和对方版本" : "可以提交合并";
     head.append(title, hint);
 
     const row = el("div", "git-commit-row");
     const msg = el("textarea", "git-commit-input");
     msg.rows = 1;
+    msg.setAttribute("aria-label", "合并提交信息");
     msg.value = `Merge ${remote?.upstream ?? remote?.remote ?? "remote"}`;
     const submit = el("button", "git-btn git-btn-primary");
     submit.append(icon("i-check"));
@@ -877,8 +904,10 @@ export function mountGitPanel(box: HTMLElement, path: string, hooks: GitPanelHoo
 
     const sync = (): void => {
       submit.disabled = busy || conflicts > 0 || msg.value.trim() === "";
+      abort.disabled = busy;
+      msg.readOnly = busy;
       msg.style.height = "auto";
-      msg.style.height = `${Math.min(msg.scrollHeight, 120)}px`;
+      msg.style.height = `${Math.min(msg.scrollHeight + 2, 120)}px`;
     };
     syncCommit = sync;
     msg.addEventListener("input", sync);
@@ -1245,7 +1274,7 @@ export function mountGitPanel(box: HTMLElement, path: string, hooks: GitPanelHoo
       const row = el("div", "git-item");
       if (c.kind === "conflicted") row.classList.add("git-conflict");
       const partial = c.staged && !!c.worktree;
-      const phase = partial ? "部分暂存" : c.staged ? "已暂存" : "";
+      const phase = partial ? "部分暂存" : c.staged ? "已暂存" : conflictLabel(c);
       const label = KIND_LABEL[c.kind] ?? c.kind;
       row.title = c.path + " · " + phase + label + (partial ? "，另有未暂存" + KIND_LABEL[c.worktree!] : "");
       const badge = el("span", `git-badge git-badge-${c.kind}`);
@@ -1260,7 +1289,8 @@ export function mountGitPanel(box: HTMLElement, path: string, hooks: GitPanelHoo
         state.classList.toggle("partial", partial);
         row.append(state);
       }
-      row.append(buildChangeTools(root, c));
+      const resolve = (side: GitConflictSide) => void resolveConflict(root, c, side, changes.revision, row);
+      row.append(buildChangeTools(root, c, resolve));
       const preview = () => {
         const selected = partial && filters.category === "working" ? "WORKTREE" : c.staged ? "INDEX" : "HEAD";
         void showDiff(root, c.path, selected, `${label}：${c.path}`, undefined, partial);
@@ -1273,10 +1303,9 @@ export function mountGitPanel(box: HTMLElement, path: string, hooks: GitPanelHoo
           { label: "查看差异", run: preview },
         ];
         if (c.kind === "conflicted") {
-          acts.push(
-            { label: "用本地版本解决", run: () => void resolveConflict(root, c.path, "ours", "本地") },
-            { label: "用远端版本解决", run: () => void resolveConflict(root, c.path, "theirs", "远端") },
-          );
+          for (const side of ["ours", "theirs"] as const) {
+            acts.push({ label: conflictAction(c, side), danger: c.conflict?.[side] === false, run: () => resolve(side) });
+          }
         } else if (c.staged) {
           if (partial) acts.push({
             label: "暂存后续修改",
@@ -1308,7 +1337,7 @@ export function mountGitPanel(box: HTMLElement, path: string, hooks: GitPanelHoo
   }
 
   /** Per-file tools: stage/unstage/discard, or conflict side-picking. */
-  function buildChangeTools(root: string, c: GitFileChange): HTMLElement {
+  function buildChangeTools(root: string, c: GitFileChange, resolve: (side: GitConflictSide) => void): HTMLElement {
     const tools = el("span", "git-row-tools");
     const add = (iconId: string, title: string, action: () => void): void => {
       const btn = el("button", "git-row-tool");
@@ -1322,12 +1351,10 @@ export function mountGitPanel(box: HTMLElement, path: string, hooks: GitPanelHoo
       tools.append(btn);
     };
     if (c.kind === "conflicted") {
-      add("i-check", "用本地版本解决（ours）", () =>
-        void resolveConflict(root, c.path, "ours", "本地"),
-      );
-      add("i-target", "用远端版本解决（theirs）", () =>
-        void resolveConflict(root, c.path, "theirs", "远端"),
-      );
+      for (const side of ["ours", "theirs"] as const) {
+        const iconId = c.conflict?.[side] === false ? "i-minus" : side === "ours" ? "i-check" : "i-target";
+        add(iconId, conflictAction(c, side), () => resolve(side));
+      }
       return tools;
     }
     if (c.staged) {
@@ -1344,7 +1371,12 @@ export function mountGitPanel(box: HTMLElement, path: string, hooks: GitPanelHoo
     return tools;
   }
 
-  async function discardChange(root: string, c: GitFileChange, workingOnly: boolean, origin: HTMLElement): Promise<void> {
+  /** Bind both confirmations to the visible row and the exact backend review. */
+  async function reviewFile<T>(
+    origin: HTMLElement, inspect: () => Promise<T>,
+    describe: (plan: T) => { message: string; title: string; okLabel: string } | null,
+    apply: (plan: T) => Promise<string>,
+  ): Promise<void> {
     if (busy || stale() || !origin.isConnected) return;
     busy = true;
     syncCommit?.();
@@ -1352,23 +1384,21 @@ export function mountGitPanel(box: HTMLElement, path: string, hooks: GitPanelHoo
       if (!stale() && origin.isConnected) hooks.toast("正在核对磁盘文件和暂存区…");
     }, 400);
     try {
-      const plan = await gitDiscardPlan(root, c.path, workingOnly);
+      const plan = await inspect();
       window.clearTimeout(reminder);
       if (stale() || !origin.isConnected) return;
-      if (plan.staged !== c.staged || plan.worktree !== (!c.staged || !!c.worktree)) {
-        hooks.toast("文件暂存状态已变化，请重新选择");
+      const dialog = describe(plan);
+      if (!dialog) {
+        hooks.toast("文件或暂存状态已变化，请重新选择");
         await load();
         return;
       }
-      const go = await ask(discardMessage(c.path, plan, workingOnly), {
-        title: workingOnly ? "仅丢弃未暂存改动" : "丢弃此文件的全部改动",
-        kind: "warning",
-        okLabel: plan.effect === "remove" ? "确认删除" : workingOnly ? "恢复暂存版本" : "确认丢弃",
-        cancelLabel: "取消",
+      const go = await ask(dialog.message, {
+        title: dialog.title, kind: "warning", okLabel: dialog.okLabel, cancelLabel: "取消",
       });
       if (!go || stale() || !origin.isConnected) return;
-      await gitDiscardPath(root, c.path, true, workingOnly, plan.revision);
-      hooks.toast(workingOnly ? `已丢弃未暂存改动：${c.path}` : `已丢弃改动：${c.path}`);
+      const message = await apply(plan);
+      hooks.toast(message);
       await load();
     } catch (err) {
       if (!stale()) {
@@ -1382,16 +1412,42 @@ export function mountGitPanel(box: HTMLElement, path: string, hooks: GitPanelHoo
     }
   }
 
-  async function resolveConflict(
-    root: string,
-    path: string,
-    side: "ours" | "theirs",
-    label: string,
+  function discardChange(root: string, c: GitFileChange, workingOnly: boolean, origin: HTMLElement): Promise<void> {
+    return reviewFile(origin, () => gitDiscardPlan(root, c.path, workingOnly), plan => {
+      if (plan.staged !== c.staged || plan.worktree !== (!c.staged || !!c.worktree)) return null;
+      return {
+        message: discardMessage(c.path, plan, workingOnly),
+        title: workingOnly ? "仅丢弃未暂存改动" : "丢弃此文件的全部改动",
+        okLabel: plan.effect === "remove" ? "确认删除" : workingOnly ? "恢复暂存版本" : "确认丢弃",
+      };
+    }, async plan => {
+      await gitDiscardPath(root, c.path, true, workingOnly, plan.revision);
+      return workingOnly ? `已丢弃未暂存改动：${c.path}` : `已丢弃改动：${c.path}`;
+    });
+  }
+
+  function resolveConflict(
+    root: string, c: GitFileChange, side: GitConflictSide, indexRevision: string, origin: HTMLElement,
   ): Promise<void> {
-    await runAction(
-      () => gitResolveConflict(root, path, side),
-      `已用${label}版本解决：${path}`,
-    );
+    const label = sideLabel(side);
+    return reviewFile(origin, () => gitConflictPlan(root, c.path, side), plan => {
+      if (plan.index_revision !== indexRevision ||
+          (c.conflict && c.conflict[side] !== (plan.target_id !== null))) return null;
+      const remove = plan.target_id === null;
+      const effect = remove
+        ? `${label}一侧没有此文件。${plan.bytes === null ? "将保留删除状态" : "将删除磁盘文件"}，并将此冲突标记为已解决。`
+        : `将采用${label}版本 ${plan.target_id!.slice(0, 8)}（${plan.target_bytes!.toLocaleString()} 字节），` +
+          `${plan.bytes === null ? "创建磁盘文件" : "覆盖磁盘文件"}并暂存。`;
+      return {
+        message: `${c.path}\n${diskSize(plan.bytes)}\n\n${effect}` +
+          (plan.bytes === null ? "" : "\n磁盘上的手工修改将丢失，请先核对。"),
+        title: conflictAction(c, side),
+        okLabel: remove ? (plan.bytes === null ? "确认保留删除" : "确认删除") : `采用${label}版本`,
+      };
+    }, async plan => {
+      await gitResolveConflict(root, c.path, side, true, plan.revision);
+      return plan.target_id === null ? `已按删除解决冲突：${c.path}` : `已用${label}版本解决：${c.path}`;
+    });
   }
 
   // ---- commit graph -------------------------------------------------------

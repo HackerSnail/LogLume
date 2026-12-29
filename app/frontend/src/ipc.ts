@@ -298,7 +298,7 @@ const IPC_ERROR_ZH: Record<IpcErrorCode, string> = {
   ai_network: "无法连接 AI 服务%s",
   git: "Git 操作失败%s",
   git_dirty: "工作区有未提交改动%s",
-  git_unconfirmed: "需要确认才能丢弃文件改动%s",
+  git_unconfirmed: "此 Git 操作需要确认%s",
   git_changed: "Git 操作已停止%s",
   git_conflict: "存在未解决的冲突%s",
   git_identity: "缺少提交者身份%s",
@@ -1912,6 +1912,7 @@ export interface GitFileChange {
   kind: string;
   staged: boolean;
   worktree?: string | null;
+  conflict?: Omit<GitConflictInfo, "path">;
 }
 
 export interface GitChanges {
@@ -2184,13 +2185,24 @@ export function gitConflicts(root: string): Promise<GitConflictInfo[]> {
   return call<GitConflictInfo[]>("git_conflicts", { root });
 }
 
-/** Resolve one conflict with `ours` (用本地) or `theirs` (用远端). */
+export type GitConflictSide = "ours" | "theirs";
+
+export interface GitConflictPlan {
+  revision: string;
+  index_revision: string;
+  bytes: number | null;
+  target_id: string | null;
+  target_bytes: number | null;
+}
+
+export function gitConflictPlan(root: string, path: string, side: GitConflictSide): Promise<GitConflictPlan> {
+  return call<GitConflictPlan>("git_conflict_plan", { root, path, side });
+}
+
 export function gitResolveConflict(
-  root: string,
-  path: string,
-  side: "ours" | "theirs",
+  root: string, path: string, side: GitConflictSide, confirmed: boolean, revision: string,
 ): Promise<void> {
-  return call<void>("git_resolve_conflict", { root, path, side });
+  return call<void>("git_resolve_conflict", { root, path, side, confirmed, revision });
 }
 
 // ---- launch args / single instance (Plan 43) -----------------------------------

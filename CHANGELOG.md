@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-29 — 按实际冲突版本确认覆盖或删除，保护手工修改与无关路径
+
+**Files:** `app/src-tauri/src/{commands,lib,gitinfo,gitinfo/changes,gitinfo/paths,gitinfo/paths/conflicts,gitinfo/conflict_tests}.rs`、`app/frontend/src/{gitpanel,gitpanel.test,ipc}.ts`、`styles.css`、`README.md`、`docs/features.md`。
+**Why:** 原流程先直接覆盖文件，索引上锁时会丢失手工修改，还会改写其他硬链接，无法选择删除。改为按字面路径和冲突阶段读取版本，确认前后核对磁盘内容、分支、合并来源和索引。保留 Git 的解决前记录，临时检出后替换指定文件，磁盘失败时尝试恢复原冲突。标明缺失一侧、空版本和删除，窄栏合并输入框与按钮分行。
+**验证:** `cargo test --locked -p lumelog-app --lib gitinfo::conflict_tests:: -- --nocapture` 修复前 3 失败、修复后首批 3 通过，追加锁定回滚、版本和路径用例后 `cargo test --locked -p lumelog-app --lib gitinfo::` 45 通过。`npm --prefix app/frontend test -- src/gitpanel.test.ts src/inspector-git.test.ts src/ipc.test.ts src/menu-contract.test.ts` 67 通过，`vitest run --maxWorkers=3 --minWorkers=1` 881 通过，`npm --prefix app/frontend run build` 通过。`cargo test --locked --workspace` 854 通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings` 通过。Windows WebView2 独立仓库 16 处冲突，替代确认框，实际解决 6 处并用 Git 校验两侧、删除、中文与方括号文件、硬链接、其他暂存及 10 处剩余冲突。取消和等长同时间戳改写均未覆盖，200/280/445 px 面板无溢出。Unix 专用链接测试未在本机运行。
+
 ## 2026-12-29 — 部分暂存文件一键还原到暂存版本，确认前后核对实际内容
 
 **Files:** `app/frontend/src/{gitpanel,gitpanel.test,ipc,ipc.test}.ts`、`app/src-tauri/src/{commands,lib,gitinfo,gitinfo/paths,gitinfo/path_tests}.rs`、`README.md`、`docs/features.md`。

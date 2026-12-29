@@ -1965,7 +1965,7 @@ html[data-tauri-platform="mac"] .win-btns {
   background: color-mix(in srgb, #d53f8c 14%, transparent);
 }
 .git-conflict .git-path {
-  color: #d53f8c;
+  color: color-mix(in srgb, #d53f8c 60%, var(--fg));
 }
 .git-path {
   flex: 1 1 0;
@@ -2422,23 +2422,29 @@ html[data-tauri-platform="mac"] .win-btns {
 }
 .git-merge-head {
   display: flex;
-  align-items: baseline;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 2px 8px;
   min-width: 0;
+  font-size: 11px;
+  line-height: 1.5;
 }
 .git-merge-title {
-  flex: none;
-  color: #d53f8c;
-  font-size: 11px;
+  color: color-mix(in srgb, #d53f8c 60%, var(--fg));
   font-weight: 600;
 }
 .git-merge-hint {
-  min-width: 0;
-  overflow: hidden;
   color: var(--muted);
-  font-size: 11px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+}
+.git-merge-bar .git-commit-row {
+  flex-wrap: wrap;
+}
+.git-merge-bar .git-commit-input {
+  flex: 1 0 100%;
+}
+.git-merge-bar .git-btn {
+  flex: 1 1 86px;
+  justify-content: center;
+  height: 26px;
 }
 /* Sync block: remote · branch, ahead/behind badge, fetch/pull/push. */
 .git-sec-title {
