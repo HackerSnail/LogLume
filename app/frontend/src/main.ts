@@ -161,6 +161,7 @@ import { ClosedFiles, historyKey, normalizeSession, parseSession, StartupPlan, t
 import { MonitorPoll, monitorNotice, type MonitorProblem } from "./monitor-poll";
 import { FollowActions, monitorMode, monitorTitle, resumeTail, tailState, trackAppend, type TailState } from "./monitor";
 import type { MonitorEntry, MonitorRow } from "./monitor-report";
+import { SourcePositions, type SourceChange } from "./source-positions";
 import {
   addTag,
   parseTagStore,
@@ -241,7 +242,6 @@ let extBarDocId: number | null = null;
 // Tail follow (Roadmap): per-doc on/paused state + one owner-bound "back to bottom" chip.
 const followStates = new Map<number, TailState>();
 const alertPanels = new Map<number, import("./alert-view").AlertPanel>();
-let positioningTail: number | undefined;
 const followActions = new FollowActions(jumpToTailChange, resumeFollow);
 const tailToast = new Map<number, { pending: number; at: number }>();
 const indexing = new Set<number>();
@@ -349,7 +349,7 @@ const tabs = new TabStrip(tabsEl, {
     for (const [owner, bar] of logFindBars) bar.activate(owner === id);
     for (const [owner, bar] of editorFindBars) bar.activate(owner === id);
     timingDialog?.activate(id);
-    resumeSourceLine(id);
+    pendingSourceLines.resume(id);
     if (parserOwner !== null && id !== parserOwner) clearParser("文档已切换，请重新解析");
     issues?.activate(id);
     tables?.activate(id);
@@ -1765,9 +1765,17 @@ function closeMf4(): void {
 
 let tables: import("./tableview").TableWorkspace | undefined;
 let issues: import("./issueview").IssueWorkspace | undefined;
-const pendingSourceLines = new Map<number, { line: number; point?: RecordPoint; restore?: boolean; current?: () => boolean; record?: boolean }>();
+const pendingSourceLines = new SourcePositions({
+  ready: (id, line) => tabs.active()?.info.docId === id && (!indexing.has(id) || (indexed.get(id) ?? 0) > line),
+  restore: (id, line) => lists.get(id)?.scrollToLine(line - 1),
+  jump: (id, pending) => {
+    const jump = () => locateRecord(id, pending.line, pending.point, pending.current);
+    if (pending.record === false) navigation.withoutRecording(jump);
+    else jump();
+  },
+});
 
-function invalidateDocumentTools(id: number, afterEdit = false): void {
+function invalidateDocumentTools(id: number, change: SourceChange = "replace"): void {
   if (editBar?.id === id) editBar.close();
   aiPanel?.cancelPreparation("文档已变化，未发送", id);
   scriptModal?.invalidateSource(id);
@@ -1775,31 +1783,14 @@ function invalidateDocumentTools(id: number, afterEdit = false): void {
   if (replaceDialog?.id === id) replaceDialog.invalidate();
   compareDialog?.invalidate(id);
   timingDialog?.invalidate(id);
-  pendingSourceLines.delete(id);
+  pendingSourceLines.invalidate(id, change);
   invalidateCan(id);
   logFindBars.get(id)?.invalidate();
-  queries?.invalidate(id, afterEdit);
+  queries?.invalidate(id, change === "edit");
   tables?.invalidate(id);
   issues?.invalidate(id);
   if (fieldExport?.docId === id) fieldExport.invalidate();
   if (parserOwner === id) clearParser("文档已变化，请重新解析");
-}
-
-function resumeSourceLine(id: number): void {
-  const pending = pendingSourceLines.get(id);
-  if (!pending || tabs.active()?.info.docId !== id) return;
-  if (indexing.has(id) && (indexed.get(id) ?? 0) <= pending.line) return;
-  requestAnimationFrame(() => {
-    if (pendingSourceLines.get(id) !== pending || tabs.active()?.info.docId !== id) return;
-    pendingSourceLines.delete(id);
-    if (pending.restore) {
-      lists.get(id)?.scrollToLine(pending.line - 1);
-    } else {
-      const jump = () => locateRecord(id, pending.line, pending.point, pending.current);
-      if (pending.record === false) navigation.withoutRecording(jump);
-      else jump();
-    }
-  });
 }
 
 function locateRecord(id: number, line: number, point?: RecordPoint, current?: () => boolean): void {
@@ -3553,7 +3544,7 @@ function onIndexProgress(p: IndexProgress): void {
   const list = lists.get(p.docId);
   if (!list) return;
   if (p.error) pendingSourceLines.delete(p.docId);
-  if (!p.done && !p.error) resumeSourceLine(p.docId);
+  if (!p.done && !p.error) pendingSourceLines.resume(p.docId);
   if (p.done || p.error) {
     indexing.delete(p.docId);
     ds.totalLines = p.indexedLines;
@@ -3564,7 +3555,7 @@ function onIndexProgress(p: IndexProgress): void {
       if (p.error) bookmarkDialog.invalidate();
       else bookmarkDialog.indexed();
     }
-    resumeSourceLine(p.docId);
+    pendingSourceLines.resume(p.docId);
     if (p.docId === tabs.active()?.info.docId) {
       updateInspector(p.docId);
     }
@@ -4058,7 +4049,7 @@ function restoreLocation(id: number, place: FileLocation): void {
     h.view.dispatch({ selection: { anchor: at }, scrollIntoView: true });
   } else if (place.line > 1 && place.monitor !== "follow") {
     pendingSourceLines.set(id, { line: place.line, restore: true });
-    resumeSourceLine(id);
+    pendingSourceLines.resume(id);
   }
 }
 
@@ -4803,7 +4794,7 @@ async function mountDoc(info: DocInfo, path: string, opts?: OpenOptions): Promis
     },
     onEdit: () => {
       if (!editorRef) return;
-      invalidateDocumentTools(info.docId, true);
+      invalidateDocumentTools(info.docId, "edit");
       state.totalLines = editorRef.view.state.doc.lines;
       inspectorDetails?.edit(info.docId, bufferInfo(editorRef));
       if (editorRef.isDirty()) scheduleRecovery(info.docId);
@@ -5435,6 +5426,7 @@ async function changeMonitor(docId: number, start: boolean): Promise<void> {
 
 function setFollow(on: boolean, docId = tabs.active()?.info.docId): void {
   if (docId === undefined || !lists.has(docId)) return;
+  if (on) pendingSourceLines.delete(docId);
   const st = tailState(on ? "follow" : "browse");
   followStates.set(docId, st);
   const ds = docStates.get(docId);
@@ -5447,13 +5439,11 @@ function setFollow(on: boolean, docId = tabs.active()?.info.docId): void {
 }
 
 function onListScroll(docId: number, top: number, maxScroll: number): void {
-  if (docId === tabs.active()?.info.docId) {
-    // Manual scrolling before indexing completes takes priority.
-    if (top > 0 && pendingSourceLines.get(docId)?.restore) pendingSourceLines.delete(docId);
-    scheduleSession();
-  }
+  if (docId !== tabs.active()?.info.docId) return;
+  scheduleSession();
+  if (!pendingSourceLines.manual(docId, top)) return;
   const st = followStates.get(docId);
-  if (!st?.on || positioningTail === docId || docId !== tabs.active()?.info.docId) return;
+  if (!st?.on) return;
   if (isNearBottom(top, maxScroll)) {
     if (st.paused) {
       resumeTail(st);
@@ -5468,9 +5458,7 @@ function onListScroll(docId: number, top: number, maxScroll: number): void {
 /** Refreshing a view or locating the first change can move it within one
  * screen of the bottom. Only a separate scroll should resume the tail. */
 function preserveFollow(docId: number, move: () => void): void {
-  const previous = positioningTail;
-  positioningTail = docId;
-  try { move(); } finally { positioningTail = previous; }
+  pendingSourceLines.preserving(docId, move);
 }
 
 function jumpToTailChange(docId: number): void {
@@ -5483,6 +5471,7 @@ function jumpToTailChange(docId: number): void {
 function resumeFollow(docId: number): void {
   const st = followStates.get(docId);
   if (!st?.on || tabs.active()?.info.docId !== docId) return;
+  pendingSourceLines.delete(docId);
   resumeTail(st);
   followActions.hide(docId);
   const list = lists.get(docId);
@@ -5541,7 +5530,7 @@ async function handleReadonlyAppend(docId: number, path: string): Promise<void> 
     else tracker?.append();
     if (encodingChanged) refreshSidebar();
     preserveFollow(docId, () => {
-      invalidateDocumentTools(docId);
+      invalidateDocumentTools(docId, "append");
       list.refreshTail(previous);
     });
     if (st?.on && !st.paused) list.scrollToBottom();

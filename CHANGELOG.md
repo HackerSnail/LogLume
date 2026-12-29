@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-30 — 后台日志追加保留阅读位置，恢复到末尾附近也不自动解除暂停
+
+**Files:** `app/frontend/src/main.ts`、`source-positions.ts`、`source-positions.test.ts`、`docs/features.md`。
+**Why:** 后台标签在首次激活之前收到新增行，原来的待恢复位置会被当成过期查找结果清除。按变更类型保留追加前的阅读位置并清除旧查询，绘制前复核活动标签和索引，程序滚动不再误判为用户回到底部。明确继续跟随时丢弃旧定位。
+**验证:** `npm --prefix app/frontend test -- src/source-positions.test.ts src/listview.test.ts src/virtualscroll.test.ts src/monitor-report.test.ts src/monitor-overview.test.ts src/alert-presets.test.ts src/alert-model.test.ts src/alert-view.test.ts src/ipc-doc.test.ts src/monitor.test.ts src/monitor-poll.test.ts src/keymap.test.ts src/menu-contract.test.ts src/tabs.test.ts src/statusbar.test.ts src/listview-dom.test.ts src/recordview.test.ts src/navigation.test.ts src/session.test.ts` 219 通过，`vitest run --maxWorkers=3 --minWorkers=1` 1078 通过，`npm --prefix app/frontend run build` 通过。Windows WebView2 三标签各 600 行。改前靠近尾部的暂停标签自行跟随，后台两个标签收到追加后都回到首行。改后重开保留暂停，后台追加后分别定位第 290 行与第 210 行，新增一行可定位第 601 行，End 正常恢复跟随。
+
 ## 2026-12-30 — 会话优先保存勾选提醒的日志，超限与写入失败时明确提示
 
 **Files:** `app/frontend/src/{session,alert-view}.ts` 及对应测试、`alert-binding.ts`、`main.ts`、`docs/features.md`。
