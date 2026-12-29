@@ -79,15 +79,13 @@ import {
   FONT_BASE,
   type LineOp,
 } from "./editorops";
+import { mountOverview } from "./overview";
 import { inverseRows, lineEdit, mapRowPosition, type RowMove } from "./line-edit";
 import {
   classifyMove,
   extractMacroOps,
-  lineAtY,
-  overviewBuckets,
   MACRO_MAX_OPS,
   MACRO_PLAY_MAX,
-  OVERVIEW_MAX_LINES,
   type MacroOp,
   type MoveBy,
   type CursorSpot,
@@ -421,9 +419,8 @@ export async function openEditable(
   // Plan 29 editor tools state.
   let macro: MacroOp[] | null = null; // non-null while recording
   let recorded: MacroOp[] = []; // last finished macro
-  let minimapOn = true;
+  let overview: ReturnType<typeof mountOverview> | undefined;
   let currentMode = opts.path ? autoModeIdForPath(opts.path) : autoModeId(opts.ext);
-  let overviewRedrawQueued = false;
   // Language packages load on demand, so a mode switch resolves asynchronously;
   // the token makes a slow early request lose to a later one instead of
   // overwriting it.
@@ -580,8 +577,7 @@ export async function openEditable(
         },
         wordMove: (by, cmd) => recordHooked({ kind: "move", by }, cmd),
         wordDelete: (dir, cmd) => recordHooked({ kind: "del-word", dir }, cmd),
-        queueOverview: queueOverviewRedraw,
-        minimapOn: () => minimapOn,
+        queueOverview: () => overview?.queue(),
       },
     ),
     parent: opts.parent,
@@ -592,77 +588,7 @@ export async function openEditable(
     dirty = true;
   }
 
-  // ---- overview strip (Plan 29) ----------------------------------------------
-
-  const overview = document.createElement("canvas");
-  overview.className = "cm-overview";
-  view.dom.appendChild(overview);
-  const viewDom = view.dom as HTMLElement & { style: CSSStyleDeclaration };
-  viewDom.style.position = "relative";
-
-  function queueOverviewRedraw(): void {
-    if (overviewRedrawQueued || destroyed) return;
-    overviewRedrawQueued = true;
-    requestAnimationFrame(() => {
-      overviewRedrawQueued = false;
-      drawOverview();
-    });
-  }
-
-  function drawOverview(): void {
-    const px = overview.clientHeight;
-    const dpr = window.devicePixelRatio || 1;
-    overview.width = Math.max(1, Math.trunc(overview.clientWidth * dpr));
-    overview.height = Math.max(1, Math.trunc(px * dpr));
-    const ctx = overview.getContext("2d");
-    if (!ctx || px <= 0) return;
-    const d = view.state.doc;
-    const total = d.lines;
-    ctx.scale(dpr, dpr);
-    ctx.clearRect(0, 0, overview.clientWidth, px);
-    if (total > OVERVIEW_MAX_LINES) return; // guard: viewport frame only
-    const buckets = overviewBuckets(total, px);
-    const w = overview.clientWidth;
-    for (const [from, to] of buckets) {
-      // Non-empty line ratio → intensity; blank runs show as background.
-      let nonEmpty = 0;
-      for (let n = from; n <= to; n++) if (d.line(n).text.trim() !== "") nonEmpty++;
-      const ratio = nonEmpty / Math.max(1, to - from + 1);
-      const yTop = ((from - 1) / total) * px;
-      const yH = Math.max(1, ((to - from + 1) / total) * px);
-      ctx.fillStyle = `rgba(128,140,155,${0.25 + ratio * 0.55})`;
-      ctx.fillRect(0, yTop, w, yH);
-    }
-    // Viewport window.
-    const ranges = view.visibleRanges;
-    if (ranges.length > 0) {
-      const yTop = ((d.lineAt(ranges[0]!.from).number - 1) / total) * px;
-      const yBot = (d.lineAt(ranges[ranges.length - 1]!.to).number / total) * px;
-      ctx.fillStyle = "rgba(47,111,235,0.22)";
-      ctx.fillRect(0, yTop, w, Math.max(2, yBot - yTop));
-    }
-  }
-
-  function overviewJump(clientY: number, initial = false): void {
-    const rect = overview.getBoundingClientRect();
-    const line = lineAtY(clientY - rect.top, rect.height, view.state.doc.lines);
-    const ln = view.state.doc.line(Math.max(1, Math.min(line, view.state.doc.lines)));
-    view.dispatch({
-      selection: { anchor: ln.from }, userEvent: initial ? "navigate.overview" : undefined,
-      effects: EditorView.scrollIntoView(ln.from, { y: "center" }),
-    });
-  }
-  overview.addEventListener("pointerdown", (e) => {
-    overview.setPointerCapture(e.pointerId);
-    overviewJump(e.clientY, true);
-    const move = (ev: PointerEvent) => overviewJump(ev.clientY);
-    const up = () => {
-      overview.removeEventListener("pointermove", move);
-      overview.removeEventListener("pointerup", up);
-    };
-    overview.addEventListener("pointermove", move);
-    overview.addEventListener("pointerup", up);
-  });
+  overview = mountOverview(view);
 
   return {
     docId: opts.info.docId,
@@ -771,13 +697,8 @@ export async function openEditable(
     playMacro: (times = 1, ops?: MacroOp[]) => {
       replayOps(view, ops ?? recorded, times);
     },
-    setMinimap: (on: boolean) => {
-      minimapOn = on;
-      overview.style.display = on ? "" : "none";
-      if (on) queueOverviewRedraw();
-      return minimapOn;
-    },
-    isMinimap: () => minimapOn,
+    setMinimap: overview.setVisible,
+    isMinimap: overview.visible,
     playMacroToEnd: () => {
       if (recorded.length === 0) return 0;
       let runs = 0;
@@ -802,6 +723,7 @@ export async function openEditable(
     currentMode: () => currentMode,
     destroy: () => {
       destroyed = true; // a language still in flight must not touch a dead view
+      overview?.destroy();
       view.destroy();
     },
   };
@@ -962,7 +884,6 @@ function buildState(
     wordMove(by: "word-left" | "word-right", cmd: (v: EditorView) => boolean): boolean;
     wordDelete(dir: "forward" | "backward", cmd: (v: EditorView) => boolean): boolean;
     queueOverview(): void;
-    minimapOn(): boolean;
   },
 ): EditorState {
   return EditorState.create({
@@ -1052,7 +973,7 @@ function buildState(
           tools.cursorCount(u.state.selection.ranges.length);
         }
         if (u.docChanged || u.viewportChanged || u.geometryChanged) {
-          if (tools.minimapOn()) tools.queueOverview();
+          tools.queueOverview();
         }
       }),
     ],

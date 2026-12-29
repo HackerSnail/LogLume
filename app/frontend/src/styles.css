@@ -3230,17 +3230,34 @@ html[data-tauri-platform="mac"] .win-btns {
 .cm-bookmarked-line {
   background: color-mix(in srgb, var(--accent) 7%, transparent);
 }
-/* Overview strip (Plan 29): document map overlay on the editor's right edge. */
+/* Keep the document map clear of the text and native scrollbars. */
+.cm-editor { --overview-width: 36px; }
+.cm-editor .cm-scroller.cm-with-overview { margin-right: var(--overview-width); }
 .cm-overview {
   position: absolute;
   top: 0;
   right: 0;
   bottom: 0;
-  width: 36px;
+  width: var(--overview-width);
   z-index: 8;
   cursor: pointer;
+  overflow: hidden;
+  touch-action: none;
+  user-select: none;
   border-left: 1px solid var(--border-soft);
   background: var(--bg-subtle);
+}
+.cm-overview canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.cm-overview-frame {
+  position: absolute;
+  inset: 0 0 auto;
+  background: color-mix(in srgb, var(--accent) 24%, transparent);
+  border-block: 1px solid var(--accent);
+  pointer-events: none;
 }
 /* Text layer (Plan 26): minimal pdf.js text-layer CSS — transparent text the
  * browser can select; pdfjs 6 does not inject styles by itself. */

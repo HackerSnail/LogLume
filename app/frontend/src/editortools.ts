@@ -237,19 +237,18 @@ export function parseMacros(json: string | null): NamedMacro[] {
 
 /**
  * Line ranges per overview pixel row: line count compressed into `px` rows.
- * With more rows than lines, several rows map to the same single line.
+ * Give short documents one bucket per line and include the final line
+ * exactly once even when totalLines / rows is not representable.
  */
 export function overviewBuckets(
   totalLines: number,
   px: number,
 ): Array<[number, number]> {
-  const rows = Math.max(1, Math.min(Math.max(1, px), Math.max(1, totalLines)));
-  const per = totalLines / rows;
-  return Array.from({ length: rows }, (_, i) => {
-    const start = Math.floor(i * per) + 1;
-    const end = Math.min(totalLines, Math.max(1, Math.floor((i + 1) * per)));
-    return [start, Math.max(start, end)] as [number, number];
-  });
+  const total = Math.max(1, totalLines);
+  const rows = Math.max(1, Math.min(Math.floor(px), total));
+  return Array.from({ length: rows }, (_, i) => [
+    Math.floor(i * total / rows) + 1, Math.floor((i + 1) * total / rows),
+  ]);
 }
 
 /** Inverse mapping: overview y (CSS px) → 1-based line. */

@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-29 — 让文档概览条填满编辑区高度，滚动复用密度图，超大文件保留视口框
+
+**Files:** `app/frontend/src/{editor,editortools,overview,overview.test}.ts`、`styles.css`、`README.md`、`docs/features.md`。
+**Why:** 概览画布按默认宽高比只显示顶部一小段，盖住原生滚动条，每次滚动还会重扫全文。现在分离画布与视口框，复用不可变文本树的分段非空行计数，修正末行分桶舍入。超过 50 万行不扫描，仍能定位、拖到最后一行。
+**验证:** `npm --prefix app/frontend test -- src/overview.test.ts src/editortools.test.ts src/editor.test.ts` 64 通过，`vitest run --maxWorkers=3 --minWorkers=1` 814 通过，`npm --prefix app/frontend run build` 通过。Windows WebView2 同一 50 万行文档滚动 6 次，Text.line 调用 300 万 → 0、密度画布绘制 0 次，785 px 编辑区的概览高度 18 → 785 px。验证点击、拖动、隐藏切回、缩放、局部编辑重绘及 51 万行末端定位。
+
 ## 2026-12-29 — 按选区处理整行，排序去重后保留末尾换行、光标和书签
 
 **Files:** `app/frontend/src/{editor,editorops,line-edit,editor.test,line-edit.test}.ts`、`README.md`、`docs/features.md`。
