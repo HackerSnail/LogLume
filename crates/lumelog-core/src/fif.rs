@@ -8,7 +8,7 @@ pub use scope::Masks;
 use crate::doc::{RecordReader, MAX_TEXT_BYTES};
 use crate::encoding::{self, EncodingLabel};
 use crate::error::CoreError;
-use matcher::{LineSearch, Outcome};
+pub(crate) use matcher::{LineSearch, Outcome};
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};

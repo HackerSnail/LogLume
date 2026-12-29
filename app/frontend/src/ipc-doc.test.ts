@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { aiChatStream, canParse, canParseBlf, exportCsv, exportJsonl, parserRun, scriptRun } from "./ipc";
-import { logFind, logFindClose, logFindPage, docMonitorProbe, docTailAppend, docOpen, recentCatalog, recentPin, recentRemove, recentClear, docLinesAt, fifRun, type FifRequest, filterRun, exportLines, type QueryRequest, type QueryBatch, docSelectionExport, docSelectionText, docLinePage, loadAllText, loadWindow, ocrImage, type ChunkPayload, type OcrProgress } from "./ipc";
+import { logFind, logFindClose, logFindPage, docMonitorProbe, docTailAppend, monitorAlertValidate, monitorAlertScan, docOpen, recentCatalog, recentPin, recentRemove, recentClear, docLinesAt, fifRun, type FifRequest, filterRun, exportLines, type QueryRequest, type QueryBatch, docSelectionExport, docSelectionText, docLinePage, loadAllText, loadWindow, ocrImage, type ChunkPayload, type OcrProgress } from "./ipc";
 
 const ipc = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({
@@ -94,6 +94,28 @@ describe("OCR job cancellation", () => {
 });
 
 describe("document IPC payloads", () => {
+  it("validates a live rule, forwards its document revision and can cancel before the first report", async () => {
+    const rule = { mode: "regex" as const, pattern: "超时|timeout", word: false, caseSensitive: false };
+    const request = { rule, docId: 0, revision: 5, encoding: "GBK", first: null };
+    const stop = new AbortController();
+    const progress = vi.fn();
+    ipc.invoke.mockImplementation(async (name, args) => {
+      if (name === "monitor_alert_scan") {
+        stop.abort();
+        args.onProgress.onmessage({ requestId: 18 });
+        return null;
+      }
+    });
+    await monitorAlertValidate(rule);
+    expect(await monitorAlertScan(request, progress, stop.signal)).toBeNull();
+    expect(progress).not.toHaveBeenCalled();
+    expect(ipc.invoke.mock.calls).toEqual([
+      ["monitor_alert_validate", { rule }],
+      ["monitor_alert_scan", { request, onProgress: expect.anything() }],
+      ["search_cancel", { requestId: 18 }],
+    ]);
+  });
+
   it("probes only the requested monitor IDs and reads a changed tail separately", async () => {
     const result = [{ docId: 2, revision: 42, status: "changed" }];
     ipc.invoke.mockResolvedValueOnce(result);

@@ -1,6 +1,7 @@
 use crate::doc::MAX_TEXT_BYTES;
 use crate::encoding::EncodingLabel;
 use crate::error::CoreError;
+use crate::issues::{classify, Level};
 use encoding_rs::{CoderResult, Decoder};
 use regex::{Regex, RegexBuilder};
 use std::ops::Range;
@@ -52,7 +53,8 @@ impl FifMatcher {
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
-pub(super) struct Preview {
+pub(crate) struct Preview {
+    pub level: Option<Level>,
     pub text: String,
     /// One-based column in the original line, in editor (UTF-16) units.
     pub column: u64,
@@ -101,6 +103,7 @@ fn preview(text: &str, hit: Range<usize>, base: u64, more: bool) -> Preview {
     let from = left.len().min(1) + units(&text[start..hit.start]) as usize;
     let to = from + units(&text[hit.start..hit.end.min(end)]) as usize;
     Preview {
+        level: None,
         text: format!("{left}{}{right}", &text[start..end]),
         column,
         length,
@@ -108,11 +111,43 @@ fn preview(text: &str, hit: Range<usize>, base: u64, more: bool) -> Preview {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Rule<'a> {
+    Pattern(&'a FifMatcher),
+    Severity(Level),
+}
+
+impl Rule<'_> {
+    fn check(&self, text: &str, count_only: bool) -> Outcome {
+        match self {
+            Self::Pattern(m) if count_only => {
+                if m.regex.is_match(text) {
+                    Outcome::Hit(Preview::default())
+                } else {
+                    Outcome::Miss
+                }
+            }
+            Self::Pattern(m) => m.regex.find(text).map_or(Outcome::Miss, |hit| {
+                Outcome::Hit(preview(text, hit.range(), 0, false))
+            }),
+            Self::Severity(min) => {
+                let Some(hit) = classify(text).filter(|hit| hit.level >= *min) else {
+                    return Outcome::Miss;
+                };
+                Outcome::Hit(Preview {
+                    level: Some(hit.level),
+                    ..preview(text, hit.start..hit.end, 0, false)
+                })
+            }
+        }
+    }
+}
+
 /// Ordinary rows borrow UTF-8 directly from the input block. For split rows
 /// retain only sufficient decoder and match context for literal searches.
 /// Regexes may depend on the entire record, including anchors at either end.
-pub(super) struct LineSearch<'a> {
-    matcher: &'a FifMatcher,
+pub(crate) struct LineSearch<'a> {
+    rule: Rule<'a>,
     label: EncodingLabel,
     count_only: bool,
     raw: Vec<u8>,
@@ -125,7 +160,7 @@ pub(super) struct LineSearch<'a> {
     max_regex_bytes: usize,
 }
 
-pub(super) enum Outcome {
+pub(crate) enum Outcome {
     Pending,
     Miss,
     Hit(Preview),
@@ -134,8 +169,20 @@ pub(super) enum Outcome {
 
 impl<'a> LineSearch<'a> {
     pub fn new(matcher: &'a FifMatcher, label: EncodingLabel, count_only: bool) -> Self {
+        Self::with_rule(Rule::Pattern(matcher), label, count_only)
+    }
+
+    pub(crate) fn severity(min: Level, label: EncodingLabel) -> Self {
+        Self::with_rule(Rule::Severity(min), label, false)
+    }
+
+    pub(crate) fn limit_record(&mut self, bytes: usize) {
+        self.max_regex_bytes = bytes;
+    }
+
+    fn with_rule(rule: Rule<'a>, label: EncodingLabel, count_only: bool) -> Self {
         Self {
-            matcher,
+            rule,
             label,
             count_only,
             raw: vec![],
@@ -150,7 +197,15 @@ impl<'a> LineSearch<'a> {
     }
 
     pub fn push(&mut self, part: &[u8], last: bool) -> Result<Outcome, CoreError> {
-        if self.matcher.literal_width.is_none() {
+        let literal = match self.rule {
+            Rule::Pattern(m) => m.literal_width.map(|width| (m, width)),
+            Rule::Severity(_) => None,
+        };
+        if let Some((matcher, width)) = literal {
+            if !last || self.decoder.is_some() {
+                return self.literal(matcher, width, part, last);
+            }
+        } else {
             if self.skip || part.len() > self.max_regex_bytes.saturating_sub(self.raw.len()) {
                 self.raw = Vec::new();
                 self.skip = !last;
@@ -166,29 +221,23 @@ impl<'a> LineSearch<'a> {
                     return Ok(Outcome::Pending);
                 }
             }
-        } else if !last || self.decoder.is_some() {
-            return self.literal(part, last);
         }
         let bytes = if self.raw.is_empty() { part } else { &self.raw };
         let (decoded, invalid) = self.label.encoding().decode_without_bom_handling(bytes);
         self.invalid |= invalid;
         let text = body(&decoded);
-        let result = if self.count_only {
-            if self.matcher.regex.is_match(text) {
-                Outcome::Hit(Preview::default())
-            } else {
-                Outcome::Miss
-            }
-        } else if let Some(m) = self.matcher.regex.find(text) {
-            Outcome::Hit(preview(text, m.range(), 0, false))
-        } else {
-            Outcome::Miss
-        };
+        let result = self.rule.check(text, self.count_only);
         self.raw.clear();
         Ok(result)
     }
 
-    fn literal(&mut self, bytes: &[u8], last: bool) -> Result<Outcome, CoreError> {
+    fn literal(
+        &mut self,
+        matcher: &FifMatcher,
+        width: usize,
+        bytes: &[u8],
+        last: bool,
+    ) -> Result<Outcome, CoreError> {
         let decoder = self
             .decoder
             .get_or_insert_with(|| self.label.encoding().new_decoder_without_bom_handling());
@@ -219,7 +268,7 @@ impl<'a> LineSearch<'a> {
             } else {
                 text.chars().next().map_or(0, char::len_utf8)
             };
-            if let Some(m) = self.matcher.regex.find_at(text, from) {
+            if let Some(m) = matcher.regex.find_at(text, from) {
                 // Defer a match at the right seam until the following word
                 // boundary and enough preview context are known.
                 if last || text.len() - m.end() > PREVIEW {
@@ -239,7 +288,7 @@ impl<'a> LineSearch<'a> {
         if self.found.is_some() {
             self.tail.clear();
         } else {
-            let keep = self.matcher.literal_width.unwrap() + 2 * PREVIEW + 2;
+            let keep = width + 2 * PREVIEW + 2;
             if let Some((cut, _)) = self.tail.char_indices().rev().nth(keep - 1) {
                 self.base += units(&self.tail[..cut]);
                 self.tail.drain(..cut);

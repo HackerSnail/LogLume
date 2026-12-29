@@ -44,6 +44,10 @@ import {
   keymapReset,
   docTailAppend,
   docMonitorProbe,
+  monitorAlertValidate,
+  monitorAlertScan,
+  type AlertHit,
+  exportText,
   scriptList,
   scriptRead,
   scriptWrite,
@@ -233,6 +237,7 @@ let extBarEl: HTMLElement | null = null;
 let extBarDocId: number | null = null;
 // Tail follow (Roadmap): per-doc on/paused state + one owner-bound "back to bottom" chip.
 const followStates = new Map<number, TailState>();
+const alertPanels = new Map<number, import("./alert-view").AlertPanel>();
 let positioningTail: number | undefined;
 const followActions = new FollowActions(jumpToTailChange, resumeFollow);
 const tailToast = new Map<number, { pending: number; at: number }>();
@@ -337,6 +342,7 @@ const tabs = new TabStrip(tabsEl, {
     const changed = modifiedDocs.get(id);
     if (changed) showExtBar(id, changed);
     queries?.activate(id);
+    for (const [owner, panel] of alertPanels) panel.activate(owner === id);
     for (const [owner, bar] of logFindBars) bar.activate(owner === id);
     for (const [owner, bar] of editorFindBars) bar.activate(owner === id);
     timingDialog?.activate(id);
@@ -392,6 +398,7 @@ const status = new Statusbar(statusEl, {
   },
   onFollow: (on) => setFollow(on),
   onStopMonitor: () => void toggleMonitor(),
+  onAlerts: toggleAlertPanel,
 });
 
 // Status bar: right-click copies the current document's shell-visible state.
@@ -716,6 +723,7 @@ function industrialRows(): MenuRow[] {
     { label: "打开 MF4 测量文件…", run: () => void openMf4File() },
     { label: "打开并监控日志…", hint: "实时跟随", run: () => void openFile(true) },
     { label: monitorTitle(monitoring()), run: () => void toggleMonitor() },
+    { label: "日志实时提醒…", hint: "关键词 / 错误", run: () => void openAlerts() },
     "sep",
     { label: "分隔符表格…", hint: "CSV / TSV", run: () => void openTable() },
     { label: "离线错误汇总…", hint: "告警 / 错误", run: () => void openIssues() },
@@ -1193,6 +1201,8 @@ function openListContextMenu(e: MouseEvent, list: ListView, docId: number): void
       run: () => setFollow(!followOn),
     },
     { label: monitorTitle(monitoring(docId)), run: () => void toggleMonitor(docId) },
+    { label: singleLineSelection(selectedText) ? "用选中文字设置实时提醒…" : "日志实时提醒…",
+      run: () => void openAlerts(singleLineSelection(selectedText)) },
   ];
   showContextMenu(e.clientX, e.clientY, rows);
 }
@@ -3539,6 +3549,7 @@ function onIndexProgress(p: IndexProgress): void {
     indexing.delete(p.docId);
     ds.totalLines = p.indexedLines;
     ds.partialIndex = !!p.error;
+    if (!p.error) alertPanels.get(p.docId)?.tracker.indexed();
     if (!p.error) list.loadBookmarkLines(list.bookmarkLines().filter(n => n <= p.indexedLines));
     if (bookmarkDialog?.id === p.docId) {
       if (p.error) bookmarkDialog.invalidate();
@@ -4681,6 +4692,8 @@ async function reloadDocFromDisk(
     delete current.monitorProblem;
     monitorPoll.set(docId, !!current.monitor);
     indexing.delete(docId);
+    if (current.monitor) alertPanels.get(docId)?.tracker.replace(automatic);
+    else dropAlerts(docId);
     pendingTail.delete(docId);
     preserveFollow(docId, () => invalidateDocumentTools(docId));
     canStores.delete(docId);
@@ -5115,6 +5128,7 @@ async function changeEncoding(label: string): Promise<void> {
         list.clearSelection();
       });
     }
+    alertPanels.get(docId)?.tracker.replace(false);
     preserveFollow(docId, () => invalidateDocumentTools(docId));
     if (docId === tabs.active()?.info.docId) {
       syncStatus(docId);
@@ -5278,6 +5292,7 @@ function removeDocument(docId: number): void {
   watchPending.delete(docId);
   externalEvents.forget(docId);
   monitorPoll.set(docId, false);
+  dropAlerts(docId);
   followStates.delete(docId);
   tailToast.delete(docId);
   indexing.delete(docId);
@@ -5330,6 +5345,7 @@ function syncStatus(docId: number): void {
   const st = followStates.get(docId);
   status.setFollowAvailable(true, ds.monitor, ds.canEdit);
   status.setMonitorProblem(ds.monitorProblem);
+  syncAlerts(docId);
   status.setFollow(st?.on ?? false);
   if (st?.on && st.paused) {
     followActions.show(docId, st);
@@ -5365,6 +5381,7 @@ async function changeMonitor(docId: number, start: boolean): Promise<void> {
   }
   if (!start && !ds.canEdit) {
     ds.monitor = false;
+    dropAlerts(docId);
     if (ds.monitorProblem) {
       delete ds.monitorProblem;
       tabs.setExternalFlag(docId, true);
@@ -5470,6 +5487,8 @@ async function handleReadonlyAppend(docId: number, path: string): Promise<void> 
     setMonitorProblem(docId);
     if (r.size <= ds.size) {
       if (r.revision === ds.revision) ds.mtime = r.mtimeMillis;
+      const tracker = alertPanels.get(docId)?.tracker;
+      if (tracker?.error) tracker.append();
       return;
     }
     const previous = ds.totalLines;
@@ -5482,6 +5501,7 @@ async function handleReadonlyAppend(docId: number, path: string): Promise<void> 
     ds.eol = r.eol;
     ds.totalLines = r.totalLines;
     indexed.set(docId, r.totalLines);
+    alertPanels.get(docId)?.tracker.append();
     preserveFollow(docId, () => {
       invalidateDocumentTools(docId);
       list.refreshTail(previous);
@@ -5515,6 +5535,96 @@ async function handleReadonlyAppend(docId: number, path: string): Promise<void> 
     if (manual || rotated) void reloadDocFromDisk(docId, path, undefined, undefined, !manual);
     externalEvents.flush(docId);
   }
+}
+
+// ---- live log alerts --------------------------------------------------------
+
+function syncAlerts(id: number): void {
+  const panel = alertPanels.get(id);
+  const tracker = panel?.tracker;
+  const count = tracker?.enabled ? tracker.history.matched : 0;
+  const failed = !!tracker?.error;
+  tabs.setAlerts(id, count, failed);
+  if (tabs.active()?.info.docId === id) status.setAlerts(!!tracker?.enabled, count, !!panel?.open, failed);
+}
+
+function dropAlerts(id: number): void {
+  alertPanels.get(id)?.destroy();
+  alertPanels.delete(id);
+  tabs.setAlerts(id, 0);
+}
+
+async function exportAlerts(path: string, text: string): Promise<void> {
+  try {
+    const target = await save({
+      title: "导出实时提醒预览",
+      defaultPath: basenameOf(path) + ".alerts.tsv",
+      filters: [{ name: "TSV", extensions: ["tsv"] }],
+    });
+    if (!target) return;
+    await exportText(target, "\ufeff" + text);
+    toastMsg(`已导出提醒预览至 ${basenameOf(target)}`);
+  } catch (error) { reportError(error); }
+}
+
+function jumpToAlert(id: number, hit: AlertHit): void {
+  const owns = () => !!alertPanels.get(id)?.tracker.history.rows.includes(hit);
+  if (id !== tabs.active()?.info.docId || !owns()) return;
+  const state = followStates.get(id);
+  if (state?.on && !state.paused) {
+    state.paused = true;
+    followActions.show(id, state);
+    scheduleSession();
+  }
+  preserveFollow(id, () => locateRecord(id, hit.line, hit, owns));
+}
+
+function toggleAlertPanel(): void {
+  const id = tabs.active()?.info.docId;
+  if (id === undefined) return;
+  const panel = alertPanels.get(id);
+  if (panel?.open) panel.hide();
+  else void openAlerts();
+}
+
+async function openAlerts(seed?: string): Promise<void> {
+  try {
+    if (busy || closePending || savingAll) return toastMsg("请等待当前文件操作完成");
+    let id = tabs.active()?.info.docId;
+    if (id === undefined) {
+      await openFile(true);
+      id = tabs.active()?.info.docId;
+      if (id === undefined) return;
+    } else if (!monitoring(id)) {
+      await changeMonitor(id, true);
+    }
+    if (!monitoring(id) || tabs.active()?.info.docId !== id) return;
+    const docId = id;
+    const { AlertPanel } = await import("./alert-view");
+    if (!monitoring(docId) || tabs.active()?.info.docId !== docId) return;
+    const ds = docStates.get(docId);
+    if (!ds || !lists.has(docId)) return;
+    let panel = alertPanels.get(docId);
+    if (!panel) {
+      panel = new AlertPanel(docId, {
+        source: () => {
+          const d = docStates.get(docId);
+          if (!d?.monitor || d.partialIndex || indexing.has(docId)) return;
+          return { revision: d.revision, encoding: d.encoding, totalLines: d.totalLines };
+        },
+        changed: () => syncAlerts(docId),
+        validate: monitorAlertValidate,
+        scan: monitorAlertScan,
+        copy: text => copyText(text, "已复制提醒预览"),
+        export: text => void exportAlerts(ds.path, text),
+        jump: hit => jumpToAlert(docId, hit),
+        focusLog: () => lists.get(docId)?.root.focus(),
+      });
+      alertPanels.set(docId, panel);
+      tabsEl.querySelector(".tabbar")!.after(panel.root);
+    }
+    panel.show(seed);
+  } catch (error) { reportError(error); }
 }
 
 const editorFindBars = new Map<number, import("./editor-find").EditorFindBar>();
@@ -5836,6 +5946,7 @@ const ACTION_DEFS: ActionDef[] = [
   { id: "open-blf", title: "打开 BLF…", run: () => void openBlfFile() },
   { id: "open-monitor", title: "打开并监控日志…", run: () => void openFile(true) },
   { id: "toggle-monitor", title: "切换当前日志监控", run: () => void toggleMonitor() },
+  { id: "monitor-alerts", title: "日志实时提醒…", run: () => void openAlerts() },
   { id: "open-mf4", title: "打开 MF4 测量数据…", run: () => void openMf4File() },
   { id: "viewer", title: "查看文档（XLSX / XLSM / DOCX / PDF / PPTX）…", run: () => void openViewerFile() },
   { id: "can-trace", title: "CAN 趋势图（选中报文或首个可见组）…", run: openCurrentTrace },

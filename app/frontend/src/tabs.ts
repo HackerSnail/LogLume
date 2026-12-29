@@ -299,6 +299,26 @@ export class TabStrip {
     this.cb.onDirtyChanged?.(docId, dirty);
   }
 
+  /** A bounded-width tally, independent of dirty and external-change flags. */
+  setAlerts(docId: number, count: number, failed = false): void {
+    const entry = this.entries.get(docId);
+    if (!entry) return;
+    let badge = entry.el.querySelector<HTMLElement>(".tab-alerts");
+    if (!count && !failed) {
+      badge?.remove();
+      return;
+    }
+    if (!badge) {
+      badge = document.createElement("span");
+      badge.className = "tab-alerts";
+      entry.dir.after(badge);
+    }
+    const value = failed ? "!" : count > 99 ? "99+" : String(count);
+    if (badge.textContent !== value) badge.textContent = value;
+    badge.title = failed ? "提醒扫描中断，请打开提醒面板重试" : `实时提醒命中 ${count.toLocaleString()} 行`;
+    badge.setAttribute("aria-label", badge.title);
+  }
+
   /** Mark a tab as externally modified (yellow dot; independent of dirty). */
   setExternalFlag(docId: number, on: boolean, reason?: string): void {
     const e = this.entries.get(docId);

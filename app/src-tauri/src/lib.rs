@@ -24,6 +24,7 @@ mod logfind;
 mod menu;
 mod mf4;
 mod monitor;
+mod monitor_alert;
 pub mod ocr;
 mod parser_export;
 mod plugins;
@@ -98,6 +99,8 @@ pub fn run() {
             commands::doc_reload_finish,
             commands::doc_tail_append,
             monitor::doc_monitor_probe,
+            monitor_alert::monitor_alert_validate,
+            monitor_alert::monitor_alert_scan,
             commands::doc_set_encoding,
             commands::doc_close,
             commands::watch_subscribe,

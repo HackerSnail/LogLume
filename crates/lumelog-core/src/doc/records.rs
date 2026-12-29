@@ -49,13 +49,24 @@ pub struct RecordReader<R> {
 
 impl<R: Read + Seek> RecordReader<R> {
     pub fn new(
-        mut reader: R,
+        reader: R,
         size: u64,
         label: EncodingLabel,
         bom_len: usize,
         limit: usize,
     ) -> Result<Self, CoreError> {
-        let offset = bom_len as u64;
+        Self::at_offset(reader, size, label, bom_len as u64, limit)
+    }
+
+    /// Read a suffix from an indexed, aligned record boundary without
+    /// truncating the source offset on a 32-bit platform.
+    pub(crate) fn at_offset(
+        mut reader: R,
+        size: u64,
+        label: EncodingLabel,
+        offset: u64,
+        limit: usize,
+    ) -> Result<Self, CoreError> {
         if offset > size || limit == 0 {
             return Err(CoreError::LineOutOfRange);
         }

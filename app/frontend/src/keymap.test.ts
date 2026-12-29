@@ -105,6 +105,11 @@ describe("mergeBindings", () => {
     });
   });
 
+  it("accepts an optional shortcut for live alerts", () => {
+    expect(mergeBindings({})?.bindings["monitor-alerts"]).toBeFalsy();
+    expect(mergeBindings({ "monitor-alerts": "Alt+7" }).accelToAction["Alt+7"]).toBe("monitor-alerts");
+  });
+
   it("drops invalid file values and keeps the default", () => {
     const bare = mergeBindings({ save: "S" });
     expect(bare.invalid).toEqual(["save"]);

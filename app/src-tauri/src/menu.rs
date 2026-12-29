@@ -165,6 +165,7 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     // 数据: CAN dock / DBC / CAN export / parser dock / scripts.
     let data = SubmenuBuilder::new(app, "数据")
         .item(&mi(app, "menu:toggle-monitor", "切换当前日志监控", None)?)
+        .item(&mi(app, "menu:monitor-alerts", "日志实时提醒…", None)?)
         .item(&mi(app, "menu:can-panel", "报文面板：显示 / 隐藏", None)?)
         .item(&mi(app, "menu:can-trace", "CAN 趋势图…", None)?)
         .item(&mi(app, "menu:can-timing", "CAN 周期检查…", None)?)

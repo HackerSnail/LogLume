@@ -1,0 +1,305 @@
+import { AlertTracker, alertTsv, isPattern, sameRule, type AlertHost, type AlertScope } from "./alert-model";
+import type { AlertHit, AlertRule } from "./ipc";
+import { labels } from "./issuemodel";
+import "./alert-view.css";
+
+interface PanelHost extends AlertHost {
+  jump(row: AlertHit): void;
+  copy(tsv: string): void;
+  export(tsv: string): void;
+  focusLog(): void;
+}
+
+const modes: Record<AlertRule["mode"], string> = {
+  error: "错误及以上", warn: "告警及以上", fatal: "仅致命",
+  literal: "关键词", regex: "正则",
+};
+
+export class AlertPanel {
+  readonly root = document.createElement("section");
+  readonly tracker: AlertTracker;
+  private active = true;
+  private expanded = true;
+  private selected?: number;
+  private shown?: AlertHit[];
+  private readonly mode: HTMLSelectElement;
+  private readonly pattern: HTMLInputElement;
+  private readonly scope: HTMLSelectElement;
+  private readonly list: HTMLElement;
+  private readonly summary: HTMLElement;
+  private readonly notice: HTMLElement;
+  private readonly progress: HTMLProgressElement;
+  private readonly patternBox: HTMLElement;
+  private readonly starts: HTMLButtonElement;
+  private readonly stops: HTMLButtonElement;
+  private readonly retry: HTMLButtonElement;
+  private readonly word: HTMLButtonElement;
+  private readonly sensitive: HTMLButtonElement;
+
+  constructor(id: number, private host: PanelHost) {
+    this.root.className = "alert-panel";
+    this.root.setAttribute("aria-label", "日志实时提醒");
+    this.root.innerHTML = `
+      <div class="alert-controls">
+        <strong>实时提醒</strong>
+        <select class="alert-mode" aria-label="提醒条件"></select>
+        <div class="alert-pattern-box" hidden>
+          <input type="text" class="alert-pattern" aria-label="提醒内容" spellcheck="false" autocomplete="off">
+          <button data-action="case" aria-label="区分大小写" aria-pressed="false" title="区分大小写">Aa</button>
+          <button data-action="word" aria-pressed="false" title="全词匹配">全词</button>
+        </div>
+        <select class="alert-scope" aria-label="开始范围" title="启动时检查的范围，之后持续检查新增行">
+          <option value="new">仅新增</option>
+          <option value="recent">含末尾 1,000 行</option>
+          <option value="all">含已有全文</option>
+        </select>
+        <button data-action="start" class="alert-primary">开始提醒</button>
+        <button data-action="stop" hidden>停止</button>
+        <button data-action="close" aria-label="收起实时提醒" title="收起面板，继续监控 (Esc)">×</button>
+      </div>
+      <div class="alert-tools">
+        <span class="alert-summary" role="status"></span>
+        <button data-action="retry" hidden>重试</button>
+        <button data-action="latest" title="定位最新一条">最新</button>
+        <button data-action="copy" title="复制列表中的预览，附原始行列号">复制预览</button>
+        <button data-action="export" title="导出最近 200 条命中预览，UTF-8">导出 TSV</button>
+        <button data-action="clear" title="清空累计统计和列表，仅跟踪后续更新">清空</button>
+      </div>
+      <div class="alert-notice"></div>
+      <progress hidden aria-label="扫描日志提醒"></progress>
+      <div class="alert-rows" role="listbox" aria-label="命中预览，方向键选择，回车定位，Ctrl+C 复制" tabindex="0" hidden></div>`;
+    this.mode = this.root.querySelector(".alert-mode")!;
+    this.patternBox = this.root.querySelector(".alert-pattern-box")!;
+    this.pattern = this.root.querySelector(".alert-pattern")!;
+    this.scope = this.root.querySelector(".alert-scope")!;
+    this.list = this.root.querySelector(".alert-rows")!;
+    this.notice = this.root.querySelector(".alert-notice")!;
+    this.summary = this.root.querySelector(".alert-summary")!;
+    this.progress = this.root.querySelector("progress")!;
+    this.tracker = new AlertTracker(id, { ...host, changed: () => {
+      this.refresh();
+      this.host.changed();
+    } });
+    for (const [key, label] of Object.entries(modes)) {
+      const option = document.createElement("option");
+      option.value = key;
+      option.textContent = label;
+      this.mode.append(option);
+    }
+    this.sensitive = this.button("case", () => this.toggle(this.sensitive));
+    this.word = this.button("word", () => this.toggle(this.word));
+    this.starts = this.button("start", () => this.start());
+    this.stops = this.button("stop", () => this.tracker.stop());
+    this.retry = this.button("retry", () => this.tracker.append());
+    this.button("clear", () => this.tracker.clear());
+    this.button("latest", () => this.choose(0, true));
+    this.button("close", () => this.hide());
+    this.button("copy", () => host.copy(alertTsv(this.tracker.history.rows)));
+    this.button("export", () => host.export(alertTsv(this.tracker.history.rows)));
+    this.pattern.addEventListener("input", () => this.edit());
+    this.scope.onchange = () => this.edit();
+    this.mode.onchange = () => {
+      this.edit();
+      if (!this.patternBox.hidden) this.pattern.focus();
+    };
+    this.list.onclick = event => {
+      const option = (event.target as Element).closest<HTMLElement>("[data-index]");
+      if (option) this.choose(Number(option.dataset.index), true);
+    };
+    this.root.addEventListener("keydown", event => this.key(event));
+    this.refresh();
+  }
+
+  get open(): boolean { return this.expanded; }
+
+  private button(name: string, run?: () => void): HTMLButtonElement {
+    const el = this.root.querySelector<HTMLButtonElement>(`[data-action="${name}"]`)!;
+    if (run) {
+      el.type = "button";
+      el.onclick = run;
+    }
+    return el;
+  }
+
+  private toggle(button: HTMLButtonElement): void {
+    button.setAttribute("aria-pressed", String(button.getAttribute("aria-pressed") !== "true"));
+    this.edit();
+  }
+
+  private rule(): AlertRule {
+    const mode = this.mode.value as AlertRule["mode"];
+    return {
+      mode, pattern: isPattern(mode) ? this.pattern.value : "",
+      caseSensitive: isPattern(mode) && this.sensitive.getAttribute("aria-pressed") === "true",
+      word: isPattern(mode) && this.word.getAttribute("aria-pressed") === "true",
+    };
+  }
+
+  private edit(): void {
+    this.tracker.validationError = "";
+    this.refresh();
+  }
+
+  private start(): void {
+    if (!this.starts.disabled) void this.tracker.start(this.rule(), this.scope.value as AlertScope);
+  }
+
+  activate(active: boolean): void {
+    this.active = active;
+    this.root.hidden = !this.expanded || !active;
+    if (!this.root.hidden) this.refresh();
+  }
+
+  show(seed?: string): void {
+    this.expanded = true;
+    if (seed) {
+      this.mode.value = "literal";
+      this.pattern.value = seed;
+      this.tracker.validationError = "";
+    }
+    this.activate(true);
+    this.host.changed();
+    if (!this.patternBox.hidden) {
+      this.pattern.focus();
+      this.pattern.select();
+    } else if (this.tracker.history.rows.length) this.list.focus();
+    else this.mode.focus();
+  }
+
+  hide(): void {
+    this.expanded = false;
+    this.root.hidden = true;
+    this.host.changed();
+    if (this.active) this.host.focusLog();
+  }
+
+  destroy(): void {
+    this.tracker.destroy();
+    this.root.remove();
+  }
+
+  private refresh(): void {
+    if (this.root.hidden) return;
+    const t = this.tracker;
+    const { rows, matched, skipped, invalid } = t.history;
+    const draft = this.rule();
+    const unchanged = t.enabled && t.rule && t.scope === this.scope.value && sameRule(t.rule, draft);
+    this.patternBox.hidden = !isPattern(draft.mode);
+    this.pattern.placeholder = draft.mode === "regex" ? "单行正则，如 ERROR|超时" : "输入关键词";
+    this.starts.disabled = t.validating || !!unchanged;
+    this.starts.textContent = t.validating ? "检查中…" : !t.enabled ? "开始提醒" : unchanged ? "提醒中" : "应用并重置";
+    this.starts.title = t.enabled && !unchanged ? "应用新条件并重新统计" : "按所选范围开始统计，之后持续检查更新";
+    this.stops.hidden = !t.enabled && !t.validating;
+    this.retry.hidden = !t.error || !t.enabled;
+    for (const action of ["copy", "export", "latest"]) this.button(action).disabled = !rows.length;
+    this.button("clear").disabled = !(matched || skipped || invalid || t.scanning);
+    const preview = matched > rows.length ? ` · 显示最近 ${rows.length} 条` : "";
+    const label = t.enabled ? (t.scanning ? "扫描中" : "监控中") : t.rule ? "已停止" : "未开启";
+    this.summary.textContent = !t.rule ? "首次开启请选择范围" : `${label} · 命中 ${matched.toLocaleString()} 行${preview}`;
+    const rule = t.rule;
+    this.summary.title = rule ? `${modes[rule.mode]} ${rule.pattern} · 每行取首处匹配，按行号倒序显示` : "";
+    this.progress.hidden = !t.scanning || !t.progress?.total || t.progress.total < 1024 * 1024;
+    if (!this.progress.hidden && t.progress) {
+      this.progress.max = t.progress.total;
+      this.progress.value = t.progress.bytes;
+    }
+    const warning = [
+      t.validationError, t.error,
+      skipped ? `跳过 ${skipped.toLocaleString()} 条超过 8 MiB 的记录` : "",
+      invalid ? "部分字符解码异常" : "",
+    ].filter(Boolean);
+    this.notice.classList.toggle("alert-error", !!warning.length);
+    if (t.enabled && !unchanged && rule) warning.push(`仍按原条件提醒（${modes[rule.mode]}${rule.pattern ? " " + rule.pattern : ""}）`);
+    if (t.note) warning.push(t.note);
+    this.notice.textContent = warning.join(" · ");
+    if (this.shown !== rows) this.render(rows);
+  }
+
+  private render(rows: AlertHit[]): void {
+    const old = this.shown ?? [];
+    const offset = this.list.scrollTop;
+    const oldIndex = old.findIndex(r => r.line === this.selected);
+    const firstVisible = old[Math.floor(offset / 26)]?.line;
+    this.shown = rows;
+    this.list.hidden = !rows.length;
+    const found = rows.findIndex(r => r.line === this.selected);
+    const active = found < 0 || (oldIndex === 0 && !offset && document.activeElement !== this.list) ? 0 : found;
+    this.selected = rows[active]?.line;
+    const width = rows.reduce((n, hit) => Math.max(n, String(hit.line).length + String(hit.column).length + 1), 5);
+    this.list.style.setProperty("--alert-coordinates", width + "ch");
+    const fragment = document.createDocumentFragment();
+    this.list.removeAttribute("aria-activedescendant");
+    rows.forEach((row, index) => {
+      const item = document.createElement("div");
+      item.setAttribute("role", "option");
+      item.dataset.index = String(index);
+      item.dataset.level = row.level ?? "pattern";
+      item.id = `alert-${this.tracker.docId}-${row.line}`;
+      item.setAttribute("aria-selected", String(index === active));
+      if (index === active) this.list.setAttribute("aria-activedescendant", item.id);
+      const line = document.createElement("span");
+      line.textContent = `${row.line}:${row.column}`;
+      const level = document.createElement("b");
+      level.textContent = row.level ? labels[row.level] : "匹配";
+      const code = document.createElement("code");
+      const mark = document.createElement("mark");
+      const [from, to] = row.mark;
+      mark.textContent = row.text.slice(from, to);
+      // Keep the match visible in narrow panels, even when a 500-byte
+      // backend preview ends at the far end of a very long line.
+      const before = row.text.slice(0, from);
+      const lead = Array.from(before);
+      code.append(lead.length > 14 ? "…" + lead.slice(-14).join("") : before, mark, row.text.slice(to));
+      item.append(line, level, code);
+      item.title = `第 ${row.line} 行，第 ${row.column} 列\n${row.text}`;
+      fragment.append(item);
+    });
+    this.list.replaceChildren(fragment);
+    const anchor = rows.findIndex(r => r.line === firstVisible);
+    if (anchor >= 0 && offset > 0) this.list.scrollTop = anchor * 26 + offset % 26;
+    else if (offset > 0 && anchor < 0) this.list.scrollTop = 0;
+  }
+
+  private choose(index: number, reveal: boolean): void {
+    const rows = this.tracker.history.rows;
+    const hit = rows[index];
+    if (!hit) return;
+    const option = this.list.children[index] as HTMLElement;
+    this.list.querySelector('[aria-selected="true"]')?.setAttribute("aria-selected", "false");
+    option.setAttribute("aria-selected", "true");
+    this.list.setAttribute("aria-activedescendant", option.id);
+    this.selected = hit.line;
+    this.list.focus({ preventScroll: true });
+    option.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    if (reveal) this.host.jump(hit);
+  }
+
+  private key(e: KeyboardEvent): void {
+    if (e.isComposing || e.defaultPrevented || e.altKey) return;
+    if (e.key === "Escape") this.hide();
+    else if (e.key === "Enter" && e.target === this.pattern) this.start();
+    else if (e.target === this.list) {
+      const rows = this.tracker.history.rows;
+      const index = rows.findIndex(r => r.line === this.selected);
+      if (index < 0) return;
+      if (e.ctrlKey || e.metaKey) {
+        if (e.key.toLowerCase() !== "c") return;
+        this.host.copy(alertTsv([rows[index]]));
+      } else {
+        const page = Math.max(1, Math.floor(this.list.clientHeight / 26) - 1);
+        switch (e.key) {
+          case "Enter": this.choose(index, true); break;
+          case "Home": this.choose(0, false); break;
+          case "End": this.choose(rows.length - 1, false); break;
+          case "ArrowDown": this.choose(Math.min(index+1, rows.length - 1), false); break;
+          case "ArrowUp": this.choose(Math.max(0, index-1), false); break;
+          case "PageDown": this.choose(Math.min(index+page, rows.length - 1), false); break;
+          case "PageUp": this.choose(Math.max(0, index-page), false); break;
+          default: return;
+        }
+      }
+    } else return;
+    e.preventDefault();
+    e.stopPropagation();
+  }
+}

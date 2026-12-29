@@ -109,6 +109,25 @@ describe("TabStrip external flag (real DOM)", () => {
     expect(views[0].root.hidden).toBe(true);
   });
 
+  it("keeps a live alert count independent from external warnings, file paths and the active tab", () => {
+    const host = document.createElement("div");
+    const strip = new TabStrip(host);
+    strip.add({ docId: 0, path: "a.log" }, stubView(0));
+    strip.add({ docId: 1, path: "b.log" }, stubView(1));
+    strip.setExternalFlag(0, true, "等待文件恢复");
+    strip.setAlerts(0, 1234);
+    const badge = host.querySelector<HTMLElement>(".tab-alerts")!;
+    expect(badge.textContent).toBe("99+");
+    expect(badge.title).toContain((1234).toLocaleString());
+    expect(strip.active()?.info.docId).toBe(1);
+    expect(host.querySelector(".tab-label")?.textContent).toBe("a.log");
+    strip.setAlerts(0, 1, true);
+    expect(badge.textContent).toBe("!");
+    strip.setAlerts(0, 0);
+    expect(host.querySelector(".tab-alerts")).toBeNull();
+    expect(host.querySelector<HTMLElement>(".ext-dot")?.title).toBe("等待文件恢复");
+  });
+
   it("toggles the yellow dot without touching the dirty dot", () => {
     const host = document.createElement("div");
     document.body.append(host);

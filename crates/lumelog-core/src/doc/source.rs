@@ -31,6 +31,12 @@ pub(super) fn changed() -> CoreError {
 
 impl DocFile {
     pub fn read_snapshot(&self) -> Result<ReadSnapshot, CoreError> {
+        self.capture_source(false)
+    }
+
+    /// Alerts are scoped to an indexed prefix. A writer is free to have
+    /// extended the same file by the time a background scan acquires it.
+    pub(crate) fn capture_source(&self, growing: bool) -> Result<ReadSnapshot, CoreError> {
         if self.is_draft() {
             return Err(CoreError::LineOutOfRange);
         }
@@ -42,8 +48,7 @@ impl DocFile {
         file.read_exact(head)?;
         let identity = same_file::Handle::from_file(file.try_clone()?)?;
         let signature = (head_sig(head), sample_tail(&mut file, self.size())?);
-        if meta.len() != self.size()
-            || meta.modified().unwrap_or(SystemTime::UNIX_EPOCH) != self.mtime()
+        if !matches_meta(&meta, self.disk_meta(), growing)
             || !self.matches_source(&identity, signature.0, signature.1)?
         {
             return Err(changed());
@@ -57,6 +62,15 @@ impl DocFile {
             label: self.encoding(),
             bom_len: self.bom_len(),
         })
+    }
+}
+
+fn matches_meta(meta: &std::fs::Metadata, expected: (u64, SystemTime), growing: bool) -> bool {
+    if growing {
+        meta.len() >= expected.0
+    } else {
+        meta.len() == expected.0
+            && meta.modified().unwrap_or(SystemTime::UNIX_EPOCH) == expected.1
     }
 }
 
@@ -154,14 +168,17 @@ impl ReadSnapshot {
     }
 
     pub fn verify(&mut self) -> Result<(), CoreError> {
+        self.verify_source(false)
+    }
+
+    pub(crate) fn verify_source(&mut self, growing: bool) -> Result<(), CoreError> {
         let meta = self.file.metadata()?;
         let mut head = [0; 512];
         let head = &mut head[..self.meta.0.min(512) as usize];
         self.file.seek(SeekFrom::Start(0))?;
         self.file.read_exact(head)?;
-        if meta.len() != self.meta.0
+        if !matches_meta(&meta, self.meta, growing)
             || (head_sig(head), sample_tail(&mut self.file, self.meta.0)?) != self.signature
-            || meta.modified().unwrap_or(SystemTime::UNIX_EPOCH) != self.meta.1
             || same_file::Handle::from_file(self.file.try_clone()?)?
                 != same_file::Handle::from_path(&self.path)?
         {

@@ -47,6 +47,7 @@ export interface StatusbarCallbacks {
   /** Tail follow toggle (read-only docs only). */
   onFollow?: (on: boolean) => void;
   onStopMonitor?: () => void;
+  onAlerts?: () => void;
 }
 
 /** One entry of the syntax dropdown: display text + the id sent back on change. */
@@ -72,6 +73,7 @@ export class Statusbar {
   private readonly watchEl: HTMLElement;
   private readonly followBtn: HTMLButtonElement;
   private readonly stopMonitor: HTMLButtonElement;
+  private readonly alerts = document.createElement("button");
   private readonly monitorWait = mkSpan("status-monitor-wait", "");
 
   constructor(root: HTMLElement, cb: StatusbarCallbacks = {}) {
@@ -131,6 +133,11 @@ export class Statusbar {
     this.stopMonitor.textContent = "结束监控";
     this.stopMonitor.hidden = true;
     this.stopMonitor.addEventListener("click", () => cb.onStopMonitor?.());
+    this.alerts.type = "button";
+    this.alerts.className = "status-alerts";
+    this.alerts.hidden = true;
+    this.alerts.addEventListener("click", () => cb.onAlerts?.());
+    this.setAlerts();
     this.monitorWait.setAttribute("role", "status");
     this.monitorWait.hidden = true;
 
@@ -138,13 +145,15 @@ export class Statusbar {
       labeled("编码", this.encSel), this.invalidEl,
       labeled("行尾", this.eolSel),
       labeled("语法", this.modeSel),
-      this.followBtn, this.stopMonitor, this.monitorWait, this.watchEl, this.dirtyEl, this.posEl,
+      this.followBtn, this.alerts, this.stopMonitor, this.monitorWait, this.watchEl, this.dirtyEl, this.posEl,
     );
   }
 
   /** Show/hide the tail-follow toggle (read-only docs only). */
   setFollowAvailable(on: boolean, monitoring = false, canEdit = false): void {
     this.stopMonitor.hidden = !on || !monitoring;
+    this.alerts.hidden = !on || !monitoring;
+    if (this.alerts.hidden) this.setAlerts();
     this.stopMonitor.title = canEdit ? "结束监控，从磁盘重新载入编辑器" : "结束监控，保留大文件只读视图";
     this.followBtn.style.display = on ? "" : "none";
     if (!on) this.setFollow(false);
@@ -189,6 +198,14 @@ export class Statusbar {
     describe(this.modeSel);
     this.modeSel.disabled = !editable;
     this.eolSel.disabled = !editable;
+  }
+
+  setAlerts(active = false, count = 0, open = false, failed = false): void {
+    const label = failed ? "提醒中断" : count ? `提醒 ${count.toLocaleString()}` : active ? "提醒中" : "提醒";
+    if (this.alerts.textContent !== label) this.alerts.textContent = label;
+    this.alerts.classList.toggle("has-hits", count > 0 || failed);
+    this.alerts.setAttribute("aria-expanded", String(open));
+    this.alerts.title = failed ? "提醒扫描中断，请重试" : open ? "收起实时提醒" : "设置日志实时提醒，查看命中行";
   }
 
   /** Keep the last readable rows and the user's scroll mode during rotation. */

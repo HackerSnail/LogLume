@@ -788,13 +788,14 @@ html[data-tauri-platform="mac"] .win-btns {
   line-height: 1;
   color: transparent;
 }
-.ext-dot.warn {
+#tabs .ext-dot.warn {
   color: var(--warn);
 }
 .status-watch {
   color: var(--warn);
 }
 .status-follow,
+.status-alerts,
 .status-monitor-stop {
   height: var(--h-control-sm);
   padding: 0 10px;
@@ -807,8 +808,20 @@ html[data-tauri-platform="mac"] .win-btns {
   cursor: pointer;
 }
 .status-follow:hover,
+.status-alerts:hover,
 .status-monitor-stop:hover {
   background: var(--hover);
+}
+.status-alerts.has-hits, #tabs .tab-alerts {
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 10%, var(--bg));
+  font-variant-numeric: tabular-nums;
+}
+#tabs .tab-alerts {
+  flex: none;
+  padding: 0 5px;
+  border-radius: var(--r-pill);
+  font: 600 11px/16px var(--font-ui);
 }
 .status-follow.active {
   border-color: var(--accent);
@@ -3280,7 +3293,7 @@ html[data-tauri-platform="mac"] .win-btns {
   #status .status-label { display: none; }
   #status .mode { max-width: 108px; }
   #status select { padding-inline: 1px; }
-  #status .status-follow, #status .status-monitor-stop { padding-inline: 4px; }
+  #status .status-follow, #status .status-alerts, #status .status-monitor-stop { padding-inline: 4px; }
 }
 @media (max-width: 460px) {
   #status .mode { max-width: 90px; }

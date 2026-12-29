@@ -41,6 +41,7 @@ export const ACTION_IDS = [
   "open-mf4",
   "open-monitor",
   "toggle-monitor",
+  "monitor-alerts",
   "viewer",
   "can-trace",
   "can-export-csv",

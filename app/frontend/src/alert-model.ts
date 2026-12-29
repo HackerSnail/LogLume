@@ -1,0 +1,245 @@
+import type { AlertBatch, AlertHit, AlertRequest, AlertRule, QueryProgress } from "./ipc";
+import { labels } from "./issuemodel";
+
+export const ALERT_LIMIT = 200;
+export type AlertScope = "new" | "recent" | "all";
+export interface AlertSource { revision: number; encoding: string; totalLines: number }
+export interface AlertHost {
+  source(): AlertSource | undefined;
+  validate(rule: AlertRule): Promise<void>;
+  scan(request: AlertRequest, progress: (p: QueryProgress) => void, signal: AbortSignal): Promise<AlertBatch | null>;
+  changed(): void;
+}
+
+export function isPattern(mode: AlertRule["mode"]): boolean {
+  return mode === "literal" || mode === "regex";
+}
+
+export function sameRule(a: AlertRule, b: AlertRule): boolean {
+  return a.mode === b.mode && (!isPattern(a.mode) ||
+    (a.pattern === b.pattern && a.word === b.word && a.caseSensitive === b.caseSensitive));
+}
+
+function check(batch: AlertBatch, first: number, end: number): void {
+  const natural = (n: number) => Number.isSafeInteger(n) && n >= 0;
+  const bad = () => new Error("提醒结果不完整，请重试");
+  if (batch.firstLine !== first || !natural(first) || first < 1 || first > end || batch.lastLine !== end || ![batch.scanned, batch.matched, batch.skipped].every(natural) ||
+      batch.scanned < end - first || batch.scanned > end - first + 1 ||
+      batch.matched + batch.skipped > batch.scanned || (batch.skippedTail && !batch.skipped) ||
+      batch.rows.length !== Math.min(ALERT_LIMIT + 1, batch.matched)) throw bad();
+  let prev = first - 1;
+  for (const row of batch.rows) {
+    if (!natural(row.line) || row.line <= prev || row.line >= first + batch.scanned ||
+        !natural(row.column) || row.column < 1 || !natural(row.length) ||
+        typeof row.text !== "string" || !Array.isArray(row.mark) || row.mark.length !== 2 ||
+        !row.mark.every(natural) || row.mark[0] > row.mark[1] || row.mark[1] > row.text.length ||
+        (row.level !== null && !Object.prototype.hasOwnProperty.call(labels, row.level))) throw bad();
+    prev = row.line;
+  }
+  if (batch.skippedTail && (prev === end || batch.scanned !== end - first + 1)) throw bad();
+}
+
+/** Keep completed rows separate from a provisional EOF match. A suffix
+ * which changes "ERROR" to "ERRORS" can invalidate an anchored match. */
+export class AlertHistory {
+  private completed: AlertHit[] = [];
+  private tail?: AlertHit;
+  private skippedTail = false;
+  private invalidTail = false;
+  private hadInvalid = false;
+  matched = 0;
+  skipped = 0;
+  rows: AlertHit[] = [];
+
+  constructor(public first: number) {}
+
+  get invalid(): boolean { return this.hadInvalid || this.invalidTail; }
+
+  apply(batch: AlertBatch, end: number): void {
+    check(batch, this.first, end);
+    this.matched += batch.matched - Number(!!this.tail);
+    this.skipped += batch.skipped - Number(this.skippedTail);
+    this.skippedTail = batch.skippedTail;
+    this.hadInvalid ||= batch.invalid;
+    this.invalidTail = batch.invalidTail;
+    this.first = end;
+    if (!this.tail && !batch.rows.length) return;
+    const last = batch.rows[batch.rows.length - 1];
+    this.tail = last?.line === end ? last : undefined;
+    const closed = this.tail ? batch.rows.slice(0, -1) : batch.rows;
+    if (closed.length) this.completed = [...this.completed, ...closed].slice(-ALERT_LIMIT);
+    this.rows = (this.tail ? [...this.completed, this.tail] : [...this.completed]).slice(-ALERT_LIMIT).reverse();
+  }
+}
+
+function reason(error: unknown): string {
+  if (error && typeof error === "object" && "zh" in error) return String(error.zh);
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** A separate queue per monitored log. Growth during a scan queues one
+ * catch-up pass. Reset/stop invalidate late progress, failures and results. */
+export class AlertTracker {
+  history = new AlertHistory(1);
+  rule?: AlertRule;
+  scope: AlertScope = "new";
+  enabled = false;
+  validating = false;
+  validationError = "";
+  error = "";
+  note = "";
+  progress?: QueryProgress;
+  private job?: AbortController;
+  private ticket = 0;
+  private queued = false;
+  private closed = false;
+  private waitingForIndex = false;
+  private recent = false;
+
+  constructor(readonly docId: number, private host: AlertHost) {}
+
+  get scanning(): boolean { return !!this.job; }
+
+  async start(input: AlertRule, scope: AlertScope): Promise<void> {
+    if (this.closed) return;
+    const source = this.host.source();
+    const rule = { ...input };
+    const ticket = ++this.ticket;
+    this.validating = true;
+    this.validationError = "";
+    this.host.changed();
+    try {
+      await this.host.validate(rule);
+      if (ticket !== this.ticket) return;
+      this.validating = false;
+      this.rule = rule;
+      this.scope = scope;
+      this.enabled = true;
+      this.reset(source ?? this.host.source(), scope);
+      if (scope === "new" && source && source.revision !== this.host.source()?.revision) this.append();
+    } catch (error) {
+      if (ticket !== this.ticket) return;
+      // A malformed replacement rule leaves the old session running.
+      this.validating = false;
+      this.validationError = reason(error);
+      this.host.changed();
+    }
+  }
+
+  private cancel(): void {
+    this.job?.abort();
+    this.job = undefined;
+    this.progress = undefined;
+    this.queued = false;
+    this.error = "";
+    this.waitingForIndex = false;
+  }
+
+  private reset(source: AlertSource | undefined, scope: AlertScope, note = ""): void {
+    this.cancel();
+    const last = source?.totalLines ?? 1;
+    this.recent = scope === "recent";
+    this.history = new AlertHistory(scope === "new" ? last : 1);
+    this.waitingForIndex = this.enabled && !source;
+    this.note = this.waitingForIndex ? "等待索引完成" : note;
+    if (this.enabled && source && scope !== "new") this.append();
+    else this.host.changed();
+  }
+
+  /** Re-scan a rotated file from line one, including the first write to
+   * an empty log. Never keep navigable rows from an older file or codec. */
+  replace(rotated: boolean): void {
+    if (this.closed) return;
+    this.cancelValidation();
+    this.reset(this.host.source(), rotated ? "all" : this.scope,
+      rotated ? "日志已轮转，已从首行重新统计" : "文档已重载，已重置统计");
+  }
+
+  indexed(): void {
+    if (this.waitingForIndex) this.reset(this.host.source(), this.scope);
+  }
+
+  clear(): void {
+    this.cancelValidation();
+    this.reset(this.host.source(), "new", this.enabled ? "已清空，仅跟踪后续更新" : "");
+  }
+
+  private cancelValidation(): void {
+    this.ticket++;
+    this.validating = false;
+    this.validationError = "";
+  }
+
+  stop(): void {
+    this.cancelValidation();
+    this.cancel();
+    this.enabled = false;
+    this.note = "";
+    this.host.changed();
+  }
+
+  destroy(): void {
+    this.closed = true;
+    this.cancelValidation();
+    this.cancel();
+    this.enabled = false;
+  }
+
+  append(): void {
+    if (!this.enabled || !this.rule || this.closed) return;
+    if (this.job) {
+      this.queued = true;
+      return;
+    }
+    const source = this.host.source();
+    if (!source) return;
+    this.queued = false;
+    const job = this.job = new AbortController();
+    const request = {
+      docId: this.docId, rule: this.rule, first: this.recent ? null : this.history.first,
+      revision: source.revision, encoding: source.encoding,
+    };
+    this.error = "";
+    this.host.changed();
+    void this.run(job, request, source.totalLines);
+  }
+
+  private async run(job: AbortController, request: AlertRequest, end: number): Promise<void> {
+    try {
+      const result = await this.host.scan(request, p => {
+        if (job !== this.job) return;
+        this.progress = p;
+        if (p.total > 1024 * 1024) this.host.changed();
+      }, job.signal);
+      if (job !== this.job) return;
+      if (!result) throw new Error("扫描中断，请重试");
+      if (request.first === null) {
+        if (result.scanned > 1000 || result.scanned < Math.min(1000, end - 1)) {
+          throw new Error("末尾提醒范围不完整，请重试");
+        }
+        const history = new AlertHistory(result.firstLine);
+        history.apply(result, end);
+        this.history = history;
+        this.recent = false;
+      } else this.history.apply(result, end);
+    } catch (error) {
+      if (job === this.job) this.error = reason(error);
+    } finally {
+      if (job === this.job) {
+        this.job = undefined;
+        this.progress = undefined;
+        if (this.queued) this.append();
+        else this.host.changed();
+      }
+    }
+  }
+}
+
+export function alertTsv(rows: AlertHit[]): string {
+  const data = rows.map(row => {
+    const text = row.text.replace(/[\t\r\n]+/g, " ");
+    const safe = /^[=+\-@]/.test(text.trimStart()) ? "'" + text : text;
+    return [row.line, row.column, row.level ? labels[row.level] : "匹配", safe].join("\t");
+  });
+  return ["行号\t列号\t级别\t命中预览", ...data].join("\r\n");
+}

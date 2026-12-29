@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-29 — 按标签跟踪日志实时提醒，复查补写末行并定位或导出命中
+
+**Files:** `crates/lumelog-core/src/{alerts,lib,doc/records,doc/source,fif,fif/matcher}.rs`、`app/src-tauri/src/{lib,menu,monitor_alert}.rs`、`app/frontend/src/{alert-model,alert-model.test,alert-view,alert-view.test,ipc,ipc-doc.test,keymap,keymap.test,main,statusbar,statusbar.test,tabs,tabs.test}.ts`、`app/frontend/src/{alert-view,styles}.css`、`README.md`、`docs/features.md`。
+**Why:** 多份台架日志同时写入时，单靠盯着底部容易错过故障。每个监控标签可分别用文字、正则或错误等级检查新增、末尾 1,000 行或全文。流式处理索引已确认的记录，允许写入期间继续追加，复查末行并撤回失效命中。累计行数与最近 200 条预览分开保存，支持暂停定位、清空、停止、重试、复制和导出 TSV。
+**验证:** `cargo test --locked -p lumelog-core --lib alerts::` 6 通过，`cargo test --locked -p lumelog-app --lib monitor_alert::` 4 通过。`npm --prefix app/frontend test -- src/alert-model.test.ts src/alert-view.test.ts src/ipc-doc.test.ts src/monitor.test.ts src/monitor-poll.test.ts src/keymap.test.ts src/menu-contract.test.ts src/tabs.test.ts src/statusbar.test.ts src/listview-dom.test.ts` 126 通过，`vitest run --maxWorkers=3 --minWorkers=1` 1032 通过，`npm --prefix app/frontend run build` 通过。`cargo test --locked --workspace` 948 通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings` 通过。Windows WebView2 隔离实测两份 UTF-8 与 UTF-16 LE 日志，各自统计 243 和 2 行，预览上限 200。验证末行分段命中和撤回、无效正则保留旧规则、后台跟踪、轮转、空文件首写、停止 272 MiB 全文扫描后重查末尾恰好 1,000 行、436 像素窄窗第 8,388,609 行定位、UTF-16 第 5,501 列完整行跳转及 TSV 公式防护、已打开日志覆盖拦截。
+
 ## 2026-12-29 — 持续写入的日志不必等关闭才刷新，轮转和短暂占用时自动重试
 
 **Files:** `crates/lumelog-core/src/doc/file.rs`、`app/src-tauri/src/{monitor,lib}.rs`、`app/frontend/src/{main,monitor-poll,monitor-poll.test,ipc,ipc-doc.test,statusbar,statusbar.test,tabs}.ts`、`app/frontend/src/styles.css`、`README.md`、`docs/features.md`。

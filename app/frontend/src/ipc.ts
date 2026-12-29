@@ -226,6 +226,7 @@ export type IpcErrorCode =
   | "is_directory"
   | "permission_denied"
   | "unknown_doc"
+  | "monitor_stale"
   | "unknown_request"
   | "invalid_argument"
   | "invalid_config"
@@ -280,6 +281,7 @@ const IPC_ERROR_ZH: Record<IpcErrorCode, string> = {
   is_directory: "所选路径是目录，请选择文件",
   permission_denied: "没有权限访问该文件",
   unknown_doc: "文档已关闭或不存在",
+  monitor_stale: "日志版本或编码已变化，请重试",
   unknown_request: "该搜索请求已结束或不存在",
   invalid_argument: "参数无效",
   invalid_config: "配置文件格式错误，设置未保存%s",
@@ -1910,6 +1912,51 @@ export interface MonitorProbe {
 /** Compare file metadata and identity without scanning contents or advancing the index. */
 export function docMonitorProbe(docIds: number[]): Promise<MonitorProbe[]> {
   return call<MonitorProbe[]>("doc_monitor_probe", { docIds });
+}
+
+export interface AlertRule {
+  mode: IssueLevel | "literal" | "regex";
+  pattern: string;
+  caseSensitive: boolean;
+  word: boolean;
+}
+
+export interface AlertHit {
+  line: number;
+  column: number;
+  length: number;
+  level: IssueLevel | null;
+  text: string;
+  mark: [number, number];
+}
+
+export interface AlertBatch {
+  firstLine: number;
+  lastLine: number;
+  scanned: number;
+  matched: number;
+  skipped: number;
+  skippedTail: boolean;
+  invalid: boolean;
+  invalidTail: boolean;
+  rows: AlertHit[];
+}
+
+export interface AlertRequest {
+  docId: number;
+  revision: number;
+  encoding: string;
+  first: number | null;
+  rule: AlertRule;
+}
+
+export function monitorAlertValidate(rule: AlertRule): Promise<void> {
+  return call("monitor_alert_validate", { rule });
+}
+
+export function monitorAlertScan(request: AlertRequest, progress: (p: QueryProgress) => void,
+  signal: AbortSignal): Promise<AlertBatch | null> {
+  return runWithProgress("monitor_alert_scan", { request }, progress, signal);
 }
 
 /** Incrementally pick up bytes appended to an open document. */

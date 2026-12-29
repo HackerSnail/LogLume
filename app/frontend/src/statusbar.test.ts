@@ -104,6 +104,28 @@ describe("Statusbar syntax dropdown (spec §8)", () => {
 });
 
 describe("Statusbar tail follow (Roadmap)", () => {
+  it("offers live alerts only in monitor mode, including a collapsed panel with hits", () => {
+    const root = document.createElement("div");
+    let clicks = 0;
+    const bar = new Statusbar(root, { onAlerts: () => clicks++ });
+    const button = root.querySelector<HTMLButtonElement>(".status-alerts")!;
+    bar.setFollowAvailable(true);
+    expect(button.hidden).toBe(true);
+    bar.setFollowAvailable(true, true);
+    button.click();
+    expect(clicks).toBe(1);
+    bar.setAlerts(true, 7);
+    expect(button.hidden).toBe(false);
+    expect(button.textContent).toContain("7");
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    bar.setAlerts(true, 7, true, true);
+    expect(button.textContent).toContain("中断");
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+    bar.clear();
+    expect(button.hidden).toBe(true);
+    expect(button.textContent).toBe("提醒");
+  });
+
   it("keeps monitor availability distinct from follow and watcher health", () => {
     const { root, bar, chip } = mountBar();
     const notice = root.querySelector<HTMLElement>(".status-monitor-wait")!;
