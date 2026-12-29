@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-29 — 普通保存核对可编辑文件完整内容，识别恢复修改时间的中部改写
+
+**Files:** `crates/lumelog-core/src/doc/{file,output,save}.rs`、`crates/lumelog-core/Cargo.toml`、`Cargo.lock`、`README.md`、`docs/features.md`。
+**Why:** 已复现 300,017 字节文件仅改中部一个字节并恢复原时间，普通保存误报无冲突。建索引时对编辑范围内原始字节同步算摘要，追加时更新，重解码保留。保存核对打开时基准，已有目标还在替换前复核。复用工作区已有 sha2，超大只读日志不加全文件校验成本。
+**验证:** `cargo test --locked -p lumelog-core --lib ordinary_save_keeps_a_middle_edit` 修复前失败，修复后 `cargo test --locked -p lumelog-core --lib doc::` 96 通过，`cargo test --locked --workspace` 894 通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings` 通过。Windows WebView2 复现同时间同长度中部改写，验证冲突取消、再次改写使确认失效、重新确认和后续普通保存，无临时文件残留。`cargo build --release --locked -p lumelog-core --lib` 后本机合成 200 MiB 文件两次打开 214–237 ms、保存 862–995 ms，回读字节一致。
+
 ## 2026-12-29 — 趋势图检查 DBC 原始整数和字节位段计数器连续性
 
 **Files:** `app/frontend/src/{can-counter,can-counter-view,can-counter-export,can-counter.test,can-report-grid,can-limit-dbc,can-limit-list,can-trace,can-trace-lane,can-trace-data,can-trace.test,can-trace-export.test}.ts`、`can-counter.css`、`can-limit-list.css` → `can-report-grid.css`、`README.md`、`docs/features.md`。

@@ -2,6 +2,7 @@
 //! decoded chunks (spec §4.2). Pure Rust, no async — the Tauri command layer
 //! calls these from a blocking task.
 
+use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -43,6 +44,9 @@ pub struct DocFile {
     head_sig: u64,
     head_len: usize,
     tail_sig: Option<u64>,
+    /// Raw bytes already consumed by the indexer. Bounded to editor-sized
+    /// documents, so large read-only logs keep their streaming fast path.
+    indexed_content: Option<Box<Sha256>>,
     /// Decoded-chunk LRU: front = least-recently-used (evicted), back = most.
     cache: VecDeque<(u64, Chunk)>,
     cache_bytes: usize,
@@ -139,6 +143,8 @@ impl DocFile {
             head_sig: sig,
             head_len: sig_len,
             tail_sig,
+            indexed_content: (size <= super::MAX_TEXT_BYTES && !path.as_os_str().is_empty())
+                .then(Box::default),
             cache: VecDeque::new(),
             cache_bytes: 0,
             indexed_bytes: 0,
@@ -157,7 +163,11 @@ impl DocFile {
             let previous = self.line_count();
             extend_from_file(
                 &mut self.file, self.label, &mut self.index, &mut self.u16_carry,
-                off..end, READ_CHUNK, &mut |_| {},
+                off..end, READ_CHUNK, &mut |_, bytes| {
+                    if let Some(hash) = &mut self.indexed_content {
+                        hash.update(bytes);
+                    }
+                },
             )?;
             self.indexed_bytes = end;
             self.index_done = end == self.size;
@@ -192,6 +202,15 @@ impl DocFile {
     pub fn bom_len(&self) -> usize {
         self.bom_len
     }
+    /// Partial indexing is never proof that the unread suffix is unchanged.
+    pub(super) fn indexed_digest(&self) -> Option<[u8; 32]> {
+        if !self.index_done {
+            return None;
+        }
+        let state = self.indexed_content.as_deref()?;
+        Some(state.clone().finalize().into())
+    }
+
     pub(crate) fn matches_source(
         &self,
         handle: &same_file::Handle,
@@ -265,9 +284,19 @@ impl DocFile {
         let tail_sig = sample_tail(&mut probe, new_size)?;
         let before = self.line_count();
         let mut carry = self.u16_carry;
+        // Keep both the index and its digest at the old version on short reads.
+        let mut content = if new_size <= super::MAX_TEXT_BYTES {
+            self.indexed_content.clone()
+        } else {
+            None
+        };
         if let Err(e) = extend_from_file(
             &mut probe, self.label, &mut self.index, &mut carry,
-            self.size..new_size, READ_CHUNK, &mut |_| {},
+            self.size..new_size, READ_CHUNK, &mut |_, bytes| {
+                if let Some(hash) = &mut content {
+                    hash.update(bytes);
+                }
+            },
         ) {
             self.index.rollback_append(before, self.size);
             if matches!(&e, CoreError::Io(err) if err.kind() == std::io::ErrorKind::UnexpectedEof) {
@@ -280,6 +309,7 @@ impl DocFile {
         self.revision = NEXT_REVISION.fetch_add(1, Ordering::Relaxed);
         self.size = new_size;
         self.indexed_bytes = new_size;
+        self.indexed_content = content;
         self.u16_carry = carry;
         self.mtime = changed;
         if self.head_len < 512 {
@@ -341,7 +371,7 @@ impl DocFile {
             let mut carry = None;
             extend_from_file(
                 &mut self.file, label, &mut index, &mut carry, 0..self.indexed_bytes,
-                READ_CHUNK, &mut |_| {},
+                READ_CHUNK, &mut |_, _| {},
             )?;
             self.index = index;
             self.u16_carry = carry;
@@ -447,7 +477,10 @@ pub fn build_index_with_progress(
     on_progress: &mut dyn FnMut(u64),
 ) -> Result<LineIndex, CoreError> {
     let mut index = LineIndex::empty();
-    extend_from_file(file, label, &mut index, &mut None, 0..size, chunk_size, on_progress)?;
+    extend_from_file(
+        file, label, &mut index, &mut None, 0..size, chunk_size,
+        &mut |offset, _| on_progress(offset),
+    )?;
     Ok(index)
 }
 
@@ -458,7 +491,7 @@ fn extend_from_file(
     carry: &mut Option<u8>,
     range: std::ops::Range<u64>,
     chunk_size: u64,
-    on_progress: &mut dyn FnMut(u64),
+    on_chunk: &mut dyn FnMut(u64, &[u8]),
 ) -> Result<(), CoreError> {
     if range.end > MAX_DOCUMENT_BYTES {
         return Err(CoreError::TooLarge);
@@ -478,7 +511,7 @@ fn extend_from_file(
             _ => index.extend(bytes, off)?,
         }
         off += want as u64;
-        on_progress(off);
+        on_chunk(off, bytes);
     }
     index.set_file_size(off);
     Ok(())

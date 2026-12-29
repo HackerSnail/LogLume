@@ -2,6 +2,7 @@
 //! Capture before encoding or scanning, recheck just before publishing.
 use super::file::{head_sig, DocFile};
 use same_file::Handle;
+use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::hash::{BuildHasher, Hash, Hasher, RandomState};
 use std::io::{self, Read, Seek, SeekFrom};
@@ -21,9 +22,9 @@ struct Existing {
 }
 
 impl Existing {
-    /// Only for interactive overwrite prompts. Read from the handle we inspected,
-    /// never from a second open that could already name a replacement file.
-    fn version(&self) -> io::Result<u64> {
+    /// Bind interactive prompts to file identity and metadata as well as
+    /// bytes. A newly created file with the same content is still a change.
+    fn version(&self, content: &[u8; 32]) -> u64 {
         static STATE: LazyLock<RandomState> = LazyLock::new(RandomState::new);
         let mut hash = STATE.build_hasher();
         self.handle.hash(&mut hash);
@@ -34,17 +35,25 @@ impl Existing {
             use std::os::unix::fs::PermissionsExt;
             self.permissions.mode().hash(&mut hash);
         }
+        content.hash(&mut hash);
+        hash.finish()
+    }
+
+    /// Use the inspected handle throughout. Another open of the same path
+    /// could already refer to a replacement file.
+    fn digest(&self) -> io::Result<[u8; 32]> {
+        let mut hash = Sha256::new();
         let mut file = self.handle.as_file();
         file.rewind()?;
-        let mut buffer = vec![0; 128 * 1024];
+        let mut buffer = vec![0; self.len.min(128 * 1024) as usize];
         let mut left = self.len;
         while left > 0 {
             let count = left.min(buffer.len() as u64) as usize;
             file.read_exact(&mut buffer[..count])?;
-            hash.write(&buffer[..count]);
+            hash.update(&buffer[..count]);
             left -= count as u64;
         }
-        Ok(hash.finish())
+        Ok(hash.finalize().into())
     }
 
     fn inspect(path: &Path) -> io::Result<Option<Self>> {
@@ -99,7 +108,7 @@ impl Existing {
 pub struct OutputTarget {
     path: PathBuf,
     existing: Option<Existing>,
-    version: Option<u64>,
+    content: Option<[u8; 32]>,
 }
 
 impl OutputTarget {
@@ -110,7 +119,7 @@ impl OutputTarget {
         Ok(Self {
             path: path.to_owned(),
             existing: Existing::inspect(path)?,
-            version: None,
+            content: None,
         })
     }
 
@@ -122,18 +131,40 @@ impl OutputTarget {
         self.existing.as_ref().map(|file| (file.len, file.modified))
     }
 
-    /// Opt in to checking even middle-only changes with restored timestamps.
-    /// Ordinary saves and streaming exports retain the inexpensive sample check.
+    /// Capture existing editor-sized targets before encoding, including
+    /// Save As. An interactive prompt can opt in for larger destinations.
+    pub(super) fn prepare_save(path: &Path) -> io::Result<Self> {
+        let mut target = Self::prepare(path)?;
+        if let Some(old) = &target.existing {
+            if old.len <= super::MAX_TEXT_BYTES {
+                target.content = Some(old.digest()?);
+            }
+        }
+        Ok(target)
+    }
+
     pub(super) fn track_contents(&mut self) -> io::Result<Option<u64>> {
-        self.version = self.existing.as_ref().map(Existing::version).transpose()?;
-        Ok(self.version)
+        let Some(old) = &self.existing else {
+            return Ok(None);
+        };
+        let digest = match self.content {
+            Some(content) => content,
+            None => old.digest()?,
+        };
+        self.content = Some(digest);
+        Ok(Some(old.version(&digest)))
     }
 
     pub(super) fn matches_source(&self, doc: &DocFile) -> io::Result<bool> {
-        match &self.existing {
-            Some(old) => doc.matches_source(&old.handle, old.head, old.tail),
-            None => Ok(false),
+        let Some(old) = &self.existing else {
+            return Ok(false);
+        };
+        if doc.size() <= super::MAX_TEXT_BYTES
+            && (self.content.is_none() || self.content != doc.indexed_digest())
+        {
+            return Ok(false);
         }
+        doc.matches_source(&old.handle, old.head, old.tail)
     }
 
     fn directory(&self) -> &Path {
@@ -163,8 +194,8 @@ impl OutputTarget {
         }
         file.as_file().sync_all()?;
         if let Some(old) = &self.existing {
-            let changed = match self.version {
-                Some(version) => old.version()? != version,
+            let changed = match self.content {
+                Some(content) => old.digest()? != content,
                 None => false,
             };
             if changed || Existing::inspect(&self.path)? != self.existing {
@@ -232,14 +263,14 @@ mod tests {
     }
 
     #[test]
-    fn tracked_target_rechecks_middle_bytes_before_publishing() {
+    fn ordinary_save_target_rechecks_middle_bytes_before_publishing() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("result.log");
         let mut data = vec![b'a'; 4096];
         fs::write(&path, &data).unwrap();
-        let mut target = OutputTarget::prepare(&path).unwrap();
+        let target = OutputTarget::prepare_save(&path).unwrap();
         let (_, mtime) = target.disk_meta().unwrap();
-        assert!(target.track_contents().unwrap().is_some());
+        assert!(target.content.is_some());
         let stage = target.stage().unwrap();
         data[2048] = b'b';
         fs::write(&path, &data).unwrap();
@@ -255,6 +286,21 @@ mod tests {
         );
         assert_eq!(fs::read(&path).unwrap(), data);
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn readonly_size_and_unrelated_exports_do_not_eagerly_read_whole_destinations() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("output.bin");
+        fs::write(&path, [0; 8192]).unwrap();
+        assert!(OutputTarget::prepare(&path).unwrap().content.is_none());
+        File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(crate::doc::MAX_TEXT_BYTES + 1)
+            .unwrap();
+        assert!(OutputTarget::prepare_save(&path).unwrap().content.is_none());
     }
 
     #[test]

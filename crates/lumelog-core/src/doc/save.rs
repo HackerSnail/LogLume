@@ -270,7 +270,7 @@ fn save_inner(
     // detaches that alias. Check its baseline without retargeting the source.
     let shares_original =
         overwriting_original || same_file::is_same_file(doc.path(), &real_target).unwrap_or(false);
-    let mut output = OutputTarget::prepare(&real_target).map_err(map_write_error)?;
+    let mut output = OutputTarget::prepare_save(&real_target).map_err(map_write_error)?;
     let current = output.disk_meta();
     let conflict = shares_original
         && (expected_revision.is_some_and(|r| r != doc.revision())
@@ -554,6 +554,121 @@ mod tests {
         assert_ne!(doc.revision(), before);
         assert_eq!(fs::read(&p).unwrap(), b"mine");
         fs::remove_file(p).unwrap();
+    }
+
+    #[test]
+    fn ordinary_save_keeps_a_middle_edit_with_restored_time_and_identical_edges() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("note.txt");
+        let mut bytes = vec![b'a'; 300_017];
+        fs::write(&path, &bytes).unwrap();
+        let mut doc = DocFile::open_deferred(&path, u64::MAX).unwrap();
+        while !doc.index_step(13_117).unwrap().done {}
+        let meta = doc.disk_meta();
+        let rev = Some(doc.revision());
+        bytes[150_001] = b'b';
+        fs::write(&path, &bytes).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(meta.1)
+            .unwrap();
+        assert_eq!(disk_state(&path), Some(meta));
+
+        let mut options = opts(None, EncodingLabel::Utf8, EolStyle::Lf);
+        let failure = save_text_interactive(&mut doc, "local", &options, rev, None).unwrap_err();
+        assert!(matches!(failure.error, CoreError::Conflict { unmappable: 0, .. }));
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert_eq!(Some(doc.revision()), rev);
+        assert!(stray_tmps(dir.path()).is_empty());
+
+        options.overwrite_policy = OverwritePolicy::Force;
+        let saved = save_text_interactive(
+            &mut doc,
+            "local",
+            &options,
+            rev,
+            failure.confirmation.as_deref(),
+        )
+        .unwrap();
+        assert!(saved.conflict);
+        assert_eq!(fs::read(&path).unwrap(), b"local");
+    }
+
+    #[test]
+    fn original_digest_survives_reinterpretation_but_updates_on_append_and_save() {
+        use crate::doc::AppendOutcome;
+        use std::io::{Seek, SeekFrom};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("odd.log");
+        let bytes = encode_all(EncodingLabel::Utf16Le, &"测试\n".repeat(1024)).bytes;
+        fs::write(&path, &bytes[..bytes.len() - 1]).unwrap();
+        let mut doc = DocFile::open_deferred(&path, u64::MAX).unwrap();
+        doc.set_encoding(EncodingLabel::Utf16Le).unwrap();
+        assert!(!doc.index_step(17).unwrap().done);
+        assert!(doc.indexed_digest().is_none());
+        while !doc.index_step(129).unwrap().done {}
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(&bytes[bytes.len() - 1..])
+            .unwrap();
+        assert!(matches!(doc.try_append().unwrap(), AppendOutcome::Appended { .. }));
+
+        let mut options = opts(None, EncodingLabel::Utf16Le, EolStyle::Lf);
+        let text = "重新保存\n".repeat(1024);
+        let meta = doc.disk_meta();
+        let saved = save_text(&mut doc, &text, &options, meta).unwrap();
+        assert!(!saved.conflict);
+        let meta = doc.disk_meta();
+        let before = doc.indexed_digest().unwrap();
+        let mut file = fs::File::options().write(true).open(&path).unwrap();
+        file.seek(SeekFrom::Start(3000)).unwrap();
+        file.write_all(b"XX").unwrap();
+        file.set_modified(meta.1).unwrap();
+        drop(file);
+        doc.set_encoding(EncodingLabel::Utf8).unwrap();
+        doc.set_encoding(EncodingLabel::Utf16Le).unwrap();
+        assert_eq!(doc.indexed_digest(), Some(before));
+
+        let alias = dir.path().join("alias.log");
+        fs::hard_link(&path, &alias).unwrap();
+        options.path = Some(alias.clone());
+        let external = fs::read(&alias).unwrap();
+        assert!(matches!(
+            save_text(&mut doc, "local", &options, meta),
+            Err(CoreError::Conflict { .. })
+        ));
+        assert_eq!(fs::read(&alias).unwrap(), external);
+        assert_eq!(fs::read(&path).unwrap(), external);
+        assert!(same_file::is_same_file(&alias, &path).unwrap());
+    }
+
+    #[test]
+    fn unindexed_source_is_not_assumed_safe_and_new_save_as_is_independent() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("source");
+        fs::write(&path, vec![b'a'; 2048]).unwrap();
+        let mut doc = DocFile::open_deferred(&path, u64::MAX).unwrap();
+        let meta = doc.disk_meta();
+        let mut options = opts(None, EncodingLabel::Utf8, EolStyle::Lf);
+        assert!(matches!(
+            save_text(&mut doc, "local", &options, meta),
+            Err(CoreError::Conflict { .. })
+        ));
+        let copy = dir.path().join("copy");
+        options.path = Some(copy.clone());
+        save_text(&mut doc, "local", &options, meta).unwrap();
+        assert_eq!(fs::read(copy).unwrap(), b"local");
+        assert_eq!(fs::read(&path).unwrap(), vec![b'a'; 2048]);
+        assert_eq!(doc.path(), path);
+        assert!(doc.index_step(2048).unwrap().done);
+        options.path = None;
+        save_text(&mut doc, "ok", &options, meta).unwrap();
+        assert_eq!(fs::read(path).unwrap(), b"ok");
     }
 
     #[test]
