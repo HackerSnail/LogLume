@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { Text } from "@codemirror/state";
+import { EditorState, Text } from "@codemirror/state";
+import { EditorView } from "@codemirror/view";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { initialKeys, nextBlock, parseSpan, prepareSide, sameSource, type CompareSource } from "./compare-model";
 import { compareClose, compareOpen, compareOutput, compareRows, type CompareCell, type CompareInfo, type CompareRow } from "./ipc";
@@ -56,6 +57,10 @@ describe("comparison inputs", () => {
     expect(prepareSide({ ...draft, doc: Text.empty }, "").input.text).toBe("");
     expect(prepareSide({ ...draft, doc: Text.of(["x", "y"]) }, "2").input.text).toBe("y");
     expect(prepareSide(source(1), "90:").input.text).toBeNull();
+    expect(prepareSide({ ...source(1, true), doc: draft.doc }, "2:3")).toEqual({
+      docId: 1, name: "file", first: 2, last: 3, currentDisk: true,
+      input: { encoding: "GBK", revision: 3, text: null },
+    });
     expect(sameSource(draft, { ...draft })).toBe(true);
     expect(sameSource(draft, { ...draft, doc: Text.of(["new"]) })).toBe(false);
     expect(sameSource(source(0), { ...source(0), revision: 4 })).toBe(false);
@@ -94,6 +99,58 @@ describe("difference navigation", () => {
       expect(sessionId).toBe(2);
     } finally {
       dialog.close();
+      [proto.showModal, proto.close] = original as [typeof proto.showModal, typeof proto.close];
+    }
+  });
+
+  it.each(["watch", "confirm", "ok"])("rechecks disk while reviewing a merge (%s)", async scenario => {
+    const proto = HTMLDialogElement.prototype;
+    const original = [proto.showModal, proto.close];
+    proto.showModal = function () { this.open = true; };
+    proto.close = function () { this.open = false; this.dispatchEvent(new Event("close")); };
+    Range.prototype.getClientRects ??= () => [] as unknown as DOMRectList;
+    Range.prototype.getBoundingClientRect ??= () => new DOMRect();
+    const view = new EditorView({ state: EditorState.create({ doc: "new\n" }) });
+    const merged = vi.fn();
+    const verify = vi.fn();
+    const part = (text: string) => ({ text, line: 1, count: 1 });
+    ipc.invoke.mockImplementation(async cmd => {
+      if (cmd === "compare_open") return { sessionId: 7, leftLines: 1, rightLines: 1, blocks: 1,
+        rows: 1, changedRows: 1, inserted: 0, deleted: 0, modified: 1, unchanged: 0, ignored: 0, coarse: false };
+      if (cmd === "compare_rows") return { start: 0, anchor: 0, rows: [row(0)] };
+      if (cmd === "compare_blocks") return [{ left: part("old\n"), right: part("new\n") }];
+      if (cmd === "compare_verify") return verify();
+    });
+    const dialog = new CompareDialog({ active: 0, sources: () => [
+      { ...source(0), doc: view.state.doc }, source(0, true),
+    ], editor: () => view, open: vi.fn(), reveal: vi.fn(), merged, closed: vi.fn() });
+    try {
+      const button = (name: string) => document.querySelector<HTMLButtonElement>('[data-act="' + name + '"]')!;
+      const accept = () => document.querySelector<HTMLButtonElement>(".cmp-merge [data-choice=right]");
+      await vi.waitFor(() => expect(button("merge").disabled).toBe(false));
+      expect(button("left").disabled).toBe(true);
+      dialog.diskChanged(0); // delayed notification about the version in the preview
+      await vi.waitFor(() => expect(verify).toHaveBeenCalledOnce());
+      button("merge").click();
+      await vi.waitFor(() => expect(accept()).not.toBeNull());
+      expect(document.querySelector(".cmp-merge [data-choice=left]")).toBeNull();
+      if (scenario !== "ok") verify.mockRejectedValueOnce({ code: "invalid_argument", message: "磁盘已变化" });
+      if (scenario === "watch") dialog.diskChanged(0);
+      else accept()!.click();
+      await vi.waitFor(() => expect(verify).toHaveBeenCalledTimes(2));
+      if (scenario === "ok") {
+        await vi.waitFor(() => expect(merged).toHaveBeenCalledWith(0, 1));
+        expect(view.state.doc.toString()).toBe("old\n");
+      } else {
+        await vi.waitFor(() => expect(document.querySelector(".cmp-status")?.textContent).toContain("磁盘已变化"));
+        expect(accept()).toBeNull();
+        expect(button("copy").disabled).toBe(true);
+        expect(merged).not.toHaveBeenCalled();
+        expect(view.state.doc.toString()).toBe("new\n");
+      }
+    } finally {
+      dialog.close();
+      view.destroy();
       [proto.showModal, proto.close] = original as [typeof proto.showModal, typeof proto.close];
     }
   });

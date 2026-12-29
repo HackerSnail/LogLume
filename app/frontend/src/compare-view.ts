@@ -1,5 +1,5 @@
 import { save } from "@tauri-apps/plugin-dialog";
-import { compareOpen, compareOutput, compareClose, compareBlocks, IpcError, type CompareInfo, type CompareProgress } from "./ipc";
+import { compareOpen, compareOutput, compareClose, compareBlocks, compareVerify, IpcError, type CompareInfo, type CompareProgress } from "./ipc";
 import type { EditorView } from "@codemirror/view";
 import { MAX_MERGE, applyMerge, chooseDestination, target } from "./compare-edit";
 import { initialKeys, prepareSide, sameSource, sides, type CompareSource, type Side } from "./compare-model";
@@ -184,6 +184,7 @@ export class CompareDialog {
 
   close(): void {
     if (!this.root.isConnected) return;
+    this.dismissMerge();
     this.pending?.abort();
     if (this.info) release(this.info.sessionId);
     this.list.destroy();
@@ -199,6 +200,26 @@ export class CompareDialog {
     if (!affected) return;
     this.updateChoices();
     this.reset("原文已变化，请确认范围后重新对比", true);
+  }
+
+  /** A delayed watcher event may describe the version we just opened.
+   * Recheck that session before discarding a user's selection. An in-flight
+   * scan already verifies its disk version before returning any results. */
+  diskChanged(id: number): void {
+    const info = this.info;
+    if (info && sides.some(side => this.pair?.[side].id === id && this.pair[side].saved)) {
+      void this.verify(info);
+    }
+  }
+
+  private async verify(info: CompareInfo): Promise<boolean> {
+    try {
+      await compareVerify(info.sessionId);
+      return this.info === info && this.valid();
+    } catch (e) {
+      if (this.info === info && this.root.isConnected) this.reset(message(e), true);
+      return false;
+    }
   }
 
   private valid(): boolean {
@@ -267,7 +288,12 @@ export class CompareDialog {
     }
   }
 
+  private dismissMerge(): void {
+    if (this.picking) document.querySelector<HTMLDialogElement>("dialog.cmp-merge[open]")?.close();
+  }
+
   private reset(note?: string, error = false): void {
+    this.dismissMerge();
     this.pending?.abort();
     this.pending = undefined;
     if (this.info) release(this.info.sessionId);
@@ -343,6 +369,9 @@ export class CompareDialog {
     if (s.coarse) note.push("密集改动已整段列出，可缩小范围再比");
     else if (s.blocks) note.push("F3 切换差异 · 双击或回车定位原文");
     else note.push("所选范围内无差异");
+    if (sides.some(side => this.pair?.[side].saved)) {
+      note.push("磁盘侧按当前编码读取，合并只修改编辑器");
+    }
     this.tell(note.join(" · "));
   }
 
@@ -366,7 +395,7 @@ export class CompareDialog {
       this.action(`open-${side}`).disabled = this.picking || pending;
       this.action(`selected-${side}`).disabled = locked;
       this.action(side).disabled = locked || !row?.[side] || !!this.pair?.[side].saved;
-      this.action(side).title = this.pair?.[side].saved ? "已保存版本没有独立标签" : "";
+      this.action(side).title = this.pair?.[side].saved ? "磁盘版本没有独立标签" : "";
     }
     this.input("ignoreCase").disabled = this.input("ignoreSpace").disabled = locked;
     this.action("run").hidden = pending;
@@ -410,7 +439,7 @@ export class CompareDialog {
   private reveal(side: Side): void {
     const cell = this.list.current?.[side], source = this.pair?.[side];
     if (!cell || !source || this.picking || this.pending || !this.valid()) return;
-    if (source.saved) return this.tell("已保存版本没有独立标签，请切换到编辑中的版本后定位");
+    if (source.saved) return this.tell("磁盘版本没有独立标签，请切换到编辑中的版本后定位");
     this.close();
     this.host.reveal(source.id, cell.line, cell.column, cell.mark ? cell.mark[1] - cell.mark[0] : 0);
   }
@@ -461,6 +490,8 @@ export class CompareDialog {
       const dest = await chooseDestination(pair, targets, blocks, checked);
       if (this.info !== info || !this.valid()) return;
       if (dest === "cancel") return this.describe();
+      this.tell("正在核对合并前的文档版本…");
+      if (!await this.verify(info) || this.info !== info || !this.valid()) return;
       const editor = targets[dest];
       if (!editor || this.destination(dest)?.view !== editor.view) throw new Error("目标文档已关闭或只读");
       const edits = applyMerge(editor, dest, blocks);

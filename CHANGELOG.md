@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-29 — 从外部修改提醒或保存冲突直接对比磁盘、勾选合并
+
+**Files:** `crates/lumelog-core/src/doc/{file,source}.rs`、`app/src-tauri/src/{compare,compare/tests,lib}.rs`、`app/frontend/src/{main,ipc,compare-model,compare-view,compare.test,save-dialog,save-dialog.test,save-flow,save-flow.test}.ts`、`app/frontend/src/styles.css`、`README.md`、`docs/features.md`。
+**Why:** 对比原先复用打开时的文件状态，冲突时读不到最新版本。按原编码独立读取，磁盘侧只作来源，不更新保存基准。确认合并后再次核对，延迟通知与已查看内容相同时保留勾选，变化时关闭旧确认框。可编辑范围内的磁盘版本核对完整内容，狭窄窗口的操作按钮可换行。
+**验证:** `cargo test --locked -p lumelog-app --lib compare::` 11 通过。`npm --prefix app/frontend test -- src/compare-edit.test.ts src/save-dialog.test.ts src/save-flow.test.ts src/save-loss.test.ts src/ipc.test.ts src/tabs.test.ts src/navigation.test.ts src/editor.test.ts src/compare.test.ts src/menu-contract.test.ts` 134 通过，`vitest run --maxWorkers=3 --minWorkers=1` 958 通过，`npm --prefix app/frontend run build` 通过。`cargo test --locked --workspace` 902 通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings` 通过。修正模拟文档变化的时机和 jsdom 缺少测量 API 后重跑通过。Windows WebView2 实测提示条、保存冲突两入口，435 像素窄窗、4 处差异只合并第 2 和第 4 处、撤销重做、复制差异、保存仍提示冲突。确认时同大小、同时间改写中段，无论马上点击还是等待监听都阻止过期合并。BOM 冲突、无效编码与文件移走可重新对比，磁盘内容和未选段落保留。
+
 ## 2026-12-29 — 外部改写按文件分别通知，核对内容并保留编辑焦点
 
 **Files:** `crates/lumelog-core/src/doc/{file,source,output}.rs`、`app/src-tauri/src/{state,watch}.rs`、`app/frontend/src/main.ts`、`README.md`、`docs/features.md`。

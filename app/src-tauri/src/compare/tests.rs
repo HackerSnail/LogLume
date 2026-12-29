@@ -1,6 +1,4 @@
 use super::*;
-use lumelog_core::doc::DocFile;
-use lumelog_core::encoding::EncodingLabel;
 use rows::Window;
 use std::fs;
 
@@ -17,6 +15,7 @@ fn side(docs: &AppDocs, file: Option<&Path>, text: Option<&str>) -> Side {
     };
     Side {
         doc_id: docs.insert(d),
+        current_disk: false,
         input,
         name: "draft.txt".into(),
         first: 1,
@@ -277,4 +276,171 @@ fn abort_while_scanning_or_before_alignment_never_returns_a_partial_diff() {
     assert!(req(no_text, side(&docs, None, Some("")))
         .build(&docs, &Arc::new(AtomicBool::new(false)), |_, _| {})
         .is_err());
+}
+
+fn current_side(editor: &Side) -> Side {
+    Side {
+        doc_id: editor.doc_id,
+        input: LineInput {
+            revision: editor.input.revision,
+            encoding: editor.input.encoding.clone(),
+            text: None,
+        },
+        current_disk: true,
+        name: editor.name.clone(),
+        first: editor.first,
+        last: editor.last,
+    }
+}
+
+#[test]
+fn current_disk_is_reviewed_without_advancing_the_editors_save_baseline() {
+    use lumelog_core::doc::{save_text, EolStyle, OverwritePolicy, SaveOptions};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("device.txt");
+    fs::write(&path, "base\nsame\n").unwrap();
+    let docs = AppDocs::default();
+    let editor = side(&docs, Some(&path), Some("mine\nsame\n"));
+    let owner = docs.get(editor.doc_id).unwrap();
+    let original = editor.input.revision;
+    let old = dir.path().join("old");
+    fs::rename(&path, &old).unwrap();
+    fs::write(&path, "theirs\r\nsame\r\n").unwrap();
+    let s = make(&docs, req(current_side(&editor), editor));
+    let change = s.blocks(&[0]).unwrap();
+    assert_eq!(change[0].left.text, "theirs\n");
+    assert_eq!(change[0].right.text, "mine\n");
+    let mut d = owner.lock().unwrap();
+    assert_eq!(d.revision(), original);
+    let options = SaveOptions {
+        path: None,
+        encoding: d.encoding(),
+        eol: EolStyle::Lf,
+        overwrite_policy: OverwritePolicy::SafetyConfirm,
+    };
+    let meta = d.disk_meta();
+    assert!(matches!(
+        save_text(&mut d, "merged", &options, meta),
+        Err(CoreError::Conflict { .. })
+    ));
+    assert_eq!(fs::read_to_string(&path).unwrap(), "theirs\r\nsame\r\n");
+    assert_eq!(fs::read_to_string(&old).unwrap(), "base\nsame\n");
+}
+
+#[test]
+fn changes_through_a_hard_link_with_same_size_and_mtime_block_review_and_export() {
+    use std::io::{Seek, Write};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("input.txt");
+    let alias = dir.path().join("alias");
+    let out = dir.path().join("old.diff");
+    fs::write(&path, "base\n").unwrap();
+    fs::hard_link(&path, &alias).unwrap();
+    fs::write(&out, "old").unwrap();
+    let docs = AppDocs::default();
+    let mut editor = side(&docs, Some(&path), Some("mine\n"));
+    editor.first = 2;
+    editor.last = Some(2);
+    let text = format!("{}\nabc\n{}\n", "a".repeat(800), "b".repeat(800));
+    fs::write(&alias, text).unwrap();
+    let disk = current_side(&editor);
+    let s = make(&docs, req(editor, disk));
+    let blocks = s.blocks(&[0]).unwrap();
+    assert_eq!(blocks[0].right.line, 2);
+    assert_eq!(blocks[0].right.text, "abc\n");
+    s.check(&docs, true).unwrap();
+    let time = fs::metadata(&path).unwrap().modified().unwrap();
+    let mut f = fs::OpenOptions::new().write(true).open(&alias).unwrap();
+    f.seek(io::SeekFrom::Start(802)).unwrap();
+    f.write_all(b"X").unwrap();
+    f.set_modified(time).unwrap();
+    drop(f);
+    assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), time);
+    s.check(&docs, false).unwrap();
+    assert!(s.check(&docs, true).is_err());
+    assert!(s
+        .output(
+            &docs,
+            &dir.path().join("config"),
+            Some(&out),
+            3,
+            &AtomicBool::new(false)
+        )
+        .is_err());
+    assert_eq!(fs::read_to_string(out).unwrap(), "old");
+}
+
+#[test]
+fn current_disk_respects_selected_encoding_and_rejects_invalid_or_conflicting_bom() {
+    use lumelog_core::encoding::encode_all;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("encoded");
+    let docs = AppDocs::default();
+    for label in [
+        EncodingLabel::Gbk,
+        EncodingLabel::Utf16Le,
+        EncodingLabel::Utf16Be,
+        EncodingLabel::Utf8,
+    ] {
+        fs::write(&path, "base").unwrap();
+        let mut editor = side(&docs, Some(&path), Some("我的\n"));
+        docs.get(editor.doc_id)
+            .unwrap()
+            .lock()
+            .unwrap()
+            .set_encoding(label)
+            .unwrap();
+        editor.input.encoding = label.as_str().to_owned();
+        let file_label = if label == EncodingLabel::Utf8 {
+            EncodingLabel::Utf8Bom
+        } else {
+            label
+        };
+        fs::write(&path, encode_all(file_label, "磁盘\r\n").bytes).unwrap();
+        let session = make(&docs, req(current_side(&editor), editor));
+        assert_eq!(session.blocks(&[0]).unwrap()[0].left.text, "磁盘\n");
+    }
+    fs::write(&path, "UTF8").unwrap();
+    let editor = side(&docs, Some(&path), Some("mine"));
+    for (bytes, message) in [
+        (vec![0xff, 0xfe, 0x61, 0], "BOM"),
+        (vec![0xff, 0x61], "无效编码"),
+    ] {
+        fs::write(&path, bytes).unwrap();
+        let e = current_side(&editor)
+            .read(&docs, &Arc::new(AtomicBool::new(false)), |_| {})
+            .err()
+            .unwrap();
+        assert!(e.message.contains(message), "{}", e.message);
+    }
+}
+
+#[test]
+fn current_disk_rejects_drafts_supplied_text_cancellation_and_stale_owners() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("device.txt");
+    fs::write(&path, "base").unwrap();
+    let docs = AppDocs::default();
+    let editor = side(&docs, Some(&path), Some("pending"));
+    let read = |side: Side, stop| side.read(&docs, &Arc::new(AtomicBool::new(stop)), |_| {});
+    assert!(read(current_side(&side(&docs, None, Some("draft"))), false).is_err());
+    let mut mixed = current_side(&editor);
+    mixed.input.text = Some("wrong".into());
+    assert!(read(mixed, false).is_err());
+    assert!(read(current_side(&editor), true).is_err());
+    let mut old = current_side(&editor);
+    old.input.revision += 1;
+    assert!(read(old, false).is_err());
+    let owner = docs.get(editor.doc_id).unwrap();
+    let s = make(&docs, req(current_side(&editor), editor));
+    fs::remove_file(&path).unwrap();
+    assert!(s.check(&docs, true).is_err());
+    fs::write(&path, "base").unwrap();
+    assert!(s.check(&docs, true).is_err());
+    owner
+        .lock()
+        .unwrap()
+        .set_encoding(EncodingLabel::Gbk)
+        .unwrap();
+    assert!(s.check(&docs, false).is_err());
 }

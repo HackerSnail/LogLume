@@ -1,7 +1,7 @@
 //! An independent cursor over a known disk version. Whole-file jobs hold
 //! the document mutex only while capturing this handle, never during a scan.
 
-use super::file::{file_digest, head_sig, sample_tail};
+use super::file::{file_digest_while, head_sig, sample_tail};
 use super::DocFile;
 use crate::encoding::EncodingLabel;
 use crate::error::CoreError;
@@ -122,12 +122,31 @@ impl ReadSnapshot {
         Ok(value)
     }
 
+    /// Freeze a fresh editor-sized disk version for review without building
+    /// a second line index. Never replace a digest from an existing index.
+    /// Large log ranges keep the bounded metadata and signature checks.
+    pub fn track_contents_while(&mut self, running: impl FnMut() -> bool) -> Result<(), CoreError> {
+        if self.indexed_digest.is_none() && self.size() <= super::MAX_TEXT_BYTES {
+            let digest = file_digest_while(&self.file, self.size(), running)?;
+            self.verify()?;
+            self.indexed_digest = Some(digest);
+        }
+        Ok(())
+    }
+
     /// For external-change notifications, also check every byte of a
     /// completely indexed editor-sized file. Page reads and streams continue
     /// to use the inexpensive verification below.
     pub fn verify_indexed_contents(&mut self) -> Result<(), CoreError> {
+        self.verify_contents_while(|| true)
+    }
+
+    pub fn verify_contents_while(
+        &mut self,
+        running: impl FnMut() -> bool,
+    ) -> Result<(), CoreError> {
         if let Some(expected) = self.indexed_digest {
-            if file_digest(&self.file, self.size())? != expected {
+            if file_digest_while(&self.file, self.size(), running)? != expected {
                 return Err(changed());
             }
         }

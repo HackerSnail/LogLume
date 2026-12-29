@@ -10,6 +10,8 @@ use crate::export_file::{reject_open_target, Clipboard, ExportFile};
 use crate::input::{DocLines, LineInput};
 use crate::state::AppDocs;
 use lumelog_core::compare::{Comparison, Lines, Options, Span, MAX_BYTES};
+use lumelog_core::doc::{file::MAX_DOCUMENT_BYTES, DocFile, ReadSnapshot};
+use lumelog_core::encoding::EncodingLabel;
 use lumelog_core::error::CoreError;
 use serde::{Deserialize, Serialize};
 use std::io;
@@ -47,6 +49,8 @@ fn error(e: CoreError) -> IpcError {
 struct Side {
     doc_id: u64,
     input: LineInput,
+    #[serde(default)]
+    current_disk: bool,
     name: String,
     first: u64,
     last: Option<u64>,
@@ -92,11 +96,31 @@ struct Source {
     encoding: String,
     path: PathBuf,
     name: PathBuf,
-    disk: bool,
+    disk: Disk,
+}
+
+enum Disk {
+    Editor,
+    Opened,
+    Current(Box<Mutex<ReadSnapshot>>),
 }
 
 impl Source {
-    fn check(&self, docs: &AppDocs, verify_disk: bool) -> Result<(), IpcError> {
+    fn check(
+        &self,
+        docs: &AppDocs,
+        verify_disk: bool,
+        closed: &AtomicBool,
+    ) -> Result<(), IpcError> {
+        // A reviewed external version is independent of the original save
+        // baseline. Never hold the editor's document lock while hashing it.
+        if let (true, Disk::Current(snapshot)) = (verify_disk, &self.disk) {
+            snapshot
+                .lock()
+                .map_err(|_| stale())?
+                .verify_contents_while(|| !closed.load(Ordering::Relaxed))
+                .map_err(|_| stale())?;
+        }
         let doc = docs.get(self.id).ok_or_else(stale)?;
         let d = doc.lock().map_err(|_| stale())?;
         if d.revision() != self.revision
@@ -105,7 +129,7 @@ impl Source {
         {
             return Err(stale());
         }
-        if self.disk && verify_disk {
+        if matches!(self.disk, Disk::Opened) && verify_disk {
             d.read_snapshot().map_err(|_| stale())?;
         }
         Ok(())
@@ -113,6 +137,50 @@ impl Source {
 }
 
 impl Side {
+    /// Open only the path of the existing tab, in its selected encoding.
+    /// Do not replace the registered document, its revision or its save guard.
+    fn current(
+        &self,
+        original: &Mutex<DocFile>,
+        cancel: &Arc<AtomicBool>,
+    ) -> Result<(DocLines, Disk), IpcError> {
+        let (path, label) = {
+            let d = original.lock().map_err(|_| stale())?;
+            if d.is_draft()
+                || self.input.text.is_some()
+                || d.revision() != self.input.revision
+                || d.encoding().as_str() != self.input.encoding
+            {
+                return Err(stale());
+            }
+            (d.path().to_owned(), d.encoding())
+        };
+        let mut doc = DocFile::open_deferred(&path, MAX_DOCUMENT_BYTES).map_err(|e| {
+            invalid(format!(
+                "无法读取当前磁盘文件，请检查文件是否存在和访问权限：{e}"
+            ))
+        })?;
+        // Respect a newly added UTF-8 BOM without inserting it into the
+        // editor. A conflicting explicit BOM cannot be safely reinterpreted.
+        if doc.bom_len() > 0 && doc.encoding() != label {
+            if (doc.encoding(), label) != (EncodingLabel::Utf8Bom, EncodingLabel::Utf8) {
+                return Err(invalid(format!(
+                    "磁盘文件的 BOM 表示 {}，与当前 {} 不同，请先另存编辑内容再重新打开文件",
+                    doc.encoding().as_str(),
+                    label.as_str()
+                )));
+            }
+        } else {
+            doc.set_encoding(label).map_err(error)?;
+        }
+        let mut snapshot = doc.read_snapshot().map_err(|_| stale())?;
+        snapshot
+            .track_contents_while(|| !cancel.load(Ordering::Relaxed))
+            .map_err(error)?;
+        let lines = DocLines::capture(Arc::new(Mutex::new(doc)), None, Some(cancel.clone()))?;
+        Ok((lines, Disk::Current(Box::new(Mutex::new(snapshot)))))
+    }
+
     fn read(
         self,
         docs: &AppDocs,
@@ -127,7 +195,7 @@ impl Side {
             return Err(invalid("请选择有效的起止行"));
         }
         let doc = docs.get(self.doc_id).ok_or_else(stale)?;
-        let disk = self.input.text.is_none();
+        let editor = self.input.text.is_some();
         if self
             .input
             .text
@@ -138,7 +206,16 @@ impl Side {
         }
         let revision = self.input.revision;
         let encoding = self.input.encoding.clone();
-        let mut input = DocLines::capture(doc, Some(self.input), Some(cancel.clone()))?;
+        report(0);
+        if cancel.load(Ordering::Relaxed) {
+            return Err(stopped());
+        }
+        let (mut input, disk) = if self.current_disk {
+            self.current(&doc, cancel)?
+        } else {
+            let lines = DocLines::capture(doc, Some(self.input), Some(cancel.clone()))?;
+            (lines, if editor { Disk::Editor } else { Disk::Opened })
+        };
         let path = input.path().to_owned();
         let name = if path.as_os_str().is_empty() {
             PathBuf::from(self.name)
@@ -154,11 +231,10 @@ impl Side {
             disk,
         };
         let mut data = Lines::new(span.first);
-        report(0);
         while let Some(mut row) = input.next_record()? {
             // A dirty editor sends just the requested CodeMirror slice.
             // Disk scans retain the original numbers even before indexing.
-            if !disk {
+            if editor {
                 row.number += span.first - 1;
             }
             if row.number % 16_384 == 0 {
@@ -226,7 +302,7 @@ impl Session {
             return Err(stale());
         }
         for source in &self.sources {
-            source.check(docs, verify_disk)?;
+            source.check(docs, verify_disk, &self.closed)?;
         }
         Ok(())
     }
@@ -403,6 +479,18 @@ pub async fn compare_rows(app: AppHandle, page: rows::Window) -> Result<rows::Pa
     .map_err(worker_error)?
 }
 
+/// Revalidate after a modal merge decision without sending all change
+/// records through IPC a second time.
+#[tauri::command]
+pub async fn compare_verify(app: AppHandle, session_id: u64) -> Result<(), IpcError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let session = app.state::<Sessions>().get(session_id)?;
+        session.check(&app.state::<AppDocs>(), true)
+    })
+    .await
+    .map_err(worker_error)?
+}
+
 #[tauri::command]
 pub async fn compare_blocks(
     app: AppHandle,
@@ -412,7 +500,7 @@ pub async fn compare_blocks(
     tauri::async_runtime::spawn_blocking(move || {
         let session = app.state::<Sessions>().get(session_id)?;
         let docs = app.state::<AppDocs>();
-        session.check(&docs, true)?;
+        session.check(&docs, false)?;
         let edits = session.blocks(&blocks)?;
         session.check(&docs, true)?;
         Ok(edits)

@@ -94,14 +94,17 @@ export function savePath(path: string): HTMLElement {
   return file;
 }
 
-export type SaveConflictChoice = "reload" | "copy" | "overwrite" | "cancel" | "utf8" | "locate";
+export type SaveConflictChoice = "compare" | "reload" | "copy" | "overwrite" | "cancel" | "utf8" | "locate";
 
 export function confirmExternalConflict(
-  path: string, detail: string, loss?: string,
+  path: string, detail: string, loss?: string, canCompare = false,
 ): Promise<SaveConflictChoice> {
   const buttons: Choice<SaveConflictChoice>[] = [
     { id: "copy", label: loss ? "另存为 UTF-8…" : "另存为…", hint: "保留磁盘上的文件，另存当前编辑并切换到新文件" },
   ];
+  if (canCompare) buttons.unshift({
+    id: "compare", label: "对比磁盘…", hint: "查看当前磁盘内容，选择要合并到编辑器的差异，暂不保存",
+  });
   if (loss) {
     buttons.push({ id: "locate", label: "定位首处" }, { id: "utf8", label: "用 UTF-8 覆盖" });
   }

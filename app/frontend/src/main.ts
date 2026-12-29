@@ -3816,7 +3816,7 @@ function selectedLineRange(id: number): string | undefined {
   return selected;
 }
 
-function compareSources(): import("./compare-model").CompareSource[] {
+function compareSources(inspectDisk?: number): import("./compare-model").CompareSource[] {
   const sources: import("./compare-model").CompareSource[] = [];
   for (const { docId: id } of tabs.list()) {
     const state = docStates.get(id);
@@ -3826,30 +3826,32 @@ function compareSources(): import("./compare-model").CompareSource[] {
     const editor = editors.get(id);
     const draft = isDraft(path);
     const dirty = editor?.isDirty();
-    const doc = editor && (draft || dirty || editor.normalizedLines()) ? editor.view.state.doc : undefined;
+    const withDisk = !!editor && !draft && (dirty || inspectDisk === id || modifiedDocs.has(id));
+    const doc = editor && (draft || withDisk || editor.normalizedLines()) ? editor.view.state.doc : undefined;
     const selected = selectedLineRange(id);
     const context = tabs.context(id);
     const label = name + (context ? " · " + context : "");
     const large = state.size > 64 * 1024 * 1024 || state.totalLines > 1_000_000;
     const source = { id, name, path: documentTitle(path), revision, encoding, selected };
     sources.push({ ...source, key: String(id), large, saved: false, doc,
-      label: label + (dirty || draft ? "（未保存）" : !editor ? "（只读）" : "") });
-    if (dirty && !draft) {
+      label: withDisk ? (dirty ? "未保存 · " : "编辑区 · ") + label :
+        label + (draft ? "（未保存）" : !editor ? "（只读）" : "") });
+    if (withDisk) {
       sources.push({ ...source, key: `saved-${id}`, large, saved: true, selected: undefined,
-        label: label + "（已保存）" });
+        label: `磁盘 · ${encoding} · ${label}` });
     }
   }
   return sources;
 }
 
-async function openCompare(other?: number): Promise<void> {
-  const active = tabs.active()?.info.docId;
+async function openCompare(other?: number, inspectDisk?: number): Promise<void> {
+  const active = inspectDisk ?? tabs.active()?.info.docId;
   if (compareDialog || document.querySelector("dialog[open]")) return;
   try {
     const { CompareDialog } = await import("./compare-view");
     if (compareDialog || document.querySelector("dialog[open]")) return;
     compareDialog = new CompareDialog({
-      active, other, sources: compareSources,
+      active, other, sources: () => compareSources(inspectDisk),
       editor: id => editors.get(id)?.view,
       merged: (id, count) => {
         tabs.activate(id);
@@ -4392,6 +4394,7 @@ function handleExternalEvent(e: ExternalEvent): void {
   }
   for (const docId of hits) {
     if (e.kind === "removed") {
+      compareDialog?.invalidate(docId);
       modifiedDocs.delete(docId);
       hideExtBar(docId);
       tabs.setExternalFlag(docId, true);
@@ -4404,6 +4407,7 @@ function handleExternalEvent(e: ExternalEvent): void {
     }
     const h = editors.get(docId);
     if (h && h.isDirty()) {
+      compareDialog?.diskChanged(docId);
       tabs.setExternalFlag(docId, true);
       showExtBar(docId, e.path);
       continue;
@@ -4429,6 +4433,10 @@ function showExtBar(docId: number, path: string): void {
   const label = document.createElement("span");
   label.className = "ext-label";
   label.textContent = `文件已被外部修改：${basenameOf(path)}`;
+  label.title = path;
+  const compareBtn = mkBtn("对比磁盘…", "查看并合并磁盘上的修改，暂不保存", () =>
+    void openCompare(undefined, docId),
+  );
   const reloadBtn = mkBtn("重新加载（丢弃我的修改）", "用磁盘内容覆盖当前编辑", () =>
     void reloadDirtyFromDisk(docId, path),
   );
@@ -4437,7 +4445,7 @@ function showExtBar(docId: number, path: string): void {
     hideExtBar(docId);
     if (tabs.active()?.info.docId === docId) editors.get(docId)?.focus();
   });
-  box.append(label, reloadBtn, keepBtn);
+  box.append(label, compareBtn, keepBtn, reloadBtn);
   document.body.append(box);
   extBarEl = box;
   extBarDocId = docId;
@@ -4789,6 +4797,8 @@ async function saveDocument(docId: number, saveAs = false): Promise<boolean> {
       current: () => docStates.get(docId) === ds && editors.get(docId) === handle &&
         ds.revision === revision && ds.encoding === encoding,
       conflict: () => tabs.setExternalFlag(docId, true),
+      compare: target === prevPath && !isDraft(prevPath) && !document.querySelector("dialog[open]")
+        ? () => openCompare(undefined, docId) : undefined,
       reload: () => reloadDocFromDisk(docId, prevPath, snapshot),
       activate: () => tabs.activate(docId),
       chooseCopy: defaultPath => save({ defaultPath, filters: [{ name: "日志/文本", extensions: ["*"] }] }),

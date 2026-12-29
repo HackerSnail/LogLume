@@ -46,6 +46,7 @@ describe("save decisions in the top layer", () => {
     expect(prompt().querySelector("#save-decision-path")?.textContent).toBe(path);
     expect(prompt().querySelector("b")).toBeNull();
     expect(prompt().textContent).toContain("2 处不能写入");
+    expect(choice("compare")).toBeNull();
     expect(document.activeElement).toBe(choice("cancel"));
     expect(await confirmUnsaved(["doc"])).toBe("cancel");
     choice("cancel").dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true }));
@@ -53,6 +54,14 @@ describe("save decisions in the top layer", () => {
     choice("overwrite").click();
     expect(await result).toBe("overwrite");
     expect(prompt()).toBeNull();
+  });
+
+  it("offers review only when the caller can reopen that disk version", async () => {
+    const result = confirmExternalConflict("x.log", "changed", undefined, true);
+    expect(document.activeElement).toBe(choice("cancel"));
+    expect(choice("compare").textContent).toBe("对比磁盘…");
+    choice("compare").click();
+    expect(await result).toBe("compare");
   });
 
   it("requires a deliberate choice to reload and resolves once on dismissal", async () => {

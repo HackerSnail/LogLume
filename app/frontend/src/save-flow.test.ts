@@ -76,6 +76,30 @@ describe("confirmed document saves", () => {
     });
   });
 
+  it.each([true, false])("compares the current target without retrying the save, with loss=%s", async withLoss => {
+    const ctx = { ...context("conflict", withLoss), compare: vi.fn(async () => {
+      expect(document.querySelector(".save-conflict")).toBeNull();
+      expect(ctx.activate).toHaveBeenCalledOnce();
+    }) };
+    const result = writeSnapshot(ctx);
+    await choose("compare");
+    expect(await result).toBeNull();
+    expect(ctx.compare).toHaveBeenCalledOnce();
+    expect(ctx.reload).not.toHaveBeenCalled();
+    expect(save).toHaveBeenCalledOnce();
+  });
+
+  it("does not use an outdated editor snapshot to open a comparison", async () => {
+    const ctx = { ...context("conflict"), compare: vi.fn(async () => {}) };
+    ctx.current.mockReturnValueOnce(true).mockReturnValue(false);
+    const result = writeSnapshot(ctx);
+    const rejected = expect(result).rejects.toThrow("新改动");
+    await choose("compare");
+    await rejected;
+    expect(ctx.compare).not.toHaveBeenCalled();
+    expect(save).toHaveBeenCalledOnce();
+  });
+
   it("stops after cancellation, reload or a cancelled second chooser", async () => {
     for (const id of ["cancel", "reload", "copy"]) {
       const ctx = context("conflict");

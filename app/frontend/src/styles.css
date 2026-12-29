@@ -843,6 +843,7 @@ html[data-tauri-platform="mac"] .win-btns {
   display: flex;
   align-items: center;
   gap: 10px;
+  width: max-content;
   max-width: 92vw;
   padding: 8px 12px;
   background: var(--bg);
@@ -874,13 +875,26 @@ html[data-tauri-platform="mac"] .win-btns {
   }
 }
 .ext-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   color: var(--warn);
   font-weight: 600;
   white-space: nowrap;
 }
 .ext-bar button {
+  flex: none;
+  white-space: nowrap;
   border-color: var(--border);
   background: var(--hover);
+}
+.ext-bar button:first-of-type {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+@media (max-width: 740px) {
+  .ext-bar { flex-wrap: wrap; justify-content: center; gap: 6px; }
+  .ext-label { flex-basis: 100%; text-align: center; }
 }
 .ext-bar button:hover {
   border-color: var(--accent);
@@ -928,7 +942,7 @@ html[data-tauri-platform="mac"] .win-btns {
 .save-conflict .modal-3way-box, .save-loss .modal-3way-box {
   width: min(580px, 90vw);
 }
-.save-conflict .modal-3way-actions:has([data-choice="utf8"]) {
+.save-conflict .modal-3way-actions:has([data-choice="utf8"], [data-choice="compare"]) {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
@@ -936,7 +950,7 @@ html[data-tauri-platform="mac"] .win-btns {
   color: color-mix(in srgb, var(--danger) 70%, var(--fg));
 }
 @media (max-width: 530px) {
-  .save-conflict .modal-3way-actions:has([data-choice="utf8"]) {
+  .save-conflict .modal-3way-actions:has([data-choice="utf8"], [data-choice="compare"]) {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }

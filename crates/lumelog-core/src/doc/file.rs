@@ -525,12 +525,23 @@ fn read_exact_at(file: &mut File, off: u64, buf: &mut [u8]) -> Result<(), CoreEr
 
 /// Stream a new cursor in the same raw byte domain as the editor index.
 /// Never use a clone of the live editor handle here, as it shares its offset.
-pub(super) fn file_digest(mut file: &File, len: u64) -> std::io::Result<[u8; 32]> {
+pub(super) fn file_digest(file: &File, len: u64) -> std::io::Result<[u8; 32]> {
+    file_digest_while(file, len, || true)
+}
+
+pub(super) fn file_digest_while(
+    mut file: &File,
+    len: u64,
+    mut running: impl FnMut() -> bool,
+) -> std::io::Result<[u8; 32]> {
     let mut hash = Sha256::new();
     file.rewind()?;
     let mut buffer = vec![0; len.min(128 * 1024) as usize];
     let mut left = len;
     while left > 0 {
+        if !running() {
+            return Err(std::io::ErrorKind::Interrupted.into());
+        }
         let count = left.min(buffer.len() as u64) as usize;
         file.read_exact(&mut buffer[..count])?;
         hash.update(&buffer[..count]);

@@ -2420,6 +2420,7 @@ export function tableClose(sessionId: number): Promise<void> {
 
 export interface CompareSide {
   docId: number;
+  currentDisk?: boolean;
   input: LineInput;
   name: string;
   first: number;
@@ -2483,6 +2484,10 @@ export interface ComparePage { start: number; anchor: number | null; rows: Compa
 
 export interface ComparePart { line: number; count: number; text: string }
 export interface CompareBlock { left: ComparePart; right: ComparePart }
+
+export function compareVerify(sessionId: number): Promise<void> {
+  return call("compare_verify", { sessionId });
+}
 
 export function compareBlocks(sessionId: number, blocks: number[]): Promise<CompareBlock[]> {
   return call("compare_blocks", { sessionId, blocks });

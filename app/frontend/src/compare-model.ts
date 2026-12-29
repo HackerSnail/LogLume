@@ -48,7 +48,7 @@ export function prepareSide(source: CompareSource, range: string): CompareSide {
   const { doc, id: docId, name, revision, encoding } = source;
   const { first, last } = parseSpan(range);
   let text = null;
-  if (doc) {
+  if (doc && !source.saved) {
     const limit = 64 * 1024 * 1024;
     const records = doc.lines - Number(doc.line(doc.lines).length === 0);
     if (first > Math.max(records, 1)) throw new Error("起始行超出文档范围");
@@ -60,7 +60,9 @@ export function prepareSide(source: CompareSource, range: string): CompareSide {
     text = doc.sliceString(from, to);
     if (text.length > limit / 3 && new TextEncoder().encode(text).length > limit) throw large();
   }
-  return { docId, input: { revision, encoding, text }, name, first, last };
+  const side: CompareSide = { docId, input: { revision, encoding, text }, name, first, last };
+  if (source.saved) side.currentDisk = true;
+  return side;
 }
 
 export function nextBlock(row: CompareRow | undefined, blocks: number, delta: number): number | null {

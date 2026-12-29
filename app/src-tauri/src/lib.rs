@@ -237,6 +237,7 @@ pub fn run() {
             compare::compare_open,
             compare::compare_rows,
             compare::compare_blocks,
+            compare::compare_verify,
             compare::compare_output,
             compare::compare_close,
             table::table_open,

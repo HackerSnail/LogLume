@@ -15,6 +15,7 @@ interface SaveContext {
   openDocs(path: string): number[];
   current(): boolean;
   conflict(): void;
+  compare?(): Promise<void>;
   reload(): Promise<void>;
   activate(): void;
   chooseCopy(path: string): Promise<string | null>;
@@ -54,10 +55,15 @@ export async function writeSnapshot(ctx: SaveContext): Promise<Saved | null> {
     const first = loss && lossSummary(snapshot.doc, text, loss);
     if (code === "conflict") ctx.conflict();
     const choice = code === "conflict"
-      ? await confirmExternalConflict(target, err.payload.detail ?? err.zh, first?.description)
+      ? await confirmExternalConflict(target, err.payload.detail ?? err.zh, first?.description, !!ctx.compare)
       : await confirmEncodingLoss(target, encoding, first!.description);
     if (choice === "cancel") return null;
     ensureCurrent();
+    if (choice === "compare" && ctx.compare) {
+      ctx.activate();
+      await ctx.compare();
+      return null;
+    }
     if (choice === "reload") {
       await ctx.reload();
       return null;
