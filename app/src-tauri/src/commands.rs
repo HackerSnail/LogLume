@@ -2693,8 +2693,12 @@ pub fn git_probe(path: String) -> Result<crate::gitinfo::GitInfo, IpcError> {
 
 /// Whole-repo change list for the inspector panel.
 #[tauri::command]
-pub fn git_status(root: String) -> Result<Vec<crate::gitinfo::GitFileStatus>, IpcError> {
-    crate::gitinfo::git_status(Path::new(&root)).map_err(git_err)
+pub async fn git_status(root: String) -> Result<crate::gitinfo::GitChanges, IpcError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::gitinfo::git_status(Path::new(&root)).map_err(git_err)
+    })
+    .await
+    .map_err(|_| git_err("工作区状态读取未完成".into()))?
 }
 
 /// Recent commits (HEAD, time order).
@@ -2760,21 +2764,30 @@ pub fn git_commit(
     .map_err(git_err)
 }
 
-/// Stage every change (`git add -A`) and commit — the panel's commit form.
+/// Existing calls default to the original whole-worktree operation. The
+/// inspector sends an explicit scope and a revision for the displayed index.
 #[tauri::command]
-pub fn git_commit_all(
+pub async fn git_commit_all(
     root: String,
     message: String,
     name: Option<String>,
     email: Option<String>,
+    scope: Option<crate::gitinfo::GitSelection>,
+    revision: Option<String>,
 ) -> Result<String, IpcError> {
-    crate::gitinfo::git_stage_all_and_commit(
-        Path::new(&root),
-        &message,
-        name.as_deref(),
-        email.as_deref(),
-    )
-    .map_err(git_err)
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::gitinfo::git_commit_changes(
+            Path::new(&root),
+            &message,
+            name.as_deref(),
+            email.as_deref(),
+            scope.unwrap_or_default(),
+            revision.as_deref(),
+        )
+        .map_err(git_err)
+    })
+    .await
+    .map_err(|_| git_err("提交任务未完成，请先刷新状态".into()))?
 }
 
 /// Stage one repo-relative path (`git add <path>`).

@@ -17,7 +17,7 @@ import {
   gitBranchCreate,
   gitCheckoutBranch,
   gitCheckoutCommit,
-  gitCommitAll,
+  gitCommitChanges,
   gitCommitFiles,
   gitDiffFile,
   gitDiscardPath,
@@ -42,6 +42,7 @@ import {
   gitUnstagePath,
   IpcError,
   type GitBranchInfo,
+  type GitChanges,
   type GitCommit,
   type GitCommitFile,
   type GitFileChange,
@@ -49,6 +50,7 @@ import {
   type GitRemoteStatus,
 } from "./ipc";
 import { promptDialog } from "./promptdialog";
+import { changeList } from "./git-changes";
 import { showContextMenu, type CtxRow } from "./contextmenu";
 
 export interface GitPanelHooks {
@@ -64,6 +66,7 @@ const KIND_BADGE: Record<string, string> = {
   untracked: "?",
   conflicted: "C",
   ignored: "·",
+  typechange: "T",
 };
 
 const KIND_LABEL: Record<string, string> = {
@@ -74,6 +77,7 @@ const KIND_LABEL: Record<string, string> = {
   untracked: "未跟踪",
   conflicted: "冲突",
   ignored: "忽略",
+  typechange: "类型变化",
 };
 
 const GW = 14; // one lane's horizontal width (NoteLume's graph)
@@ -263,6 +267,7 @@ export function mountGitPanel(box: HTMLElement, path: string, hooks: GitPanelHoo
   let remote: GitRemoteStatus | null = null;
   /** Last commit list, offered as start points when creating a branch. */
   let lastCommits: GitCommit[] = [];
+  const filters = { text: "", category: "all", page: 0 };
 
   box.dataset.path = path;
   box.className = "git-panel";
@@ -305,7 +310,7 @@ export function mountGitPanel(box: HTMLElement, path: string, hooks: GitPanelHoo
     }
 
     const root = info.root ?? path;
-    let changes: GitFileChange[];
+    let changes: GitChanges;
     let commits: GitCommit[];
     let merging: boolean;
     let rs: GitRemoteStatus;
@@ -325,7 +330,7 @@ export function mountGitPanel(box: HTMLElement, path: string, hooks: GitPanelHoo
 
     remote = rs;
     lastCommits = commits;
-    buildHead(info, changes.length);
+    buildHead(info, changes.total);
     renderBody(root, info, changes, commits, merging);
   }
 
@@ -607,11 +612,11 @@ export function mountGitPanel(box: HTMLElement, path: string, hooks: GitPanelHoo
   function renderBody(
     root: string,
     info: GitInfo,
-    changes: GitFileChange[],
+    changes: GitChanges,
     commits: GitCommit[],
     merging: boolean,
   ): void {
-    const conflicts = changes.filter((c) => c.kind === "conflicted").length;
+    const conflicts = changes.conflicts;
     const body = el("div", "git-body");
     // NoteLume swaps the commit form for a merge bar while MERGE_HEAD exists,
     // so a resolved merge is committed with its second parent intact.
@@ -620,7 +625,7 @@ export function mountGitPanel(box: HTMLElement, path: string, hooks: GitPanelHoo
     );
     body.append(buildChanges(root, changes));
     body.append(buildGraph(root, commits, info.branch ?? ""));
-    body.append(buildSync(root, changes));
+    body.append(buildSync(root, changes.total));
     diffBox = buildDiffBox();
     body.append(diffBox);
     box.append(body);
@@ -649,12 +654,21 @@ export function mountGitPanel(box: HTMLElement, path: string, hooks: GitPanelHoo
   }
 
   // ---- commit box ---------------------------------------------------------
-  function buildCommitBox(root: string, info: GitInfo, changes: GitFileChange[]): HTMLElement {
+  function buildCommitBox(root: string, info: GitInfo, changes: GitChanges): HTMLElement {
     const sec = el("div", "git-sec git-commit-box");
+    const scope = el("select", "git-commit-scope");
+    scope.setAttribute("aria-label", "提交范围");
+    const staged = new Option(`仅提交暂存区（${changes.staged}）`, "staged");
+    staged.disabled = !changes.staged;
+    scope.append(staged, new Option(`暂存并提交全部（${changes.total}）`, "all"));
+    scope.value = changes.staged ? "staged" : "all";
+    const hint = el("div", "git-commit-note");
+    sec.append(scope, hint);
     const row = el("div", "git-commit-row");
     const msg = el("textarea", "git-commit-input");
     msg.rows = 1;
-    msg.placeholder = `提交信息（${changes.length} 项变更，Ctrl+Enter 提交）`;
+    msg.placeholder = "提交信息";
+    msg.setAttribute("aria-label", "提交信息");
     msg.value = drafts.get(root) ?? "";
 
     const submit = el("button", "git-btn git-btn-primary git-commit-btn");
@@ -667,11 +681,25 @@ export function mountGitPanel(box: HTMLElement, path: string, hooks: GitPanelHoo
     let emailEl: HTMLInputElement | null = null;
 
     const sync = (): void => {
-      submit.disabled = busy || msg.value.trim() === "" || changes.length === 0;
+      const onlyStaged = scope.value === "staged";
+      const count = onlyStaged ? changes.staged : changes.total;
+      const omitted = changes.total > changes.rows.length;
+      scope.disabled = busy || !changes.total;
+      submit.disabled = busy || !msg.value.trim() || !count || omitted || changes.conflicts > 0;
+      submit.title = (onlyStaged ? "仅提交暂存区" : "暂存并提交全部变更") + "（Ctrl+Enter）";
+      label.textContent = onlyStaged ? "提交暂存" : "提交全部";
+      hint.hidden = changes.total === 0;
+      hint.textContent = omitted ? "有未列出的路径，请在 Git 客户端核对后提交"
+        : changes.conflicts ? "请先解决所有冲突"
+        : onlyStaged ? "保留未暂存的修改和未跟踪文件"
+        : changes.untracked ? `含 ${changes.untracked} 个未跟踪文件，筛选不影响提交范围`
+        : "提交磁盘上的全部变更，筛选不影响范围";
+      msg.readOnly = busy;
       msg.style.height = "auto";
       msg.style.height = `${Math.min(msg.scrollHeight, 160)}px`;
     };
     syncCommit = sync;
+    scope.onchange = sync;
 
     msg.addEventListener("input", () => {
       if (msg.value) drafts.set(root, msg.value);
@@ -680,7 +708,7 @@ export function mountGitPanel(box: HTMLElement, path: string, hooks: GitPanelHoo
     });
 
     const commit = async (): Promise<void> => {
-      if (busy || submit.disabled) return;
+      if (busy || submit.disabled || stale() || !sec.isConnected) return;
       const message = msg.value.trim();
       if (!message) return;
       const name = nameEl?.value.trim() ?? "";
@@ -690,10 +718,19 @@ export function mountGitPanel(box: HTMLElement, path: string, hooks: GitPanelHoo
         return;
       }
       busy = true;
+      const selection = scope.value === "staged" ? "staged" : "all";
       sync();
       try {
-        const hash = await gitCommitAll(root, message, name || undefined, email || undefined);
-        drafts.delete(root);
+        if (selection === "all" && (changes.untracked || changes.staged || filters.text || filters.category !== "all")) {
+          const ok = await ask(
+            `将暂存并提交仓库中全部 ${changes.total} 项变更，含 ${changes.untracked} 个未跟踪文件。\n\n列表筛选不限制范围，已暂存文件的后续修改也会被提交。`,
+            { title: "提交全部变更", kind: "warning", okLabel: "提交全部", cancelLabel: "取消" },
+          );
+          if (!ok || stale() || !sec.isConnected) return;
+        }
+        const revision = selection === "staged" ? changes.revision : changes.all_revision;
+        const hash = await gitCommitChanges(root, message, selection, revision, name || undefined, email || undefined);
+        if (drafts.get(root) === msg.value) drafts.delete(root);
         hooks.toast(`已提交 ${hash}`);
         await load();
       } catch (err) {
@@ -706,7 +743,7 @@ export function mountGitPanel(box: HTMLElement, path: string, hooks: GitPanelHoo
     };
 
     msg.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+      if (!e.isComposing && e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
         e.preventDefault();
         void commit();
       }
@@ -826,7 +863,7 @@ export function mountGitPanel(box: HTMLElement, path: string, hooks: GitPanelHoo
   }
 
   // ---- sync (remote / ahead-behind / fetch-pull-push) ---------------------
-  function buildSync(root: string, changes: GitFileChange[]): HTMLElement {
+  function buildSync(root: string, total: number): HTMLElement {
     const sec = el("div", "git-sec git-sync");
     const title = el("div", "git-sec-title");
     title.textContent = "同步";
@@ -927,7 +964,7 @@ export function mountGitPanel(box: HTMLElement, path: string, hooks: GitPanelHoo
           : hasRemote
             ? "获取并快进或合并远端提交"
             : "需要先配置远端",
-        () => void doPull(root, changes),
+        () => void doPull(root, total),
       ),
       tool(
         "i-up",
@@ -946,11 +983,11 @@ export function mountGitPanel(box: HTMLElement, path: string, hooks: GitPanelHoo
     return sec;
   }
 
-  async function doPull(root: string, changes: GitFileChange[]): Promise<void> {
+  async function doPull(root: string, total: number): Promise<void> {
     if (busy) return;
-    if (changes.length > 0) {
+    if (total > 0) {
       const go = await ask(
-        `工作区有 ${changes.length} 项未提交改动，拉取可能被阻止或产生冲突。仍然拉取？`,
+        `工作区有 ${total} 项未提交改动，拉取可能被阻止或产生冲突。仍然拉取？`,
         { title: "拉取", kind: "warning", okLabel: "拉取", cancelLabel: "取消" },
       );
       if (!go) return;
@@ -1137,59 +1174,69 @@ export function mountGitPanel(box: HTMLElement, path: string, hooks: GitPanelHoo
   }
 
   // ---- changes ------------------------------------------------------------
-  function buildChanges(root: string, changes: GitFileChange[]): HTMLElement {
-    const list = el("div", "git-list");
-    if (changes.length === 0) {
-      list.append(emptyInline("没有改动"));
-    } else {
-      for (const c of changes) {
-        const row = el("div", "git-item");
-        if (c.kind === "conflicted") row.classList.add("git-conflict");
-        row.title = c.path + (c.staged ? "（已暂存）" : "");
-        const badge = el("span", `git-badge git-badge-${c.kind}`);
-        badge.textContent = KIND_BADGE[c.kind] ?? "•";
-        const pathEl = el("span", "git-path");
-        pathEl.textContent = c.path;
-        const label = KIND_LABEL[c.kind] ?? c.kind;
-        row.append(badge, pathEl, buildChangeTools(root, c));
-        row.addEventListener("click", () =>
-          void showDiff(root, c.path, "HEAD", `${label}：${c.path}`),
-        );
-        row.addEventListener("contextmenu", (e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          const acts: CtxRow[] = [
-            { label: "查看差异", run: () => void showDiff(root, c.path, "HEAD", `${label}：${c.path}`) },
-          ];
-          if (c.kind === "conflicted") {
-            acts.push(
-              { label: "用本地版本解决", run: () => void resolveConflict(root, c.path, "ours", "本地") },
-              { label: "用远端版本解决", run: () => void resolveConflict(root, c.path, "theirs", "远端") },
-            );
-          } else if (c.staged) {
-            acts.push({
-              label: "取消暂存",
-              run: () => void runAction(() => gitUnstagePath(root, c.path), `已取消暂存：${c.path}`),
-            });
-          } else {
-            acts.push({
-              label: "暂存此文件",
-              run: () => void runAction(() => gitStagePath(root, c.path), `已暂存：${c.path}`),
-            });
-          }
-          acts.push(
-            "sep",
-            { label: "复制路径", run: () => copy(c.path, "路径") },
-            "sep",
-            { label: "丢弃此文件的改动", danger: true, run: () => void discardChange(root, c) },
-          );
-          showContextMenu(e.clientX, e.clientY, acts, "文件改动");
-        });
-        list.append(row);
+  function buildChanges(root: string, changes: GitChanges): HTMLElement {
+    const list = changeList(changes, filters, c => {
+      const row = el("div", "git-item");
+      if (c.kind === "conflicted") row.classList.add("git-conflict");
+      const partial = c.staged && !!c.worktree;
+      const phase = partial ? "部分暂存" : c.staged ? "已暂存" : "";
+      const label = KIND_LABEL[c.kind] ?? c.kind;
+      row.title = c.path + " · " + phase + label + (partial ? "，另有未暂存" + KIND_LABEL[c.worktree!] : "");
+      const badge = el("span", `git-badge git-badge-${c.kind}`);
+      badge.textContent = KIND_BADGE[c.kind] ?? "•";
+      const pathEl = el("button", "git-path");
+      pathEl.textContent = c.path;
+      pathEl.setAttribute("aria-label", "查看差异 · " + row.title);
+      row.append(badge, pathEl);
+      if (phase) {
+        const state = el("span", "git-phase");
+        state.textContent = phase;
+        state.classList.toggle("partial", partial);
+        row.append(state);
       }
-      if (changes.length >= 1000) list.append(emptyInline("改动过多，仅显示前 1000 项"));
-    }
-    return section("changes", "变更", changes.length > 0 ? String(changes.length) : "", list);
+      row.append(buildChangeTools(root, c));
+      const preview = () => {
+        const selected = partial && filters.category === "working" ? "WORKTREE" : c.staged ? "INDEX" : "HEAD";
+        void showDiff(root, c.path, selected, `${label}：${c.path}`, undefined, partial);
+      };
+      row.addEventListener("click", preview);
+      row.addEventListener("contextmenu", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const acts: CtxRow[] = [
+          { label: "查看差异", run: preview },
+        ];
+        if (c.kind === "conflicted") {
+          acts.push(
+            { label: "用本地版本解决", run: () => void resolveConflict(root, c.path, "ours", "本地") },
+            { label: "用远端版本解决", run: () => void resolveConflict(root, c.path, "theirs", "远端") },
+          );
+        } else if (c.staged) {
+          if (partial) acts.push({
+            label: "暂存后续修改",
+            run: () => void runAction(() => gitStagePath(root, c.path), `已暂存：${c.path}`),
+          });
+          acts.push({
+            label: "取消暂存",
+            run: () => void runAction(() => gitUnstagePath(root, c.path), `已取消暂存：${c.path}`),
+          });
+        } else {
+          acts.push({
+            label: "暂存此文件",
+            run: () => void runAction(() => gitStagePath(root, c.path), `已暂存：${c.path}`),
+          });
+        }
+        acts.push(
+          "sep",
+          { label: "复制路径", run: () => copy(c.path, "路径") },
+          "sep",
+          { label: "丢弃此文件的改动", danger: true, run: () => void discardChange(root, c) },
+        );
+        showContextMenu(e.clientX, e.clientY, acts, "文件改动");
+      });
+      return row;
+    });
+    return section("changes", "变更", changes.total > 0 ? String(changes.total) : "", list);
   }
 
   /** Per-file tools: stage/unstage/discard, or conflict side-picking. */
@@ -1502,6 +1549,7 @@ export function mountGitPanel(box: HTMLElement, path: string, hooks: GitPanelHoo
     against: string,
     title: string,
     back?: () => void,
+    partial = false,
   ): Promise<void> {
     const preview = el("div", "git-preview");
     const tools = el("div", "git-preview-tools");
@@ -1513,6 +1561,14 @@ export function mountGitPanel(box: HTMLElement, path: string, hooks: GitPanelHoo
       tools.append(button);
     };
     if (back) action("‹ 返回提交", back);
+    if (partial) {
+      const scope = el("select", "git-preview-scope");
+      scope.setAttribute("aria-label", "差异范围");
+      scope.append(new Option("已暂存", "INDEX"), new Option("未暂存", "WORKTREE"), new Option("合计对比 HEAD", "HEAD"));
+      scope.value = against;
+      scope.onchange = () => void showDiff(root, file, scope.value, title, back, true);
+      tools.append(scope);
+    }
     content.append(emptyInline("读取差异中…"));
     preview.append(tools, content);
     const seq = openDiff(title, preview);
@@ -1531,7 +1587,7 @@ export function mountGitPanel(box: HTMLElement, path: string, hooks: GitPanelHoo
     } catch (err) {
       if (!active()) return;
       content.replaceChildren(emptyInline("读取差异失败，" + errText(err)));
-      action("重试", () => void showDiff(root, file, against, title, back));
+      action("重试", () => void showDiff(root, file, against, title, back, partial));
     } finally {
       if (active()) revealPreview();
     }

@@ -253,35 +253,42 @@ pub fn git_stage_and_commit(
         .unwrap_or_else(|| oid.to_string()))
 }
 
-/// Stage every tracked/untracked change (same as `git add -A`) and commit.
-/// Identity: explicit params → repo/global config → error. Returns the short
-/// hash. An unchanged tree is rejected instead of creating an empty commit.
-pub fn git_stage_all_and_commit(
+#[cfg(test)]
+fn git_stage_all_and_commit(
     root: &Path,
     message: &str,
     name: Option<&str>,
     email: Option<&str>,
 ) -> Result<String, String> {
+    git_commit_changes(root, message, name, email, changes::Selection::All, None)
+}
+
+/// Create a non-merge commit. A staged commit never adds a worktree file,
+/// even when that file also has an entry in the index.
+pub fn git_commit_changes(
+    root: &Path,
+    message: &str,
+    name: Option<&str>,
+    email: Option<&str>,
+    scope: changes::Selection,
+    revision: Option<&str>,
+) -> Result<String, String> {
     let message = message.trim_end();
     if message.trim().is_empty() {
         return Err("提交信息不能为空".to_string());
     }
-    let repo = Repository::discover(root).map_err(|e| format!("未找到 Git 仓库：{e}"))?;
+    let repo = open_repo(root)?;
     let mut index = repo.index().map_err(|e| e.to_string())?;
-    index
-        .add_all(["*"].iter(), git2::IndexAddOption::DEFAULT, None)
-        .map_err(|e| e.to_string())?;
-    index
-        .update_all(["*"].iter(), None)
-        .map_err(|e| e.to_string())?;
-    index.write().map_err(|e| e.to_string())?;
-    let tree_oid = index.write_tree().map_err(|e| e.to_string())?;
-    let tree = repo.find_tree(tree_oid).map_err(|e| e.to_string())?;
-
-    let head_commit = repo.head().ok().and_then(|h| h.peel_to_commit().ok());
-    if let Some(hc) = &head_commit {
-        if hc.tree().map(|t| t.id()).ok() == Some(tree_oid) {
-            return Err("没有可提交的更改".to_string());
+    if repo.state() != RepositoryState::Clean || index.has_conflicts() {
+        return Err("仓库处于合并、变基或冲突处理状态，请先完成当前操作".into());
+    }
+    if let Some(expected) = revision {
+        let current = match scope {
+            GitSelection::Staged => changes::revision(&repo, &index)?,
+            GitSelection::All => git_status(root)?.all_revision,
+        };
+        if expected != current {
+            return Err("分支、暂存区或变更列表已变化，请刷新并核对后再提交".into());
         }
     }
     let explicit = match (name, email) {
@@ -292,12 +299,36 @@ pub fn git_stage_all_and_commit(
     let had_cfg = from_cfg.is_some();
     let (n, e) = resolve_identity(explicit, from_cfg)?;
     let sig = Signature::now(&n, &e).map_err(|er| er.to_string())?;
+    let head_commit = match repo.head() {
+        Ok(h) => Some(h.peel_to_commit().map_err(|e| e.to_string())?),
+        Err(e) if e.code() == ErrorCode::UnbornBranch => None,
+        Err(e) => return Err(e.to_string()),
+    };
+    let all = matches!(scope, changes::Selection::All);
+    if all {
+        index
+            .add_all(["*"].iter(), git2::IndexAddOption::DEFAULT, None)
+            .map_err(|e| e.to_string())?;
+        index
+            .update_all(["*"].iter(), None)
+            .map_err(|e| e.to_string())?;
+    }
+    let tree_oid = index.write_tree().map_err(|e| e.to_string())?;
+    if head_commit
+        .as_ref()
+        .map_or_else(|| index.is_empty(), |c| c.tree_id() == tree_oid)
+    {
+        return Err(if all { "没有可提交的更改" } else { "暂存区没有可提交的更改" }.into());
+    }
+    let tree = repo.find_tree(tree_oid).map_err(|e| e.to_string())?;
+    if all {
+        index.write().map_err(|e| e.to_string())?;
+    }
     let parents: Vec<&git2::Commit> = head_commit.iter().collect();
     let oid = repo
         .commit(Some("HEAD"), &sig, &sig, message, &tree, &parents)
         .map_err(|er| er.to_string())?;
-    // An identity typed only for this commit is remembered in the local config.
-    if !had_cfg && name.is_some() && email.is_some() {
+    if !had_cfg && explicit.is_some() {
         if let Ok(mut local) = git2::Config::open(&repo.path().join("config")) {
             let _ = local.set_str("user.name", &n);
             let _ = local.set_str("user.email", &e);
@@ -322,6 +353,7 @@ pub struct GitFileStatus {
     /// "new" | "modified" | "deleted" | "renamed" | "untracked" | "conflicted"
     pub kind: String,
     pub staged: bool,
+    pub worktree: Option<&'static str>,
 }
 
 #[derive(Debug, Serialize)]
@@ -343,58 +375,8 @@ pub struct GitCommitFile {
     pub kind: String,
 }
 
-/// Classify a status flag the way NoteLume does: index state first (staged),
-/// then worktree state (unstaged), conflicts before the rest.
-fn classify_status(s: Status) -> (&'static str, bool) {
-    if s.contains(Status::INDEX_NEW) {
-        ("new", true)
-    } else if s.contains(Status::INDEX_MODIFIED) {
-        ("modified", true)
-    } else if s.contains(Status::INDEX_DELETED) {
-        ("deleted", true)
-    } else if s.contains(Status::INDEX_RENAMED) {
-        ("renamed", true)
-    } else if s.contains(Status::CONFLICTED) {
-        ("conflicted", false)
-    } else if s.contains(Status::WT_NEW) {
-        ("untracked", false)
-    } else if s.contains(Status::WT_MODIFIED) {
-        ("modified", false)
-    } else if s.contains(Status::WT_DELETED) {
-        ("deleted", false)
-    } else if s.contains(Status::WT_RENAMED) {
-        ("renamed", false)
-    } else {
-        ("modified", false)
-    }
-}
-
-/// Whole-repo change list (untracked included, ignored excluded), capped at 1000.
-pub fn git_status(root: &Path) -> Result<Vec<GitFileStatus>, String> {
-    let repo = Repository::discover(root).map_err(|e| format!("未找到 Git 仓库：{e}"))?;
-    let mut opts = git2::StatusOptions::new();
-    opts.recurse_untracked_dirs(true)
-        .include_untracked(true)
-        .include_ignored(false);
-    let statuses = repo.statuses(Some(&mut opts)).map_err(|e| e.to_string())?;
-    let mut out = Vec::new();
-    for entry in statuses.iter() {
-        let path = match entry.path() {
-            Some(p) => p.to_string(),
-            None => continue,
-        };
-        let (kind, staged) = classify_status(entry.status());
-        out.push(GitFileStatus {
-            path,
-            kind: kind.to_string(),
-            staged,
-        });
-        if out.len() >= 1000 {
-            break;
-        }
-    }
-    Ok(out)
-}
+mod changes;
+pub use changes::{git_status, GitChanges, Selection as GitSelection};
 
 /// Walk HEAD backwards (time order), cap `limit`. Empty repo → empty list.
 pub fn git_log(root: &Path, limit: usize) -> Result<Vec<GitCommitInfo>, String> {
@@ -1772,14 +1754,14 @@ mod tests {
         git_init(dir).unwrap();
 
         // Untracked file shows in the whole-repo list, empty repo has no log.
-        let st = git_status(dir).unwrap();
+        let st = git_status(dir).unwrap().rows;
         assert_eq!(st.len(), 1);
         assert_eq!(st[0].kind, "untracked");
         assert!(!st[0].staged);
         assert!(git_log(dir, 10).unwrap().is_empty());
 
         let hash = git_stage_all_and_commit(dir, "首提交", Some("测试者"), Some("t@t")).unwrap();
-        assert_eq!(git_status(dir).unwrap().len(), 0);
+        assert_eq!(git_status(dir).unwrap().rows.len(), 0);
         let log = git_log(dir, 10).unwrap();
         assert_eq!(log.len(), 1);
         assert_eq!(log[0].summary, "首提交");
@@ -1791,7 +1773,7 @@ mod tests {
 
         // Modify → status kind + real worktree diff.
         fs::write(dir.join("a.log"), "one\ntwo\n").unwrap();
-        let st = git_status(dir).unwrap();
+        let st = git_status(dir).unwrap().rows;
         assert_eq!(st[0].kind, "modified");
         assert!(!st[0].staged);
         let diff = git_diff_file(dir, "a.log", "HEAD").unwrap();
@@ -1829,26 +1811,26 @@ mod tests {
         // Modify → stage → unstage.
         fs::write(dir.join("a.log"), "one\ntwo\n").unwrap();
         git_stage_path(dir, "a.log").unwrap();
-        let st = git_status(dir).unwrap();
+        let st = git_status(dir).unwrap().rows;
         assert_eq!(st[0].kind, "modified");
         assert!(st[0].staged);
         git_unstage_path(dir, "a.log").unwrap();
-        let st = git_status(dir).unwrap();
+        let st = git_status(dir).unwrap().rows;
         assert!(!st[0].staged);
 
         // Discard without confirmation is rejected; confirmed restores HEAD.
         assert!(git_discard_path(dir, "a.log", false).is_err());
         git_discard_path(dir, "a.log", true).unwrap();
         assert_eq!(read_text(&dir.join("a.log")), "one\n");
-        assert!(git_status(dir).unwrap().is_empty());
+        assert!(git_status(dir).unwrap().rows.is_empty());
 
         // Staged-new file: discard removes the file and its index entry.
         fs::write(dir.join("b.log"), "new\n").unwrap();
         git_stage_path(dir, "b.log").unwrap();
-        assert_eq!(git_status(dir).unwrap().len(), 1);
+        assert_eq!(git_status(dir).unwrap().rows.len(), 1);
         git_discard_path(dir, "b.log", true).unwrap();
         assert!(!dir.join("b.log").exists());
-        assert!(git_status(dir).unwrap().is_empty());
+        assert!(git_status(dir).unwrap().rows.is_empty());
 
         // Path traversal is refused.
         assert!(git_stage_path(dir, "../escape.log").is_err());
@@ -1889,7 +1871,7 @@ mod tests {
         // Force checkout (UI-confirmed) replaces the edit with HEAD content.
         git_checkout_branch(dir, &main, true).unwrap();
         assert_eq!(read_text(&dir.join("a.log")), "one\n");
-        assert!(git_status(dir).unwrap().is_empty());
+        assert!(git_status(dir).unwrap().rows.is_empty());
     }
 
     #[test]
@@ -2055,7 +2037,7 @@ mod tests {
         let hash = git_revert_commit(dir, &second).unwrap();
         assert!(!hash.is_empty());
         assert_eq!(read_text(&file), "one\n");
-        assert!(git_status(dir).unwrap().is_empty());
+        assert!(git_status(dir).unwrap().rows.is_empty());
         let log = git_log(dir, 10).unwrap();
         assert_eq!(log.len(), 3);
         assert!(log[0].summary.starts_with("Revert \"第二\""));
@@ -2185,6 +2167,6 @@ mod tests {
         assert!(!hash.is_empty());
         assert!(!git_merge_state(dir).unwrap());
         assert_eq!(git_log(dir, 10).unwrap()[0].parents.len(), 2);
-        assert!(git_status(dir).unwrap().is_empty());
+        assert!(git_status(dir).unwrap().rows.is_empty());
     }
 }

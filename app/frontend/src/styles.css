@@ -1916,6 +1916,68 @@ html[data-tauri-platform="mac"] .win-btns {
 }
 .git-commit-box {
   padding: 0;
+  gap: 5px;
+}
+.git-panel :is(.git-commit-scope, .git-preview-scope, .git-change-filter input,
+  .git-change-filter select, .git-change-pages input) {
+  min-width: 0;
+  height: 25px;
+  padding: 2px 5px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--bg);
+  color: var(--fg);
+  font: inherit;
+  font-size: 12px;
+}
+.git-commit-note {
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+.git-change-filter, .git-change-pages:not([hidden]) {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 0;
+}
+.git-change-filter input, .git-change-pages span:first-child {
+  flex: 1;
+}
+.git-change-pages {
+  color: var(--muted);
+  font-size: 11px;
+}
+.git-change-pages input {
+  width: 44px;
+  text-align: center;
+}
+.git-change-pages .git-btn[hidden] {
+  display: none;
+}
+.git-change-pages .git-btn {
+  justify-content: center;
+  min-width: 22px;
+}
+.git-item button.git-path {
+  height: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
+  text-align: left;
+  font-size: 12px;
+  cursor: pointer;
+}
+.git-phase {
+  flex: none;
+  font-size: 10px;
+  color: var(--muted);
+}
+.git-phase.partial {
+  color: var(--accent);
+}
+.git-item:is(:hover, :focus-within) .git-phase {
+  display: none;
 }
 .git-commit-row {
   display: flex;

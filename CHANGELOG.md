@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-29 — 分开预览和提交暂存区，按路径与状态筛选完整 Git 变更列表
+
+**Files:** `app/src-tauri/src/{commands,gitinfo,gitinfo/changes,gitinfo/preview}.rs`、`app/frontend/src/{git-changes,gitpanel,gitpanel.test,ipc}.ts`、`styles.css`、`README.md`、`docs/features.md`。
+**Why:** 同一文件暂存后再编辑只显示已暂存，提交却会加入所有文件。现在单列部分暂存，可切换三种对比。有暂存内容时默认仅提交暂存区，其余情况明确展示全部模式。提交前核对分支和索引，全部模式还要核对变更路径与状态。跨页搜索与真实总数分离，未显示全部路径时禁止普通提交。
+**验证:** `cargo test --locked --workspace` 832 通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings` 通过。`npm --prefix app/frontend test -- src/gitpanel.test.ts` 20 通过，`vitest run --maxWorkers=3 --minWorkers=1` 795 通过，`npm --prefix app/frontend run build` 通过。Windows WebView2 独立仓库实测 1061 项、第 18 页、跨页搜索及三种差异。实际提交后以 `git show`、`git diff`、`git ls-files` 核对只提交 a.txt 暂存版，保留后续修改和 1060 个未跟踪文件。
+
 ## 2026-12-29 — 限制 Git 大日志预览开销，并直接查看历史提交中的单文件差异
 
 **Files:** `app/src-tauri/src/{commands,gitinfo,gitinfo/preview}.rs`、`app/frontend/src/{ipc,gitpanel,gitpanel.test}.ts`、`styles.css`、`README.md`、`docs/features.md`。

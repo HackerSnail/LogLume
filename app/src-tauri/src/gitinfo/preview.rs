@@ -89,50 +89,59 @@ pub fn git_diff_file(root: &Path, rel: &str, against: &str) -> Result<GitDiffPre
         .ignore_submodules(true)
         .max_size(INPUT_LIMIT as i64);
 
-    let diff = if against.eq_ignore_ascii_case("head") || against.is_empty() {
-        if work_size(&repo, path)? > INPUT_LIMIT {
-            return Ok(oversized());
-        }
-        let head = match repo.head() {
-            Ok(h) => Some(h.peel_to_tree().map_err(|e| e.to_string())?),
-            Err(e) if e.code() == ErrorCode::UnbornBranch => None,
-            Err(e) => return Err(e.to_string()),
-        };
-        if tree_size(&repo, head.as_ref(), path)? > INPUT_LIMIT {
-            return Ok(oversized());
-        }
-        let index = repo.index().map_err(|e| e.to_string())?;
-        if let Some(entry) = index.get_path(path, 0) {
-            if !entry.id.is_zero() && blob_size(&repo, entry.id)? > INPUT_LIMIT {
+    let staged = against == "INDEX";
+    let unstaged = against == "WORKTREE";
+    let diff =
+        if staged || unstaged || against.eq_ignore_ascii_case("head") || against.is_empty() {
+            if !staged && work_size(&repo, path)? > INPUT_LIMIT {
                 return Ok(oversized());
             }
-        }
-        opts.show_untracked_content(true)
-            .include_untracked(true)
-            .recurse_untracked_dirs(true);
-        repo.diff_tree_to_workdir_with_index(head.as_ref(), Some(&mut opts))
-    } else {
-        let oid = git2::Oid::from_str(against).map_err(|e| e.to_string())?;
-        let commit = repo.find_commit(oid).map_err(|e| e.to_string())?;
-        let tree = commit.tree().map_err(|e| e.to_string())?;
-        let parent = if commit.parent_count() == 0 {
-            None
+            let head = match repo.head() {
+                Ok(h) => Some(h.peel_to_tree().map_err(|e| e.to_string())?),
+                Err(e) if e.code() == ErrorCode::UnbornBranch => None,
+                Err(e) => return Err(e.to_string()),
+            };
+            if !unstaged && tree_size(&repo, head.as_ref(), path)? > INPUT_LIMIT {
+                return Ok(oversized());
+            }
+            let index = repo.index().map_err(|e| e.to_string())?;
+            if let Some(entry) = index.get_path(path, 0) {
+                if !entry.id.is_zero() && blob_size(&repo, entry.id)? > INPUT_LIMIT {
+                    return Ok(oversized());
+                }
+            }
+            opts.show_untracked_content(true)
+                .include_untracked(true)
+                .recurse_untracked_dirs(true);
+            if staged {
+                repo.diff_tree_to_index(head.as_ref(), Some(&index), Some(&mut opts))
+            } else if unstaged {
+                repo.diff_index_to_workdir(Some(&index), Some(&mut opts))
+            } else {
+                repo.diff_tree_to_workdir_with_index(head.as_ref(), Some(&mut opts))
+            }
         } else {
-            Some(
-                commit
-                    .parent(0)
-                    .and_then(|c| c.tree())
-                    .map_err(|e| e.to_string())?,
-            )
-        };
-        if tree_size(&repo, Some(&tree), path)? > INPUT_LIMIT
-            || tree_size(&repo, parent.as_ref(), path)? > INPUT_LIMIT
-        {
-            return Ok(oversized());
+            let oid = git2::Oid::from_str(against).map_err(|e| e.to_string())?;
+            let commit = repo.find_commit(oid).map_err(|e| e.to_string())?;
+            let tree = commit.tree().map_err(|e| e.to_string())?;
+            let parent = if commit.parent_count() == 0 {
+                None
+            } else {
+                Some(
+                    commit
+                        .parent(0)
+                        .and_then(|c| c.tree())
+                        .map_err(|e| e.to_string())?,
+                )
+            };
+            if tree_size(&repo, Some(&tree), path)? > INPUT_LIMIT
+                || tree_size(&repo, parent.as_ref(), path)? > INPUT_LIMIT
+            {
+                return Ok(oversized());
+            }
+            repo.diff_tree_to_tree(parent.as_ref(), Some(&tree), Some(&mut opts))
         }
-        repo.diff_tree_to_tree(parent.as_ref(), Some(&tree), Some(&mut opts))
-    }
-    .map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_string())?;
     render(&diff)
 }
 

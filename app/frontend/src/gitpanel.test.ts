@@ -15,7 +15,7 @@ import type {
 const probe = vi.fn<(path: string) => Promise<GitInfo>>();
 const status = vi.fn<(root: string) => Promise<GitFileChange[]>>();
 const log = vi.fn<(root: string, limit: number) => Promise<GitCommit[]>>();
-const commitAll = vi.fn<(root: string, msg: string, name?: string, email?: string) => Promise<string>>();
+const commitChanges = vi.fn<(root: string, msg: string, scope: string, revision: string, name?: string, email?: string) => Promise<string>>();
 const commitFiles = vi.fn<(root: string, id: string) => Promise<{ path: string; kind: string }[]>>();
 const diffFile = vi.fn<(root: string, file: string, against: string) => Promise<GitDiffPreview>>();
 const init = vi.fn<(path: string) => Promise<void>>();
@@ -55,9 +55,17 @@ class FakeIpcError extends Error {
 
 vi.mock("./ipc", () => ({
   gitProbe: (p: string) => probe(p),
-  gitStatus: (r: string) => status(r),
+  gitStatus: async (r: string) => {
+    const rows = await status(r);
+    return {
+      total: rows.length, rows, revision: "index", all_revision: "snapshot",
+      staged: rows.filter(c => c.staged).length,
+      untracked: rows.filter(c => c.kind === "untracked").length,
+      conflicts: rows.filter(c => c.kind === "conflicted").length,
+    };
+  },
   gitLog: (r: string, l: number) => log(r, l),
-  gitCommitAll: (r: string, m: string, n?: string, e?: string) => commitAll(r, m, n, e),
+  gitCommitChanges: (...args: Parameters<typeof commitChanges>) => commitChanges(...args),
   gitCommitFiles: (r: string, i: string) => commitFiles(r, i),
   gitDiffFile: (r: string, f: string, a: string) => diffFile(r, f, a),
   gitInit: (p: string) => init(p),
@@ -379,7 +387,7 @@ describe("Git panel parity", () => {
     probe.mockResolvedValue(repoInfo());
     status.mockResolvedValue([]);
     log.mockResolvedValue([]);
-    commitAll.mockResolvedValue("deadbee");
+    commitChanges.mockResolvedValue("deadbee");
 
     const { box, toast } = mount();
     await settle();
@@ -400,16 +408,119 @@ describe("Git panel parity", () => {
     (box.querySelector(".git-btn") as HTMLButtonElement).click();
     await settle();
     ta = box.querySelector<HTMLTextAreaElement>(".git-commit-input")!;
-    expect(ta.placeholder).toBe("提交信息（1 项变更，Ctrl+Enter 提交）");
+    expect(box.querySelector<HTMLOptionElement>(".git-commit-scope option:checked")?.textContent).toBe("暂存并提交全部（1）");
     expect(ta.value).toBe("feat: one");
     expect(box.querySelector<HTMLButtonElement>(".git-commit-btn")?.disabled).toBe(false);
     ta.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true }));
     await settle();
 
-    expect(commitAll).toHaveBeenCalledWith("/repo/", "feat: one", undefined, undefined);
+    expect(commitChanges).toHaveBeenCalledWith("/repo/", "feat: one", "all", "snapshot", undefined, undefined);
     expect(toast).toHaveBeenCalledWith("已提交 deadbee");
     expect(box.querySelector<HTMLTextAreaElement>(".git-commit-input")?.value).toBe("");
     expect(box.querySelector(".git-count")?.textContent).toBe("1 项改动");
+  });
+
+  it("separates the two versions of a partially staged file and commits only its index", async () => {
+    probe.mockResolvedValue(repoInfo());
+    status.mockResolvedValue([{ ...change("a.txt", "modified", true), worktree: "modified" }, change("log", "untracked")]);
+    log.mockResolvedValue([]);
+    diffFile.mockImplementation(async (_r, _f, ref) => ({ patch: ref, notice: null }));
+    commitChanges.mockResolvedValue("cc1234");
+    const { box } = mount();
+    await settle();
+    expect(box.querySelector(".git-phase")?.textContent).toBe("部分暂存");
+    expect(box.querySelector<HTMLSelectElement>(".git-commit-scope")?.value).toBe("staged");
+    box.querySelector<HTMLButtonElement>(".git-path")!.click();
+    await settle();
+    expect(box.querySelector(".git-diff-pre")?.textContent).toBe("INDEX");
+    for (const target of ["WORKTREE", "HEAD", "INDEX"]) {
+      const select = box.querySelector<HTMLSelectElement>(".git-preview-scope")!;
+      select.value = target;
+      select.dispatchEvent(new Event("change"));
+      await settle();
+      expect(diffFile).toHaveBeenLastCalledWith("/repo/", "a.txt", target);
+      expect(box.querySelector(".git-diff-pre")?.textContent).toBe(target);
+    }
+    const msg = box.querySelector<HTMLTextAreaElement>(".git-commit-input")!;
+    msg.value = "only the index";
+    msg.dispatchEvent(new Event("input"));
+    msg.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, isComposing: true }));
+    expect(commitChanges).not.toHaveBeenCalled();
+    box.querySelector<HTMLButtonElement>(".git-commit-btn")!.click();
+    await settle();
+    expect(commitChanges).toHaveBeenCalledWith("/repo/", "only the index", "staged", "index", undefined, undefined);
+    expect(ask).not.toHaveBeenCalled();
+  });
+
+  it("searches all changes beyond 1000 and keeps scope and total independent from the visible page", async () => {
+    const rows = Array.from({ length: 1001 }, (_, i) => change("run/" + i + ".txt", "untracked"));
+    rows.push({ ...change("bench/信号.txt", "modified", true), worktree: "modified" });
+    probe.mockResolvedValue(repoInfo());
+    log.mockResolvedValue([]);
+    status.mockResolvedValue(rows);
+    const { box } = mount();
+    await settle();
+    expect(box.querySelector(".git-count")?.textContent).toBe("1002 项改动");
+    expect(box.querySelectorAll(".git-list .git-item")).toHaveLength(60);
+    const page = box.querySelector<HTMLInputElement>(".git-change-pages input")!;
+    page.value = "17";
+    page.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+    expect(box.querySelectorAll(".git-list .git-item")).toHaveLength(42);
+    const group = box.querySelector<HTMLSelectElement>(".git-change-filter select")!;
+    group.value = "partial";
+    group.dispatchEvent(new Event("change"));
+    const search = box.querySelector<HTMLInputElement>(".git-change-filter input")!;
+    search.value = "BENCH\\ 信号";
+    search.dispatchEvent(new Event("input"));
+    expect(box.querySelectorAll(".git-list .git-item")).toHaveLength(1);
+    expect(box.querySelector(".git-list .git-path")!.textContent).toBe("bench/信号.txt");
+    expect(page.value).toBe("1");
+    expect(status).toHaveBeenCalledTimes(1);
+    box.querySelector<HTMLButtonElement>('[aria-label="刷新状态"]')!.click();
+    await settle();
+    expect(box.querySelector<HTMLSelectElement>(".git-change-filter select")!.value).toBe("partial");
+    const scope = box.querySelector<HTMLSelectElement>(".git-commit-scope")!;
+    scope.value = "all";
+    scope.dispatchEvent(new Event("change"));
+    const msg = box.querySelector<HTMLTextAreaElement>(".git-commit-input")!;
+    msg.value = "all files";
+    msg.dispatchEvent(new Event("input"));
+    ask.mockResolvedValueOnce(false);
+    box.querySelector<HTMLButtonElement>(".git-commit-btn")!.click();
+    await settle();
+    expect(ask.mock.calls[0][0]).toContain("全部 1002 项变更");
+    expect(ask.mock.calls[0][0]).toContain("1001 个未跟踪");
+    expect(commitChanges).not.toHaveBeenCalled();
+    expect(msg.readOnly).toBe(false);
+    expect(msg.value).toBe("all files");
+    commitChanges.mockResolvedValue("eef456");
+    box.querySelector<HTMLButtonElement>(".git-commit-btn")!.click();
+    await settle();
+    expect(commitChanges).toHaveBeenCalledWith("/repo/", "all files", "all", "snapshot", undefined, undefined);
+  });
+
+  it("never commits conflicts or the contents of a panel replaced during confirmation", async () => {
+    probe.mockResolvedValue(repoInfo());
+    log.mockResolvedValue([]);
+    status.mockResolvedValueOnce([change("first", "conflicted")]).mockResolvedValue([change("new", "untracked")]);
+    const { box } = mount();
+    await settle();
+    const type = () => {
+      const msg = box.querySelector<HTMLTextAreaElement>(".git-commit-input")!;
+      msg.value = "wait for confirmation";
+      msg.dispatchEvent(new Event("input"));
+      return box.querySelector<HTMLButtonElement>(".git-commit-btn")!;
+    };
+    expect(type().disabled).toBe(true);
+    box.querySelector<HTMLButtonElement>('[aria-label="刷新状态"]')!.click();
+    await settle();
+    let confirm!: (ok: boolean) => void;
+    ask.mockImplementationOnce(() => new Promise(resolve => { confirm = resolve; }));
+    type().click();
+    box.remove();
+    confirm(true);
+    await settle();
+    expect(commitChanges).not.toHaveBeenCalled();
   });
 
   it("stages, discards after confirmation, shows ahead/behind and switches branch", async () => {

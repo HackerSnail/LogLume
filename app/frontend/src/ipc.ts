@@ -1907,6 +1907,17 @@ export interface GitFileChange {
   /** "new" | "modified" | "deleted" | "renamed" | "untracked" | "conflicted" */
   kind: string;
   staged: boolean;
+  worktree?: string | null;
+}
+
+export interface GitChanges {
+  total: number;
+  staged: number;
+  conflicts: number;
+  untracked: number;
+  revision: string;
+  all_revision: string;
+  rows: GitFileChange[];
 }
 
 export interface GitCommit {
@@ -1932,8 +1943,8 @@ export function gitProbe(path: string): Promise<GitInfo> {
 }
 
 /** Whole-repo change list for the inspector Git section. */
-export function gitStatus(root: string): Promise<GitFileChange[]> {
-  return call<GitFileChange[]>("git_status", { root });
+export function gitStatus(root: string): Promise<GitChanges> {
+  return call<GitChanges>("git_status", { root });
 }
 
 /** Recent commits on HEAD, newest first. */
@@ -1971,14 +1982,16 @@ export function gitCommit(
   return call<string>("git_commit", { path, message, name, email });
 }
 
-/** Stage every change (`git add -A`) and commit — the panel's commit form. */
-export function gitCommitAll(
+/** A staged commit uses only the index, including for partially staged files. */
+export function gitCommitChanges(
   root: string,
   message: string,
+  scope: "staged" | "all",
+  revision: string,
   name?: string,
   email?: string,
 ): Promise<string> {
-  return call<string>("git_commit_all", { root, message, name, email });
+  return call<string>("git_commit_all", { root, message, name, email, scope, revision });
 }
 
 /** One branch row (`git_branches`). */
