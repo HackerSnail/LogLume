@@ -145,12 +145,12 @@ describe("alert scheduling", () => {
     expect(tracker.history.first).toBe(3500);
     source(5000);
     scan.mockResolvedValueOnce(report(5000, [5, 4001]));
-    tracker.replace(true);
+    tracker.replace("rotation");
     await vi.waitFor(() => expect(tracker.history.matched).toBe(2));
     expect(scan.mock.calls[1][0].first).toBe(1);
     source(6000);
     scan.mockResolvedValueOnce(report(6000, [5650], { scanned: 1000 }));
-    tracker.replace(false);
+    tracker.replace("reload");
     expect(scan.mock.calls[2][0].first).toBeNull();
     await vi.waitFor(() => expect(tracker.history.matched).toBe(1));
   });
@@ -213,5 +213,86 @@ describe("alert scheduling", () => {
     expect(scan.mock.calls[0][2].aborted).toBe(true);
     expect(tracker.error).toBe("");
     expect(changed).not.toHaveBeenCalled();
+  });
+});
+
+describe("alert rule lifetime across file changes", () => {
+  it("keeps validation through the first write to an empty log and scans those rows", async () => {
+    const { tracker, source, scan, validate } = setup();
+    source(1);
+    const slow = pending<void>();
+    validate.mockReturnValueOnce(slow.promise);
+    const opening = tracker.start(rule, "new");
+    source(14);
+    tracker.replace("firstWrite");
+    expect(tracker.validating).toBe(true);
+    source(17);
+    tracker.append();
+    scan.mockResolvedValueOnce(report(17, [3, 14]));
+    slow.resolve();
+    await opening;
+    await vi.waitFor(() => expect(tracker.history.matched).toBe(2));
+    expect(scan.mock.calls[0][0]).toMatchObject({ first: 1, rule, revision: 4 });
+    expect(tracker.note).toContain("首行");
+    expect(tracker.note).not.toContain("轮转");
+    expect(tracker.scope).toBe("new");
+  });
+
+  it("restarts the old rule on rotation if a pending update is invalid", async () => {
+    const { tracker, source, scan, validate } = setup();
+    await tracker.start(rule, "new");
+    const slow = pending<void>();
+    validate.mockReturnValueOnce(slow.promise);
+    const update = tracker.start({ ...rule, pattern: "[" }, "recent");
+    scan.mockResolvedValueOnce(report(12, [2]));
+    source(12);
+    tracker.replace("rotation");
+    slow.reject(new Error("invalid regex"));
+    await update;
+    await vi.waitFor(() => expect(tracker.history.matched).toBe(1));
+    expect(tracker.rule).toEqual(rule);
+    expect(tracker.validationError).toBe("invalid regex");
+    expect(tracker.note).toContain("轮转");
+  });
+
+  it("retains the effective starting range through index completion, clear and stop", async () => {
+    const { tracker, source, scan, validate } = setup();
+    source();
+    await tracker.start(rule, "all");
+    tracker.clear();
+    source(3200);
+    tracker.indexed();
+    expect(tracker.history.first).toBe(3200);
+    expect(scan).not.toHaveBeenCalled();
+    const slow = pending<void>();
+    validate.mockReturnValueOnce(slow.promise);
+    const update = tracker.start(rule, "new");
+    source();
+    tracker.replace("rotation");
+    tracker.stop();
+    source(45);
+    tracker.indexed();
+    slow.resolve();
+    await update;
+    expect(tracker.enabled).toBe(false);
+    expect(tracker.validating).toBe(false);
+    expect(scan).not.toHaveBeenCalled();
+  });
+
+  it("includes appends made after indexing and before validation returns", async () => {
+    const { tracker, source, scan, validate } = setup();
+    source();
+    const slow = pending<void>();
+    validate.mockReturnValueOnce(slow.promise);
+    const start = tracker.start(rule, "new");
+    source(11);
+    tracker.indexed();
+    source(14);
+    tracker.append();
+    scan.mockResolvedValueOnce(report(14, [12], { scanned: 3 }));
+    slow.resolve();
+    await start;
+    await vi.waitFor(() => expect(tracker.history.matched).toBe(1));
+    expect(scan.mock.calls[0][0].first).toBe(11);
   });
 });

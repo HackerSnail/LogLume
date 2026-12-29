@@ -4611,6 +4611,7 @@ async function reloadDocFromDisk(
   const list = lists.get(docId);
   const before = discard ?? handle?.snapshot();
   const monitor = monitoring ?? ds.monitor;
+  const wasEmpty = ds.size === 0;
   const sameTab = () => docStates.get(docId) === ds && ds.path === path && !!tabs.get(docId);
   monitorPoll.invalidate(docId);
   watchReloading.add(docId);
@@ -4692,7 +4693,9 @@ async function reloadDocFromDisk(
     delete current.monitorProblem;
     monitorPoll.set(docId, !!current.monitor);
     indexing.delete(docId);
-    if (current.monitor) alertPanels.get(docId)?.tracker.replace(automatic);
+    if (current.monitor) alertPanels.get(docId)?.tracker.replace(
+      !automatic ? "reload" : wasEmpty && current.size > 0 ? "firstWrite" : "rotation",
+    );
     else dropAlerts(docId);
     pendingTail.delete(docId);
     preserveFollow(docId, () => invalidateDocumentTools(docId));
@@ -5128,7 +5131,7 @@ async function changeEncoding(label: string): Promise<void> {
         list.clearSelection();
       });
     }
-    alertPanels.get(docId)?.tracker.replace(false);
+    alertPanels.get(docId)?.tracker.replace("reload");
     preserveFollow(docId, () => invalidateDocumentTools(docId));
     if (docId === tabs.active()?.info.docId) {
       syncStatus(docId);
@@ -5567,7 +5570,7 @@ async function exportAlerts(path: string, text: string): Promise<void> {
   } catch (error) { reportError(error); }
 }
 
-function jumpToAlert(id: number, hit: AlertHit): void {
+function jumpToAlert(id: number, hit: AlertHit, point?: RecordPoint): void {
   const owns = () => !!alertPanels.get(id)?.tracker.history.rows.includes(hit);
   if (id !== tabs.active()?.info.docId || !owns()) return;
   const state = followStates.get(id);
@@ -5576,7 +5579,7 @@ function jumpToAlert(id: number, hit: AlertHit): void {
     followActions.show(id, state);
     scheduleSession();
   }
-  preserveFollow(id, () => locateRecord(id, hit.line, hit, owns));
+  preserveFollow(id, () => locateRecord(id, hit.line, point, owns));
 }
 
 function toggleAlertPanel(): void {
@@ -5617,7 +5620,8 @@ async function openAlerts(seed?: string): Promise<void> {
         scan: monitorAlertScan,
         copy: text => copyText(text, "已复制提醒预览"),
         export: text => void exportAlerts(ds.path, text),
-        jump: hit => jumpToAlert(docId, hit),
+        jump: (hit, point) => jumpToAlert(docId, hit, point),
+        clearPoint: point => lists.get(docId)?.clearPoint(point),
         focusLog: () => lists.get(docId)?.root.focus(),
       });
       alertPanels.set(docId, panel);

@@ -1,10 +1,12 @@
 import { AlertTracker, alertTsv, isPattern, sameRule, type AlertHost, type AlertScope } from "./alert-model";
 import type { AlertHit, AlertRule } from "./ipc";
+import type { RecordPoint } from "./recordindex";
 import { labels } from "./issuemodel";
 import "./alert-view.css";
 
 interface PanelHost extends AlertHost {
-  jump(row: AlertHit): void;
+  jump(row: AlertHit, point?: RecordPoint): void;
+  clearPoint(point: RecordPoint): void;
   copy(tsv: string): void;
   export(tsv: string): void;
   focusLog(): void;
@@ -15,6 +17,10 @@ const modes: Record<AlertRule["mode"], string> = {
   literal: "关键词", regex: "正则",
 };
 
+function pointOf(hit: AlertHit): RecordPoint {
+  return { column: hit.column, length: hit.length, expected: hit.text.slice(hit.mark[0], hit.mark[1]) };
+}
+
 export class AlertPanel {
   readonly root = document.createElement("section");
   readonly tracker: AlertTracker;
@@ -22,6 +28,7 @@ export class AlertPanel {
   private expanded = true;
   private selected?: number;
   private shown?: AlertHit[];
+  private located?: { history: AlertTracker["history"]; line: number; point: RecordPoint; provisional: boolean };
   private readonly mode: HTMLSelectElement;
   private readonly pattern: HTMLInputElement;
   private readonly scope: HTMLSelectElement;
@@ -77,6 +84,7 @@ export class AlertPanel {
     this.summary = this.root.querySelector(".alert-summary")!;
     this.progress = this.root.querySelector("progress")!;
     this.tracker = new AlertTracker(id, { ...host, changed: () => {
+      this.checkLocation();
       this.refresh();
       this.host.changed();
     } });
@@ -173,7 +181,28 @@ export class AlertPanel {
     if (this.active) this.host.focusLog();
   }
 
+  private clearLocation(): void {
+    if (this.located) this.host.clearPoint(this.located.point);
+    this.located = undefined;
+  }
+
+  /** A final line can lose an anchored match even though the highlighted
+   * prefix is unchanged. Reconcile it even when this panel is hidden. */
+  private checkLocation(): void {
+    const target = this.located;
+    if (!target) return;
+    const { history, staleTail } = this.tracker;
+    if (target.history !== history || target.line === staleTail) return this.clearLocation();
+    if (!target.provisional) return;
+    const hit = history.rows.find(row => row.line === target.line);
+    const p = target.point;
+    if (!hit || hit.column !== p.column || hit.length !== p.length || pointOf(hit).expected !== p.expected) {
+      this.clearLocation();
+    } else target.provisional = hit.line === history.first;
+  }
+
   destroy(): void {
+    this.clearLocation();
     this.tracker.destroy();
     this.root.remove();
   }
@@ -210,6 +239,7 @@ export class AlertPanel {
     ].filter(Boolean);
     this.notice.classList.toggle("alert-error", !!warning.length);
     if (t.enabled && !unchanged && rule) warning.push(`仍按原条件提醒（${modes[rule.mode]}${rule.pattern ? " " + rule.pattern : ""}）`);
+    if (t.staleTail) warning.push("停止后末行已更新，旧预览仅定位到行");
     if (t.note) warning.push(t.note);
     this.notice.textContent = warning.join(" · ");
     if (this.shown !== rows) this.render(rows);
@@ -271,7 +301,17 @@ export class AlertPanel {
     this.selected = hit.line;
     this.list.focus({ preventScroll: true });
     option.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-    if (reveal) this.host.jump(hit);
+    if (reveal) {
+      const { history, staleTail } = this.tracker;
+      if (hit.line === staleTail) {
+        this.clearLocation();
+        this.host.jump(hit);
+      } else {
+        const point = pointOf(hit);
+        this.located = { history, line: hit.line, point, provisional: hit.line === history.first };
+        this.host.jump(hit, point);
+      }
+    }
   }
 
   private key(e: KeyboardEvent): void {

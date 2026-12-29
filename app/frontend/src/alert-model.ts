@@ -4,6 +4,11 @@ import { labels } from "./issuemodel";
 export const ALERT_LIMIT = 200;
 export type AlertScope = "new" | "recent" | "all";
 export interface AlertSource { revision: number; encoding: string; totalLines: number }
+interface PendingRule {
+  source?: AlertSource;
+  replacement?: "rotation" | "firstWrite" | "reload";
+}
+
 export interface AlertHost {
   source(): AlertSource | undefined;
   validate(rule: AlertRule): Promise<void>;
@@ -84,43 +89,49 @@ export class AlertTracker {
   rule?: AlertRule;
   scope: AlertScope = "new";
   enabled = false;
-  validating = false;
+  private pending?: PendingRule;
+  private revision?: number;
+  staleTail?: number;
   validationError = "";
   error = "";
   note = "";
   progress?: QueryProgress;
   private job?: AbortController;
-  private ticket = 0;
   private queued = false;
   private closed = false;
-  private waitingForIndex = false;
+  private waitingForIndex?: { scope: AlertScope; note: string };
   private recent = false;
 
   constructor(readonly docId: number, private host: AlertHost) {}
 
   get scanning(): boolean { return !!this.job; }
+  get validating(): boolean { return !!this.pending; }
 
   async start(input: AlertRule, scope: AlertScope): Promise<void> {
     if (this.closed) return;
-    const source = this.host.source();
     const rule = { ...input };
-    const ticket = ++this.ticket;
-    this.validating = true;
+    const pending: PendingRule = { source: this.host.source() };
+    this.pending = pending;
     this.validationError = "";
     this.host.changed();
     try {
       await this.host.validate(rule);
-      if (ticket !== this.ticket) return;
-      this.validating = false;
+      if (this.pending !== pending) return;
+      this.pending = undefined;
       this.rule = rule;
       this.scope = scope;
       this.enabled = true;
-      this.reset(source ?? this.host.source(), scope);
-      if (scope === "new" && source && source.revision !== this.host.source()?.revision) this.append();
+      const { source, replacement } = pending;
+      if (replacement && replacement !== "reload") {
+        this.reset(this.host.source(), "all", this.replacementNote(replacement));
+      } else {
+        this.reset(source ?? this.host.source(), scope);
+        if (scope === "new" && source && source.revision !== this.host.source()?.revision) this.append();
+      }
     } catch (error) {
-      if (ticket !== this.ticket) return;
+      if (this.pending !== pending) return;
       // A malformed replacement rule leaves the old session running.
-      this.validating = false;
+      this.pending = undefined;
       this.validationError = reason(error);
       this.host.changed();
     }
@@ -132,7 +143,7 @@ export class AlertTracker {
     this.progress = undefined;
     this.queued = false;
     this.error = "";
-    this.waitingForIndex = false;
+    this.waitingForIndex = undefined;
   }
 
   private reset(source: AlertSource | undefined, scope: AlertScope, note = ""): void {
@@ -140,23 +151,37 @@ export class AlertTracker {
     const last = source?.totalLines ?? 1;
     this.recent = scope === "recent";
     this.history = new AlertHistory(scope === "new" ? last : 1);
-    this.waitingForIndex = this.enabled && !source;
+    this.revision = undefined;
+    this.staleTail = undefined;
+    this.waitingForIndex = this.enabled && !source ? { scope, note } : undefined;
     this.note = this.waitingForIndex ? "等待索引完成" : note;
     if (this.enabled && source && scope !== "new") this.append();
     else this.host.changed();
   }
 
-  /** Re-scan a rotated file from line one, including the first write to
-   * an empty log. Never keep navigable rows from an older file or codec. */
-  replace(rotated: boolean): void {
+  private replacementNote(kind: NonNullable<PendingRule["replacement"]>): string {
+    if (!this.enabled) return "";
+    if (kind === "firstWrite") return "日志已有内容，已从首行开始统计";
+    if (kind === "rotation") return "日志已轮转，已从首行重新统计";
+    return "文档已重载，已重置统计";
+  }
+
+  /** The user's pending rule belongs to the monitored path. A rotation
+   * invalidates the old position but must not silently discard that rule. */
+  replace(kind: NonNullable<PendingRule["replacement"]>): void {
     if (this.closed) return;
-    this.cancelValidation();
-    this.reset(this.host.source(), rotated ? "all" : this.scope,
-      rotated ? "日志已轮转，已从首行重新统计" : "文档已重载，已重置统计");
+    const source = this.host.source();
+    if (this.pending) {
+      this.pending.source = source;
+      this.pending.replacement = kind;
+    }
+    this.reset(source, kind === "reload" ? this.scope : "all", this.replacementNote(kind));
   }
 
   indexed(): void {
-    if (this.waitingForIndex) this.reset(this.host.source(), this.scope);
+    if (this.pending) this.pending.source ??= this.host.source();
+    const wait = this.waitingForIndex;
+    if (wait) this.reset(this.host.source(), wait.scope, wait.note);
   }
 
   clear(): void {
@@ -165,8 +190,7 @@ export class AlertTracker {
   }
 
   private cancelValidation(): void {
-    this.ticket++;
-    this.validating = false;
+    this.pending = undefined;
     this.validationError = "";
   }
 
@@ -174,6 +198,7 @@ export class AlertTracker {
     this.cancelValidation();
     this.cancel();
     this.enabled = false;
+    this.checkStoppedTail();
     this.note = "";
     this.host.changed();
   }
@@ -185,8 +210,21 @@ export class AlertTracker {
     this.enabled = false;
   }
 
+  /** After stop the preview is a snapshot. Appends can change only
+   * the unterminated row. Do not claim that its match is still valid. */
+  private checkStoppedTail(): boolean {
+    const row = this.history.rows[0];
+    if (this.staleTail || row?.line !== this.history.first || this.revision === this.host.source()?.revision) return false;
+    this.staleTail = row.line;
+    return true;
+  }
+
   append(): void {
-    if (!this.enabled || !this.rule || this.closed) return;
+    if (!this.rule || this.closed) return;
+    if (!this.enabled) {
+      if (this.checkStoppedTail()) this.host.changed();
+      return;
+    }
     if (this.job) {
       this.queued = true;
       return;
@@ -222,6 +260,7 @@ export class AlertTracker {
         this.history = history;
         this.recent = false;
       } else this.history.apply(result, end);
+      this.revision = request.revision;
     } catch (error) {
       if (job === this.job) this.error = reason(error);
     } finally {

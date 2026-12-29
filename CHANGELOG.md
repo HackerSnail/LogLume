@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-29 — 补写末行时撤回失效高亮，空日志首写和轮转保留待验证规则
+
+**Files:** `app/frontend/src/{alert-model,alert-model.test,alert-view,alert-view.test,main}.ts`、`docs/features.md`。
+**Why:** 实测 `FAULT` 补成 `FAULTY` 后，正则计数已归零，原文仍有错误高亮。现在按原始定位对象核对命中范围与可见片段，失效后只清除本次提醒的标记。停止后旧末行有更新时仍可定位行号。区分空文件首写与轮转，保留校验中的新条件和等待索引期间的实际范围，避免首批记录遗漏。
+**验证:** `npm --prefix app/frontend test -- src/alert-model.test.ts src/alert-view.test.ts src/ipc-doc.test.ts src/monitor.test.ts src/monitor-poll.test.ts src/keymap.test.ts src/menu-contract.test.ts src/tabs.test.ts src/statusbar.test.ts src/listview-dom.test.ts src/recordview.test.ts src/navigation.test.ts` 149 通过，`vitest run --maxWorkers=3 --minWorkers=1` 1039 通过，`npm --prefix app/frontend run build` 通过。Windows WebView2 实测第 61 行与后台第 62 行补写后，命中计数和高亮同步撤回。空日志首写不再提示轮转。停止后补写的末行只定位到行，上方已完成的 ERROR 仍精确高亮，清空后标记消失。
+
 ## 2026-12-29 — 按标签跟踪日志实时提醒，复查补写末行并定位或导出命中
 
 **Files:** `crates/lumelog-core/src/{alerts,lib,doc/records,doc/source,fif,fif/matcher}.rs`、`app/src-tauri/src/{lib,menu,monitor_alert}.rs`、`app/frontend/src/{alert-model,alert-model.test,alert-view,alert-view.test,ipc,ipc-doc.test,keymap,keymap.test,main,statusbar,statusbar.test,tabs,tabs.test}.ts`、`app/frontend/src/{alert-view,styles}.css`、`README.md`、`docs/features.md`。
