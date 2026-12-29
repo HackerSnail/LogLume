@@ -2,7 +2,7 @@
 // 30 macro actions + persistence). DOM-free so every rule is unit-testable;
 // the CodeMirror glue lives in editor.ts / main.ts.
 
-import type { LineOp } from "./editorops";
+import { LINE_OPS, type LineOp } from "./line-commands";
 
 // ---- macros ------------------------------------------------------------------
 
@@ -136,18 +136,6 @@ const MOVE_BYS: readonly MoveBy[] = [
   "word-left",
   "word-right",
 ];
-const LINE_OPS: readonly LineOp[] = [
-  "sort-asc",
-  "sort-desc",
-  "dedupe",
-  "reverse",
-  "upper",
-  "lower",
-  "trim",
-  "drop-empty",
-  "join",
-];
-
 function isMacroOp(v: unknown): v is MacroOp {
   if (!v || typeof v !== "object") return false;
   const o = v as Record<string, unknown>;

@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-29 — 新增自然与精确数值排序、按重复次数筛行及分侧清理空白
+
+**Files:** `app/frontend/src/{decimal,parser-results,editorops,editortools,line-commands,line-commands.test,line-view,line-plan.test,main}.ts`、`README.md`、`docs/features.md`。
+**Why:** 设备名和长时间戳按普通字符串排序难以调试。增加自然排序与十进制数值升降序，复用解析表格的精确比较，保留非数值行位置。支持相邻去重、仅保留重复或不重复行、合并连续空行、只去行首或行尾空白。19 项操作共用命令说明和宏名单，可搜索。
+**验证:** `npm --prefix app/frontend test -- src/line-plan.test.ts src/line-view.test.ts src/line-edit.test.ts src/editor.test.ts src/editorops.test.ts src/editortools.test.ts src/text-job.test.ts src/format-view.test.ts src/line-commands.test.ts src/parser-results.test.ts` 113 通过，含 19 项前后台随机对照和宏持久化。`vitest run --maxWorkers=3 --minWorkers=1` 835 通过，`npm --prefix app/frontend run build` 通过。Windows WebView2 实测右键菜单、筛选命令、设备编号、重复行、清理空白和逐次撤销，后台对 2 万行高精度时间戳排序并核对标题与首末值。
+
 ## 2026-12-29 — 让大范围行操作可在后台停止，取消时不写回过期结果
 
 **Files:** `app/frontend/src/{editor,editor.test,line-edit,line-plan,line-plan.test,line.worker,line-view,line-view.test,main}.ts`、`README.md`、`docs/features.md`。

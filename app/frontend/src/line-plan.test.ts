@@ -2,7 +2,7 @@ import { EditorSelection, EditorState, Text } from "@codemirror/state";
 import { describe, expect, it } from "vitest";
 import { largeLineEdit, lineEdit, lineScope, workerLineEdit } from "./line-edit";
 import { transformSlices } from "./line-plan";
-import type { LineOp } from "./editorops";
+import { LINE_OPS, type LineOp } from "./line-commands";
 
 function selected(doc: string, ranges: number[][]) {
   return EditorState.create({ doc, extensions: [EditorState.allowMultipleSelections.of(true)],
@@ -55,7 +55,7 @@ describe("line worker plans", () => {
   });
 
   it("matches synchronous row order, cursor direction and bookmark maps for disjoint blocks", () => {
-    const rows = ["abc", "x", "z", "  ", " ", "", "🚚", "ß", "A", "　", "\t台架", "ß"];
+    const rows = ["abc", "x", "z", "  ", " ", "", "🚚", "ß", "A", "　", "\t台架", "ß", "-2", "1e5", "30.00", "1.2", "设备10", "设备2"];
     let seed = 1847;
     const roll = (n: number) => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) % n;
     for (let i = 0; i < 75; i++) {
@@ -64,7 +64,7 @@ describe("line worker plans", () => {
         [doc.line(5).from, 0], [doc.line(10).from, doc.line(16).to],
         [doc.line(25).from, doc.line(25).from], [doc.line(32).from, doc.length],
       ]);
-      for (const op of ["sort-asc", "sort-desc", "reverse", "dedupe", "drop-empty", "trim", "join", "lower", "upper"] as const) {
+      for (const op of LINE_OPS) {
         const plan = background(state, op);
         const sync = lineEdit(state, op);
         expect(plan?.changes.toJSON()).toEqual(sync?.changes.toJSON());

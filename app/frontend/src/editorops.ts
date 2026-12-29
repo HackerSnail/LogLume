@@ -2,16 +2,9 @@
 // DOM-free so every rule is unit-testable. `lineEdit` in line-edit.ts turns
 // these into a single undoable dispatch over the selection's line range.
 
-export type LineOp =
-  | "sort-asc"
-  | "sort-desc"
-  | "dedupe"
-  | "reverse"
-  | "upper"
-  | "lower"
-  | "trim"
-  | "drop-empty"
-  | "join";
+import { compareDecimal, decimal } from "./decimal";
+import type { LineOp } from "./line-commands";
+export type { LineOp } from "./line-commands";
 
 /** Track the new zero-based row for each source row. A null map means
  * positions did not change. A negative entry means the row was removed. */
@@ -23,12 +16,26 @@ export interface RowTransform {
 export function transformRows(lines: string[], op: LineOp): RowTransform {
   switch (op) {
     case "sort-asc":
-    case "sort-desc": {
+    case "sort-desc":
+    case "sort-natural-asc":
+    case "sort-natural-desc":
+    case "sort-number-asc":
+    case "sort-number-desc": {
       const order = new Uint32Array(lines.length);
       for (let i = 0; i < order.length; i++) order[i] = i;
-      const direction = op === "sort-asc" ? 1 : -1;
-      const compare = new Intl.Collator().compare;
-      order.sort((a, b) => direction * compare(lines[a], lines[b]));
+      const direction = op.endsWith("-asc") ? 1 : -1;
+      if (op.startsWith("sort-number-")) {
+        // Sort only the slots containing numbers. Keep headers, blank rows
+        // and explanatory text fixed, including in descending order.
+        const keys = lines.map(decimal);
+        const numeric = order.filter(i => keys[i] !== undefined);
+        numeric.sort((a, b) => direction * compareDecimal(keys[a]!, keys[b]!));
+        let next = 0;
+        for (let i = 0; i < order.length; i++) if (keys[i]) order[i] = numeric[next++];
+      } else {
+        const compare = new Intl.Collator(undefined, { numeric: op.startsWith("sort-natural-") }).compare;
+        order.sort((a, b) => direction * compare(lines[a], lines[b]));
+      }
       const targets = new Int32Array(order.length);
       const sorted = new Array<string>(order.length);
       for (let i = 0; i < order.length; i++) {
@@ -52,6 +59,37 @@ export function transformRows(lines: string[], op: LineOp): RowTransform {
       });
       return { lines: out, targets };
     }
+    case "dedupe-adjacent":
+    case "collapse-empty": {
+      const targets = new Int32Array(lines.length);
+      const out: string[] = [];
+      let wasEmpty = false;
+      for (let i = 0; i < lines.length; i++) {
+        const blank = op === "collapse-empty" && !/\S/.test(lines[i]);
+        const repeated = op === "collapse-empty" ? blank && wasEmpty : i > 0 && lines[i] === lines[i - 1];
+        if (!repeated) out.push(lines[i]);
+        targets[i] = out.length - 1;
+        wasEmpty = blank;
+      }
+      return { lines: out, targets };
+    }
+    case "keep-unique":
+    case "keep-repeated": {
+      const repeated = new Map<string, boolean>();
+      for (const line of lines) repeated.set(line, repeated.has(line));
+      const targets = new Int32Array(lines.length);
+      const out: string[] = [];
+      const keepRepeated = op === "keep-repeated";
+      lines.forEach((line, i) => {
+        if (repeated.get(line) === keepRepeated) {
+          targets[i] = out.length;
+          out.push(line);
+        } else {
+          targets[i] = -1;
+        }
+      });
+      return { lines: out, targets };
+    }
     case "reverse": {
       const targets = new Int32Array(lines.length);
       for (let i = 0; i < lines.length; i++) targets[i] = lines.length - 1 - i;
@@ -63,6 +101,10 @@ export function transformRows(lines: string[], op: LineOp): RowTransform {
       return { lines: lines.map(l => l.toLowerCase()), targets: null };
     case "trim":
       return { lines: lines.map(l => l.trim()), targets: null };
+    case "trim-start":
+      return { lines: lines.map(line => line.trimStart()), targets: null };
+    case "trim-end":
+      return { lines: lines.map(line => line.trimEnd()), targets: null };
     case "drop-empty": {
       const targets = new Int32Array(lines.length);
       const out: string[] = [];

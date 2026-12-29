@@ -103,6 +103,7 @@ import { Mf4View, type Mf4Query } from "./mf4-ui";
 import type { EditorHandle, EditorSnapshot } from "./editor";
 import type { LineTask } from "./line-edit";
 import { LineBar } from "./line-view";
+import { lineCommands } from "./line-commands";
 import {
   MACRO_STORE_MAX,
   parseMacros,
@@ -980,7 +981,13 @@ function openEditorContextMenu(e: MouseEvent, handle: EditorHandle): void {
       items: [
         { label: "排序（升序）", run: () => handle.lineOp("sort-asc") },
         { label: "排序（降序）", run: () => handle.lineOp("sort-desc") },
+        { label: "自然排序（升序）", run: () => handle.lineOp("sort-natural-asc") },
+        { label: "自然排序（降序）", run: () => handle.lineOp("sort-natural-desc") },
+        { label: "数值排序（升序）", run: () => handle.lineOp("sort-number-asc") },
+        { label: "数值排序（降序）", run: () => handle.lineOp("sort-number-desc") },
+        "sep",
         { label: "去重", run: () => handle.lineOp("dedupe") },
+        { label: "连续行去重", run: () => handle.lineOp("dedupe-adjacent") },
         { label: "反转", run: () => handle.lineOp("reverse") },
         "sep",
         { label: "转大写", run: () => handle.lineOp("upper") },
@@ -988,6 +995,8 @@ function openEditorContextMenu(e: MouseEvent, handle: EditorHandle): void {
         { label: "Trim 首尾空格", run: () => handle.lineOp("trim") },
         { label: "删除空行", run: () => handle.lineOp("drop-empty") },
         { label: "合并为一行", run: () => handle.lineOp("join") },
+        "sep",
+        { label: "全部行操作…", run: () => chooseLines(handle) },
       ],
     },
     {
@@ -3346,6 +3355,15 @@ async function openPath(path: string, opts?: OpenOptions): Promise<boolean> {
 
 let editBar: import("./format-view").FormatBar | LineBar | undefined;
 let editRequest = 0;
+
+function chooseLines(h: EditorHandle | undefined): void {
+  if (!h) { toastMsg("请先打开可编辑的文档"); return; }
+  const { selection } = h.view.state;
+  const scope = selection.ranges.length === 1 && selection.main.empty ? "全文" : "选区所在行";
+  openCommandList(`搜索行操作 · ${scope}`, lineCommands(op => {
+    if (activeEditor() === h) h.lineOp(op);
+  }), "line-actions");
+}
 
 function startLineTask(h: EditorHandle, task: LineTask): void {
   if (activeEditor() !== h || !task.current()) return;
@@ -5790,15 +5808,12 @@ function buildCommands(): Command[] {
     { id: "font-in", title: "放大编辑器字体", run: () => activeEditor()?.zoomFont(1) },
     { id: "font-out", title: "缩小编辑器字体", run: () => activeEditor()?.zoomFont(-1) },
     { id: "font-reset", title: "重置编辑器字体", run: () => activeEditor()?.fontReset() },
-    { id: "sort-asc", title: "行排序（升序）", run: () => activeEditor()?.lineOp("sort-asc") },
-    { id: "sort-desc", title: "行排序（降序）", run: () => activeEditor()?.lineOp("sort-desc") },
-    { id: "dedupe", title: "行去重", run: () => activeEditor()?.lineOp("dedupe") },
-    { id: "reverse-lines", title: "行反转", run: () => activeEditor()?.lineOp("reverse") },
-    { id: "upper", title: "转大写", run: () => activeEditor()?.lineOp("upper") },
-    { id: "lower", title: "转小写", run: () => activeEditor()?.lineOp("lower") },
-    { id: "trim", title: "Trim 行首尾空格", run: () => activeEditor()?.lineOp("trim") },
-    { id: "drop-empty", title: "删除空行", run: () => activeEditor()?.lineOp("drop-empty") },
-    { id: "join-lines", title: "合并为一行", run: () => activeEditor()?.lineOp("join") },
+    { id: "line-actions", title: "全部行操作…", run: () => chooseLines(activeEditor()) },
+    ...lineCommands(op => {
+      const h = activeEditor();
+      if (h) h.lineOp(op);
+      else toastMsg("请先打开可编辑的文档");
+    }),
     // Plan 42: selection (or whole doc) formatters; failures toast, no rewrite.
     {
       id: "fmt-json",

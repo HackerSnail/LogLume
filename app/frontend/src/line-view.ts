@@ -1,6 +1,6 @@
 import type { LineTask } from "./line-edit";
 import type { LineResult } from "./line-plan";
-import type { LineOp } from "./editorops";
+import { LINE_ACTIONS, type LineOp } from "./line-commands";
 import { runTextJob } from "./text-job";
 import "./format-view.css";
 
@@ -10,11 +10,6 @@ interface Host {
   notify(message: string): void;
   closed(): void;
 }
-
-const actions: Record<LineOp, string> = {
-  "sort-asc": "升序排序", "sort-desc": "降序排序", dedupe: "去重", reverse: "反转",
-  upper: "转大写", lower: "转小写", trim: "去除首尾空格", "drop-empty": "删除空行", join: "合并为一行",
-};
 
 export class LineBar {
   readonly root = document.createElement("section");
@@ -67,7 +62,7 @@ export class LineBar {
     const { op, inputs, rows } = this.task;
     const { signal } = this.controller;
     let applying = false;
-    const scope = `${actions[op]} · ${rows.toLocaleString()} 行`;
+    const scope = `${LINE_ACTIONS[op][0]} · ${rows.toLocaleString()} 行`;
     this.status.textContent = `${scope} · 正在准备…`;
     this.reveal = setTimeout(() => { this.root.hidden = false; }, 120);
     window.addEventListener("keydown", this.escape, true);
