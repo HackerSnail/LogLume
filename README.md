@@ -260,7 +260,9 @@ CAN JSONL 的 `raw` 保留完整 64 位整数。若用 JavaScript 读取，超�
 
 ### 快捷键
 
-macOS 上 `Ctrl` 对应 `⌘`（`app/frontend/src/keymap.ts` 里 Ctrl 同时匹配 Cmd）。下表列出默认快捷键。侧栏、文档信息栏、报文面板、导入 DBC、解析报文和识别选区等动作可在「快捷键设置」中分配按键，也可以从命令面板运行。
+macOS 上 `Ctrl` 对应 `⌘`（`app/frontend/src/keymap.ts` 里 Ctrl 同时匹配 Cmd）。下表列出默认快捷键。打开 BLF、MF4、查看文档、CAN 趋势图、导出报文 CSV / JSONL、分隔符表格和离线错误汇总等动作可在「快捷键设置」中分配按键，也可从命令面板运行。
+
+在「快捷键设置」里，用空格分隔多个关键词搜索动作、宏、按键或配置名。点「按键查找」再按组合键可查哪个动作或宏在用这个键。可只看已绑定、未绑定、与默认不同或宏。点「录制」修改一项，按 Esc 依次退出录制、清空筛选、关闭设置。恢复全部动作默认键需要确认，会包含筛选隐藏的动作，保留宏的按键。
 
 | 键位 | 作用 |
 | --- | --- |
@@ -559,7 +561,9 @@ CAN JSONL preserves 64-bit integers in `raw`. When reading JSON in JavaScript, u
 
 ### Keyboard Shortcuts
 
-On macOS `Ctrl` means `⌘` (`app/frontend/src/keymap.ts` matches Ctrl to Cmd). The table lists the default shortcuts. Use Shortcut Settings to bind the sidebar, inspector, message panel, DBC import, parsing or selection decoding. All actions are available in the command palette.
+On macOS `Ctrl` means `⌘` (`app/frontend/src/keymap.ts` matches Ctrl to Cmd). The table lists the default shortcuts. Use Shortcut Settings to bind BLF, MF4 and document opening, CAN charts, CSV and JSONL frame exports, delimited tables and offline issue summaries. These actions are also available in the command palette.
+
+Search shortcuts by action name, macro, key combination or configuration ID. Separate terms with spaces. Click 「按键查找」 and press a shortcut to look up its exact assignment. Filter by assigned, unassigned, changed or macro entries. Press Esc to cancel recording, clear filters, then close. Resetting all actions requires confirmation, includes hidden rows and keeps macro bindings.
 
 | Keys | Action |
 | --- | --- |

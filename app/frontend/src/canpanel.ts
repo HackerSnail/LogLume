@@ -206,8 +206,15 @@ export class CanPanel {
   /** Retain the series tail and size from the moment the user opens the chart.
    * Later parse batches may extend the same index without moving its old rows. */
   async openTrace(i?: number, field?: string): Promise<void> {
-    if (this.tracing || this.trace || this.destroyed || !this.count || document.querySelector("dialog[open]")) return;
+    if (this.tracing || this.trace || this.destroyed || document.querySelector("dialog[open]")) return;
     const index = this.index;
+    // The command palette can open a hidden dock and change filters before
+    // the frame table has painted its new index. Never reuse the old list.
+    if (this.pending && this.revision !== this.store?.revision) {
+      await new Promise(requestAnimationFrame);
+      if (index !== this.index || this.tracing || this.trace || this.destroyed || document.querySelector("dialog[open]")) return;
+    }
+    if (!this.count) return this.opts.onError("没有可见报文，请检查报文筛选条件");
     const generation = this.generation;
     const current = () => !this.destroyed && index === this.index && generation === this.store?.generation;
     if (!current()) return;

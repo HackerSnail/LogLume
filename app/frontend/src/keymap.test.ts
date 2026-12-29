@@ -92,6 +92,19 @@ describe("mergeBindings", () => {
     expect(merged.invalid).toEqual([]);
   });
 
+  it("accepts data tools as shortcuts without taking over existing keys", () => {
+    const tools = ["open-blf", "open-mf4", "viewer", "can-trace", "can-export-csv", "can-export-jsonl", "csv-view", "issue-summary"];
+    const overrides = Object.fromEntries(tools.map((id, i) => [id, "Alt+" + i]));
+    const defaults = mergeBindings({});
+    const result = mergeBindings(overrides);
+    expect(result.unknown).toEqual([]);
+    expect(result.conflicts).toEqual([]);
+    tools.forEach((id, i) => {
+      expect(defaults.accelToAction["Alt+" + i]).toBeUndefined();
+      expect(result.accelToAction["Alt+" + i]).toBe(id);
+    });
+  });
+
   it("drops invalid file values and keeps the default", () => {
     const bare = mergeBindings({ save: "S" });
     expect(bare.invalid).toEqual(["save"]);

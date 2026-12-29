@@ -2,52 +2,8 @@
 // strings, validation, and merging the `config.toml` `[keymap]` overrides with
 // the built-in defaults. Pure/DOM-free so every rule is unit-testable.
 
-export type ActionId =
-  | "new"
-  | "open"
-  | "save"
-  | "save-as"
-  | "save-all"
-  | "query"
-  | "replace-preview"
-  | "compare"
-  | "fif"
-  | "fif-next"
-  | "fif-prev"
-  | "jump"
-  | "nav-back"
-  | "nav-forward"
-  | "nav-edit"
-  | "nav-list"
-  | "symbol-list"
-  | "bookmark-list"
-  | "bookmark-toggle"
-  | "bookmark-next"
-  | "bookmark-prev"
-  | "bookmark-clear"
-  | "palette"
-  | "quick-open"
-  | "reopen"
-  | "tab-next"
-  | "tab-prev"
-  | "tab-left"
-  | "tab-right"
-  | "close"
-  | "sidebar"
-  | "inspector"
-  | "can-panel"
-  | "can-timing"
-  | "can-regex"
-  | "parser-panel"
-  | "regex-table"
-  | "can-import"
-  | "dbc-browser"
-  | "can-parse"
-  | "can-snippet"
-  | "ocr-image";
-
-/** Stable action order (also the modal's row order). */
-export const ACTION_IDS: ActionId[] = [
+/** Stable action order for resolving built-in shortcut conflicts. */
+export const ACTION_IDS = [
   "new",
   "open",
   "save",
@@ -81,6 +37,14 @@ export const ACTION_IDS: ActionId[] = [
   "sidebar",
   "inspector",
   "can-panel",
+  "open-blf",
+  "open-mf4",
+  "viewer",
+  "can-trace",
+  "can-export-csv",
+  "can-export-jsonl",
+  "csv-view",
+  "issue-summary",
   "can-timing",
   "can-regex",
   "parser-panel",
@@ -90,7 +54,9 @@ export const ACTION_IDS: ActionId[] = [
   "can-parse",
   "can-snippet",
   "ocr-image",
-];
+] as const;
+
+export type ActionId = typeof ACTION_IDS[number];
 
 /** Built-in bindings; actions absent here start unbound. */
 export const DEFAULT_BINDINGS: Partial<Record<ActionId, string>> = {
@@ -259,7 +225,7 @@ export function mergeBindings(overrides: Record<string, string | undefined>): Me
   const unknown: string[] = [];
   const invalid: string[] = [];
   for (const [rawId, raw] of Object.entries(overrides)) {
-    if (!(ACTION_IDS as string[]).includes(rawId)) {
+    if (!(ACTION_IDS as readonly string[]).includes(rawId)) {
       unknown.push(rawId);
       continue;
     }

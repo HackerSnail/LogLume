@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-29 — 搜索快捷键、按组合键反查占用，并让八项数据工具可直接绑定
+
+**Files:** `app/frontend/src/{keymap,keymap.test,keymap-ui,keymap-ui.test,main,menu-contract.test,canpanel,canpanel.test}.ts`、`styles.css`、`app/src-tauri/src/menu.rs`、`README.md`、`docs/features.md`。
+**Why:** 命令面板搜不到打开 BLF，报文导出和查看趋势还需先找对应按钮。统一命令、键位设置及系统菜单的动作，原有按键不变。按词、状态或实际按键查询动作与宏，冲突包含隐藏行。保留筛选、支持带引号宏名和中文输入法，恢复全部动作前二次确认。趋势图等待新筛选生效并丢弃已切换的请求。
+**验证:** `npm --prefix app/frontend test -- src/keymap.test.ts src/keymap-ui.test.ts src/canpanel.test.ts src/startpage.test.ts src/macrokeys.test.ts src/can-trace.test.ts src/aisettings.test.ts src/menu-contract.test.ts` 71 通过，`vitest run --maxWorkers=3 --minWorkers=1` 869 通过，`npm --prefix app/frontend run build`、`rustfmt --edition 2021 --check app/src-tauri/src/menu.rs` 通过，`cargo test --locked --workspace` 833 通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings` 通过。Windows WebView2 隔离配置实测 50 项搜索、Ctrl+S 反查与冲突、390 px 窄屏、F8 / F9 绑定重载、打开 BLF、从隐藏面板显示 2,000 帧趋势图及恢复默认。macOS 原生菜单由契约测试核对，未在真机运行。
+
 ## 2026-12-29 — CAN 趋势逐帧检查越界、定位起止与极值并导出连续越界段
 
 **Files:** `app/frontend/src/{can-limits,can-limits.test,can-limit-view,can-limit-export,can-trace,can-trace.test,can-trace-export.test,can-trace-plot}.ts`、`can-trace.css`、`README.md`、`docs/features.md`。

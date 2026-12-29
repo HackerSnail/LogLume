@@ -6,6 +6,7 @@
 import { describe, expect, it } from "vitest";
 import rustMenu from "../../src-tauri/src/menu.rs?raw";
 import mainTs from "./main.ts?raw";
+import { ACTION_IDS } from "./keymap";
 
 const ids = (text: string, re: RegExp): string[] =>
   [...text.matchAll(re)].map((m) => m[1]);
@@ -50,6 +51,11 @@ describe("native menu contract", () => {
 
   it("has no switch case for a menu item that no longer exists", () => {
     expect(cases.filter((id) => !menuIds.includes(id))).toEqual([]);
+  });
+
+  it("registers each bindable action exactly once in the palette and settings", () => {
+    expect(new Set(actionIds).size).toBe(actionIds.length);
+    expect([...ACTION_IDS].sort()).toEqual([...actionIds].sort());
   });
 
   it("shares the keymap action ids with the native menu", () => {

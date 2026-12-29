@@ -1,8 +1,7 @@
 //! Keyboard-shortcut settings modal (spec §5, M3 子项目 C). Owns the DOM and
 //! the recording state machine; persistence is delegated to the caller through
 //! `onSet`/`onResetAll` so this module never talks to IPC directly.
-import { eventToAccel, validate, type ActionId } from "./keymap";
-import { conflictMacro } from "./macrokeys";
+import { DEFAULT_BINDINGS, eventToAccel, validate, type ActionId } from "./keymap";
 import { isIMEEvent } from "./shell";
 
 export interface KeymapModalOpts {
@@ -30,212 +29,296 @@ function el<K extends keyof HTMLElementTagNameMap>(
   return node;
 }
 
-export function openKeymapModal(opts: KeymapModalOpts): void {
-  let local: Partial<Record<ActionId, string>> = { ...opts.bindings };
-  // Macro rows use a `macro:<name>` recording id; errors share the key space.
-  let macroLocal: Record<string, string> = Object.fromEntries(
-    (opts.macros ?? []).map((m) => [m.name, m.accel]),
-  );
-  let changed = false;
-  let recording: string | null = null;
-  const errors: Record<string, string> = {};
-  const titleOf = (id: string): string =>
-    opts.actions.find((a) => a.id === id)?.title ?? id;
+interface Entry { id?: ActionId; macro?: string; title: string }
 
-  const overlay = el("div", "keymap-modal");
+export function openKeymapModal(opts: KeymapModalOpts): void {
+  let local = { ...opts.bindings };
+  let macroLocal = Object.fromEntries((opts.macros ?? []).map(m => [m.name, m.accel]));
+  const entries: Entry[] = [...opts.actions, ...(opts.macros ?? []).map(m => ({ macro: m.name, title: "宏 · " + m.name }))];
+  const binding = (item: Entry) => item.id ? local[item.id] ?? "" : macroLocal[item.macro!] ?? "";
+  const original = (item: Entry) => item.id ? DEFAULT_BINDINGS[item.id] ?? "" : "";
+  const errors = new Map<Entry, string>();
+  let changed = false, saving = false, closed = false;
+  let recording: Entry | undefined;
+  let listening = false, exact = "";
+  const previous = document.activeElement;
+  const overlay = el("div", "keymap-modal keymap-settings");
   overlay.setAttribute("role", "dialog");
   overlay.setAttribute("aria-modal", "true");
+  overlay.setAttribute("aria-label", "快捷键设置");
   const box = el("div", "keymap-box");
   const title = el("div", "keymap-title", "快捷键设置");
-  const note = el(
-    "div",
-    "keymap-note",
-    "点击“录制”后按下新组合键（Esc 取消；需含 Ctrl/Alt，或使用 F1–F24）。F3 / Ctrl+F 等上下文键不可自定义；绑定 Ctrl+W 等系统组合键可能被系统占用；带 Shift 的符号键可能随键盘布局差异。",
-  );
+  const count = el("span", "keymap-count");
+  count.setAttribute("role", "status");
+  title.append(count);
+  const tools = el("div", "keymap-tools");
+  const search = el("input", "keymap-search");
+  search.type = "search";
+  search.placeholder = "搜索动作、宏、按键或配置名";
+  search.setAttribute("aria-label", search.placeholder);
+  const filter = el("select", "keymap-filter");
+  filter.setAttribute("aria-label", "筛选快捷键");
+  for (const [value, text] of [["all", "全部"], ["bound", "已绑定"], ["empty", "未绑定"], ["changed", "与默认不同"], ["macro", "宏"]]) {
+    filter.append(new Option(text, value));
+  }
+  const lookup = el("button", "keymap-lookup");
+  lookup.title = "按下一组快捷键，查找已设置的动作或宏";
+  tools.append(search, filter, lookup);
+  const note = el("div", "keymap-note",
+    "点「录制」后按 Ctrl / Alt 组合键或 F1–F24。F3 和 Ctrl+F 为固定按键。Esc 取消录制或清空筛选。");
   const rows = el("div", "keymap-rows");
-  const status = el("div", "keymap-status", "");
+  const status = el("div", "keymap-status");
+  status.setAttribute("role", "status");
   const foot = el("div", "keymap-foot");
-
+  const resetAll = el("button", "keymap-reset-all", "恢复全部动作默认键");
+  const confirm = el("button", "keymap-confirm", "确认恢复");
+  const cancel = el("button", "keymap-cancel", "取消");
+  const closeBtn = el("button", "keymap-close", "关闭");
+  confirm.hidden = cancel.hidden = true;
+  foot.append(resetAll, cancel, confirm, closeBtn);
   const appRoot = document.getElementById("app");
-  const close = (): void => {
+  const wasInert = appRoot?.hasAttribute("inert");
+
+  function close() {
+    if (closed || saving) return;
+    closed = true;
     overlay.remove();
-    appRoot?.removeAttribute("inert");
+    if (!wasInert) appRoot?.removeAttribute("inert");
     document.removeEventListener("keydown", onCapture, true);
     opts.onClose(changed);
-  };
+    if (previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true });
+  }
 
-  const apply = async (id: ActionId, accel: string | null): Promise<void> => {
-    let next: Partial<Record<ActionId, string>>;
-    try {
-      next = await opts.onSet(id, accel);
-    } catch {
-      errors[id] = "保存失败，请重试";
-      render();
+  function endConfirmation() {
+    if (!confirm.hidden) status.textContent = "";
+    resetAll.hidden = false;
+    confirm.hidden = cancel.hidden = true;
+  }
+
+  function setSaving(on: boolean) {
+    saving = on;
+    box.setAttribute("aria-busy", String(on));
+    closeBtn.disabled = resetAll.disabled = lookup.disabled = on;
+    rows.inert = on;
+    status.textContent = on ? "正在保存…" : "";
+  }
+
+  function conflict(self: Entry, accel: string): string {
+    const owner = entries.find(item => item !== self && binding(item) === accel);
+    return owner ? `已绑定给《${owner.title}》` : "";
+  }
+
+  async function apply(item: Entry, accel: string | null) {
+    if (saving) return;
+    endConfirmation();
+    recording = undefined;
+    listening = false;
+    const target = accel ?? original(item);
+    const message = target && conflict(item, target);
+    if (message) {
+      errors.set(item, message);
+      render(item);
       return;
     }
-    local = { ...next }; // re-sync with the live merge (conflicts may shift)
-    changed = true;
-    delete errors[id];
-    render();
-  };
-
-  const applyMacro = async (name: string, accel: string | null): Promise<void> => {
-    const key = `macro:${name}`;
-    let next: Record<string, string>;
+    setSaving(true);
+    let success = false;
     try {
-      next = (await opts.onMacroSet?.(name, accel)) ?? {};
+      if (item.id) local = { ...await opts.onSet(item.id, accel) };
+      else if (opts.onMacroSet) macroLocal = { ...await opts.onMacroSet(item.macro!, accel) };
+      else throw new Error("无法写入宏快捷键");
+      success = changed = true;
+      errors.delete(item);
     } catch {
-      errors[key] = "保存失败，请重试";
-      render();
-      return;
+      errors.set(item, "保存失败，请重试");
+    } finally {
+      setSaving(false);
     }
-    macroLocal = { ...next };
-    changed = true;
-    delete errors[key];
-    render();
-  };
+    if (success) status.textContent = item.title + " · " + (binding(item) || "未绑定");
+    render(item);
+  }
 
-  const render = (): void => {
-    rows.textContent = "";
-    for (const a of opts.actions) {
+  function render(focus?: Entry) {
+    lookup.setAttribute("aria-pressed", String(listening));
+    lookup.textContent = listening ? "请按键…" : "按键查找";
+    const tokens = search.value.trim().toLowerCase().split(/\s+/);
+    const visible = entries.filter(item => {
+      const accel = binding(item);
+      if (filter.value === "macro" && item.id || filter.value === "bound" && !accel ||
+          filter.value === "empty" && accel || filter.value === "changed" && accel === original(item)) return false;
+      if (exact) return accel === exact;
+      const text = [item.title, item.id, accel].join(" ").toLowerCase();
+      return tokens.every(token => text.includes(token));
+    });
+    count.textContent = `${visible.length} / ${entries.length}`;
+    const content = document.createDocumentFragment();
+    let next: HTMLButtonElement | undefined;
+    let macroHeading = false;
+    for (const item of visible) {
+      if (!item.id && !macroHeading) {
+        content.append(el("div", "keymap-section", "宏"));
+        macroHeading = true;
+      }
+      const accel = binding(item);
       const row = el("div", "keymap-row");
-      row.dataset.action = a.id;
-      const name = el("span", "keymap-name", a.title);
-      const accel = local[a.id] ?? "";
+      if (item.id) row.dataset.action = item.id;
+      else row.dataset.macro = item.macro!;
+      const name = el("span", "keymap-name", item.title);
       const acc = el("span", "keymap-accel", accel || "未绑定");
-      const err = el("span", "keymap-error", errors[a.id] ?? "");
-      const rec = el(
-        "button",
-        "keymap-record",
-        a.id === recording ? "录制中…（Esc 取消）" : "录制",
-      );
-      rec.addEventListener("click", () => {
-        recording = a.id;
-        delete errors[a.id];
-        render();
-      });
-      const clr = el("button", "keymap-clear", "清除");
-      clr.title = "解绑（仅能从命令面板触发）";
-      clr.addEventListener("click", () => void apply(a.id, ""));
-      const def = el("button", "keymap-default", "默认");
-      def.addEventListener("click", () => void apply(a.id, null));
-      row.append(name, acc, err, rec, clr, def);
-      rows.append(row);
-    }
-    if (opts.macros) {
-      rows.append(el("div", "keymap-section", "宏"));
-      if (opts.macros.length === 0) {
-        rows.append(el("div", "keymap-note", "还没有已保存的宏（先录制并保存一个宏）"));
+      if (item.id) name.title = item.id + " · 默认 " + (original(item) || "未绑定");
+      if (accel !== original(item)) row.classList.add("keymap-modified");
+      // Restored or hand-edited configuration may already shadow a macro.
+      const shadow = !item.id && accel && entries.find(other => other.id && binding(other) === accel);
+      const err = el("span", "keymap-error", errors.get(item) ?? (shadow ? "按键由《" + shadow.title + "》优先使用" : ""));
+      const rec = el("button", "keymap-record", recording === item ? "按键中…" : "录制");
+      rec.setAttribute("aria-label", "录制 " + item.title);
+      rec.setAttribute("aria-pressed", String(recording === item));
+      if (item === focus) next = rec;
+      rec.onclick = () => {
+        if (saving) return;
+        endConfirmation();
+        status.textContent = "";
+        listening = false;
+        recording = recording === item ? undefined : item;
+        errors.delete(item);
+        render(item);
+      };
+      const clear = el("button", "keymap-clear", "清除");
+      clear.setAttribute("aria-label", "清除 " + item.title);
+      clear.disabled = !accel;
+      clear.onclick = () => void apply(item, "");
+      row.append(name, acc, rec, clear);
+      if (item.id) {
+        const def = el("button", "keymap-default", "默认");
+        def.title = "恢复默认 " + (original(item) || "未绑定");
+        def.setAttribute("aria-label", "恢复默认 " + item.title);
+        def.onclick = () => void apply(item, null);
+        row.append(def);
       }
-      for (const m of opts.macros) {
-        const key = `macro:${m.name}`;
-        const row = el("div", "keymap-row");
-        row.dataset.macro = m.name;
-        const name = el("span", "keymap-name", `宏：${m.name}`);
-        const acc = el("span", "keymap-accel", macroLocal[m.name] || "未绑定");
-        const err = el("span", "keymap-error", errors[key] ?? "");
-        const rec = el(
-          "button",
-          "keymap-record",
-          key === recording ? "录制中…（Esc 取消）" : "录制",
-        );
-        rec.addEventListener("click", () => {
-          recording = key;
-          delete errors[key];
-          render();
-        });
-        const clr = el("button", "keymap-clear", "清除");
-        clr.title = "解绑";
-        clr.addEventListener("click", () => void applyMacro(m.name, ""));
-        row.append(name, acc, err, rec, clr);
-        rows.append(row);
-      }
+      if (err.textContent) row.append(err);
+      content.append(row);
     }
-    if (recording) {
-      const [kind, id] = recording.startsWith("macro:")
-        ? ["macro", recording.slice(6)]
-        : ["action", recording];
-      const sel = kind === "macro" ? `[data-macro="${id}"]` : `[data-action="${id}"]`;
-      rows.querySelector<HTMLButtonElement>(`${sel} .keymap-record`)?.focus();
+    if (!visible.length) {
+      const why = exact ? validate(exact) : undefined;
+      const empty = exact && filter.value === "all"
+        ? exact + (why && !why.ok ? " · " + why.reason : " 未分配给可设置的动作或宏")
+        : filter.value === "macro" && !opts.macros?.length ? "还没有已保存的宏" : "没有匹配项";
+      content.append(el("div", "keymap-empty", empty));
     }
-  };
+    rows.replaceChildren(content);
+    if (focus) (next ?? search).focus();
+  }
 
-  const onCapture = (e: KeyboardEvent): void => {
-    // IME composition keys (keyCode 229) must never close the modal or get
-    // recorded as a shortcut (Plan 39).
+  function refilter() {
+    endConfirmation();
+    recording = undefined;
+    listening = false;
+    if (!saving) status.textContent = "";
+    rows.scrollTop = 0;
+    render();
+  }
+
+  function onCapture(e: KeyboardEvent) {
     if (isIMEEvent(e)) return;
-    if (!recording) {
+    if (!recording && !listening) {
       if (e.key === "Escape") {
         e.preventDefault();
-        close();
+        e.stopPropagation();
+        if (saving) return;
+        if (!confirm.hidden) {
+          endConfirmation();
+          resetAll.focus();
+        } else if (search.value || filter.value !== "all") {
+          search.value = exact = "";
+          filter.value = "all";
+          refilter();
+          search.focus();
+        } else close();
+      } else if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        search.select();
+        search.focus();
+      } else if (e.key === "Enter" && e.target === search) {
+        e.preventDefault();
+        rows.querySelector<HTMLButtonElement>(".keymap-record")?.focus();
       }
       return;
     }
     e.preventDefault();
     e.stopPropagation();
+    if (e.repeat) return;
     if (e.key === "Escape") {
-      recording = null;
-      render();
+      const item = recording;
+      recording = undefined;
+      listening = false;
+      if (item) errors.delete(item);
+      render(item);
       return;
     }
     const accel = eventToAccel(e);
-    if (!accel) return; // modifier-only: keep waiting
-    const self = recording;
+    if (!accel) return;
+    if (listening) {
+      search.value = exact = accel;
+      filter.value = "all";
+      refilter();
+      search.focus();
+      search.select();
+      return;
+    }
+    const item = recording!;
     const ok = validate(accel);
-    if (!ok.ok) {
-      errors[self] = ok.reason;
-      render();
-      return;
-    }
-    // Dup check spans BOTH tables: an action row may collide with a macro
-    // binding and vice versa (Plan 41).
-    const isMacroRow = self.startsWith("macro:");
-    const macroName = isMacroRow ? self.slice(6) : "";
-    const actionOwner = Object.entries(local).find(([id, a]) => a === accel && id !== self)?.[0];
-    const macroOwner = conflictMacro(accel, macroLocal, macroName);
-    let conflictTitle: string | null = null;
-    if (isMacroRow && actionOwner) conflictTitle = titleOf(actionOwner);
-    else if (isMacroRow && macroOwner) conflictTitle = `宏 ${macroOwner}`;
-    else if (!isMacroRow && actionOwner) conflictTitle = titleOf(actionOwner);
-    else if (!isMacroRow && macroOwner) conflictTitle = `宏 ${macroOwner}`;
-    if (conflictTitle) {
-      errors[self] = `已绑定给《${conflictTitle}》`;
-      render();
-      return;
-    }
-    recording = null;
-    if (isMacroRow) void applyMacro(macroName, accel);
-    else void apply(self as ActionId, accel);
+    const error = ok.ok ? conflict(item, accel) : ok.reason;
+    if (error) {
+      errors.set(item, error);
+      render(item);
+    } else void apply(item, accel);
+  }
+
+  search.oninput = () => { exact = ""; refilter(); };
+  filter.onchange = refilter;
+  search.onfocus = filter.onfocus = () => { if (listening || recording) refilter(); };
+  lookup.onclick = () => {
+    endConfirmation();
+    recording = undefined;
+    status.textContent = "";
+    listening = !listening;
+    render();
   };
-
-  const resetAll = el("button", "keymap-reset-all", "全部恢复默认");
-  resetAll.addEventListener("click", () => {
-    void (async () => {
-      try {
-        local = { ...(await opts.onResetAll()) };
-      } catch {
-        status.textContent = "恢复默认失败，请重试";
-        return;
-      }
-      for (const k of Object.keys(errors)) delete errors[k as ActionId];
+  resetAll.onclick = () => {
+    recording = undefined;
+    listening = false;
+    render();
+    status.textContent = "恢复所有动作的默认键，包括未显示的动作。保留宏绑定，同键时动作优先。";
+    resetAll.hidden = true;
+    confirm.hidden = cancel.hidden = false;
+    cancel.focus();
+  };
+  cancel.onclick = () => { endConfirmation(); resetAll.focus(); };
+  confirm.onclick = async () => {
+    if (saving || confirm.hidden) return;
+    endConfirmation();
+    setSaving(true);
+    let result = "恢复默认失败，请重试";
+    try {
+      local = { ...await opts.onResetAll() };
+      errors.clear();
       changed = true;
-      status.textContent = "";
+      result = "已恢复所有动作的默认快捷键";
+    } catch {
+      // Keep displaying the previous bindings if the configuration write fails.
+    } finally {
+      setSaving(false);
+      status.textContent = result;
       render();
-    })();
-  });
-  const closeBtn = el("button", "keymap-close", "关闭");
-  closeBtn.addEventListener("click", () => close());
-  foot.append(resetAll, closeBtn);
-
-  overlay.addEventListener("mousedown", (e) => {
-    if (e.target === overlay) close();
-  });
-
-  box.append(title, note, rows, status, foot);
+      resetAll.focus();
+    }
+  };
+  closeBtn.onclick = close;
+  overlay.onmousedown = e => { if (e.target === overlay) close(); };
+  box.append(title, tools, note, rows, status, foot);
   overlay.append(box);
   document.body.append(overlay);
-  appRoot?.setAttribute("inert", ""); // keep focus/typing out of the app behind
+  appRoot?.setAttribute("inert", "");
   document.addEventListener("keydown", onCapture, true);
   render();
-  closeBtn.focus();
+  search.focus();
 }

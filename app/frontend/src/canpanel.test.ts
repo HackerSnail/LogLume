@@ -89,6 +89,32 @@ function setup() {
 }
 
 describe("CAN frames and statistics", () => {
+  it("waits for a just-opened dock to index the active filter and skips superseded requests", async () => {
+    const { panel } = setup();
+    try {
+      const pending = panel.openTrace();
+      panel.setFilter({ idFrom: 0x102 });
+      await pending;
+      expect(document.querySelector(".can-trace")).toBeNull();
+      panel.setFilter({ idTo: 0x101 });
+      await panel.openTrace();
+      await vi.waitFor(() => expect(document.querySelector(".can-trace .tr-count")?.textContent).toBe("有效 2 / 2"));
+    } finally { panel.destroy(); }
+  });
+
+  it("explains when an active filter leaves a command with no group to plot", async () => {
+    const onError = vi.fn(), store = new FrameStore();
+    store.push([frame(1)]);
+    const panel = new CanPanel(document.createElement("div"), { onError, onRowActivate: vi.fn() });
+    try {
+      panel.attachStore(store);
+      panel.setFilter({ channel: 3 });
+      await panel.openTrace();
+      expect(onError).toHaveBeenCalledWith(expect.stringContaining("筛选"));
+      expect(document.querySelector(".can-trace")).toBeNull();
+    } finally { panel.destroy(); }
+  });
+
   it("opens a filtered group snapshot from statistics and reveals the chosen original row", async () => {
     const { panel, host, button, store, opts } = setup();
     button("ID 统计").click();

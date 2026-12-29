@@ -648,6 +648,7 @@ function industrialRows(): MenuRow[] {
       run: () => toggleCanDock(),
     },
     { label: "CAN 正则试跑与规则…", run: () => void editCanPattern() },
+    { label: "CAN 趋势图…", run: openCurrentTrace },
     { label: "CAN 周期检查…", hint: "日志 / BLF", run: () => void openTiming() },
     { label: "打开 BLF…", run: () => void openBlfFile() },
     { label: "导入 DBC…", run: () => void importDbc() },
@@ -2640,6 +2641,14 @@ function toggleCanDock(): void {
   }
 }
 
+function openCurrentTrace(): void {
+  const store = blfView?.store ?? canStores.get(tabs.active()?.info.docId ?? -1);
+  if (!store?.length) return toastMsg("请先解析 CAN 报文或打开 BLF，收到报文后再查看趋势图");
+  if (!canDockVisible) toggleCanDock();
+  if (canFields && !canFields.commit(true)) return toastMsg("请先修正报文筛选条件");
+  void canPanel?.openTrace();
+}
+
 /** Create the shared panel on first use, wiring row-activate → source jump. */
 function ensurePanel(): void {
   if (canPanel || !canHostEl) return;
@@ -4197,10 +4206,7 @@ async function getStartPage(): Promise<import("./startpage").StartPage> {
     startPage = new StartPage({
       icon,
       shortcut: id => keymapState.bindings[id as ActionId] ?? "",
-      run: id => {
-        if (id === "csv-view") void openTable();
-        else ACTION_DEFS.find(action => action.id === id)?.run();
-      },
+      run: id => ACTION_DEFS.find(action => action.id === id)?.run(),
       open: async item => {
         if (item.docId !== undefined && tabs.get(item.docId)) {
           tabs.activate(item.docId);
@@ -5547,6 +5553,14 @@ const ACTION_DEFS: ActionDef[] = [
   { id: "sidebar", title: "显示 / 隐藏侧栏", run: () => toggleSidebar() },
   { id: "inspector", title: "显示 / 隐藏文档信息栏", run: () => toggleInspector() },
   { id: "can-regex", title: "CAN 正则试跑与规则…", run: () => void editCanPattern() },
+  { id: "open-blf", title: "打开 BLF…", run: () => void openBlfFile() },
+  { id: "open-mf4", title: "打开 MF4 测量数据…", run: () => void openMf4File() },
+  { id: "viewer", title: "查看文档（XLSX / XLSM / DOCX / PDF / PPTX）…", run: () => void openViewerFile() },
+  { id: "can-trace", title: "CAN 趋势图（选中报文或首个可见组）…", run: openCurrentTrace },
+  { id: "can-export-csv", title: "导出报文 CSV…", run: () => void onCanExport("csv") },
+  { id: "can-export-jsonl", title: "导出报文 JSONL…", run: () => void onCanExport("jsonl") },
+  { id: "csv-view", title: "分隔符表格（CSV/TSV）…", run: () => void openTable() },
+  { id: "issue-summary", title: "离线错误汇总（告警 / 错误 / 致命）…", run: () => void openIssues() },
   { id: "can-timing", title: "CAN 周期检查（日志 / BLF）…", run: () => void openTiming() },
   { id: "can-panel", title: "报文面板：显示 / 隐藏", run: () => toggleCanDock() },
   { id: "parser-panel", title: "日志和插件解析为表格：JSONL / 键值对 / 时间与级别 / 正则", run: () => toggleParserDock() },
@@ -5786,12 +5800,6 @@ function buildCommands(): Command[] {
     ...bound,
     { id: "reload-current", title: "从磁盘重新加载当前文件", run: reloadActive },
     { id: "recent-clear", title: "清除最近文件记录", run: () => void clearRecentList() },
-    {
-      id: "csv-view",
-      title: "分隔符表格（CSV/TSV）…",
-      run: () => void openTable(),
-    },
-    { id: "issue-summary", title: "离线错误汇总（告警 / 错误 / 致命）…", run: () => void openIssues() },
     { id: "keymap", title: "快捷键设置…", run: () => openKeymapSettings() },
     { id: "ai-panel", title: "AI 助手（打开 / 聚焦）", run: () => showAiPanel() },
     { id: "ai-explain", title: "AI：解释选中日志行", run: () => void runAiScenario("explain") },
@@ -5967,7 +5975,6 @@ function buildCommands(): Command[] {
         if (h) toastMsg(h.setMinimap(!h.isMinimap()) ? "概览条：开" : "概览条：关");
       },
     },
-    { id: "mf4", title: "测量数据…", run: () => void openMf4File() },
     { id: "theme-light", title: "主题：浅色", run: () => theme.set("light") },
     { id: "theme-dark", title: "主题：暗黑", run: () => theme.set("dark") },
     { id: "theme-vampire", title: "主题：吸血鬼 (Dracula)", run: () => theme.set("vampire") },
@@ -6097,7 +6104,7 @@ void listen<string[]>("second-instance-open", (e) => {
 void listen<string>("menu://action", (e) => runMenuAction(e.payload));
 
 function runMenuAction(raw: string): void {
-  if (document.querySelector(".modal-3way") || ((ocrReview || scriptModalOpen || document.querySelector("dialog[open]")) && raw !== "menu:quit")) return;
+  if (document.querySelector(".modal-3way") || ((ocrReview || scriptModalOpen || keymapModalOpen || aiModalOpen || document.querySelector("dialog[open]")) && raw !== "menu:quit")) return;
   const id = raw.replace(/^menu:/, "");
   const def = ACTION_DEFS.find((d) => d.id === id);
   if (def) {
@@ -6107,15 +6114,6 @@ function runMenuAction(raw: string): void {
   switch (id) {
     case "quit":
       winAction("close");
-      break;
-    case "open-mf4":
-      void openMf4File();
-      break;
-    case "open-blf":
-      void openBlfFile();
-      break;
-    case "viewer":
-      void openViewerFile();
       break;
     case "recent-clear":
       void clearRecentList();
@@ -6131,18 +6129,6 @@ function runMenuAction(raw: string): void {
       break;
     case "font-reset":
       activeEditor()?.fontReset();
-      break;
-    case "can-export-csv":
-      void onCanExport("csv");
-      break;
-    case "can-export-jsonl":
-      void onCanExport("jsonl");
-      break;
-    case "table-panel":
-      void openTable();
-      break;
-    case "issue-panel":
-      void openIssues();
       break;
     case "script":
       openScriptManager();

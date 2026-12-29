@@ -3,9 +3,9 @@
 //! UI runs the matching action, so all behavior stays in `main.ts` and this
 //! file only describes the structure (spec: thin IPC shell).
 
-use tauri::menu::{Menu, MenuItem, MenuItemBuilder};
 #[cfg(target_os = "macos")]
 use tauri::menu::{AboutMetadata, SubmenuBuilder};
+use tauri::menu::{Menu, MenuItem, MenuItemBuilder};
 use tauri::{AppHandle, Runtime};
 
 /// Menu item with an optional accelerator, bound to a `menu:`-prefixed id.
@@ -52,7 +52,12 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let file = SubmenuBuilder::new(app, "文件")
         .item(&mi(app, "menu:new", "新建文档", Some("CmdOrCtrl+N"))?)
         .item(&mi(app, "menu:open", "打开文件…", Some("CmdOrCtrl+O"))?)
-        .item(&mi(app, "menu:quick-open", "快速打开…", Some("CmdOrCtrl+P"))?)
+        .item(&mi(
+            app,
+            "menu:quick-open",
+            "快速打开…",
+            Some("CmdOrCtrl+P"),
+        )?)
         .item(&mi(app, "menu:open-mf4", "打开 MF4 测量数据…", None)?)
         .item(&mi(app, "menu:open-blf", "打开 BLF 报文记录…", None)?)
         .item(&mi(app, "menu:viewer", "打开文档查看器…", None)?)
@@ -66,10 +71,20 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
             Some("CmdOrCtrl+Shift+S"),
         )?)
         .separator()
-        .item(&mi(app, "menu:save-all", "全部保存", Some("CmdOrCtrl+Alt+S"))?)
+        .item(&mi(
+            app,
+            "menu:save-all",
+            "全部保存",
+            Some("CmdOrCtrl+Alt+S"),
+        )?)
         .separator()
         .item(&mi(app, "menu:close", "关闭当前文档", Some("CmdOrCtrl+W"))?)
-        .item(&mi(app, "menu:reopen", "重新打开关闭的标签", Some("CmdOrCtrl+Shift+T"))?)
+        .item(&mi(
+            app,
+            "menu:reopen",
+            "重新打开关闭的标签",
+            Some("CmdOrCtrl+Shift+T"),
+        )?)
         .separator()
         .item(&mi(app, "menu:recent-clear", "清除最近文件记录", None)?)
         .build()?;
@@ -114,11 +129,26 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         .item(&mi(app, "menu:bookmark-prev", "上一条书签", None)?)
         .item(&mi(app, "menu:bookmark-clear", "清除当前文档书签", None)?)
         .separator()
-        .item(&mi(app, "menu:replace-preview", "查找并替换（预览）…", None)?)
+        .item(&mi(
+            app,
+            "menu:replace-preview",
+            "查找并替换（预览）…",
+            None,
+        )?)
         .item(&mi(app, "menu:compare", "文件对比…", None)?)
-        .item(&mi(app, "menu:fif", "在文件中查找…", Some("CmdOrCtrl+Shift+H"))?)
+        .item(&mi(
+            app,
+            "menu:fif",
+            "在文件中查找…",
+            Some("CmdOrCtrl+Shift+H"),
+        )?)
         .item(&mi(app, "menu:fif-next", "下一处目录查找结果", Some("F4"))?)
-        .item(&mi(app, "menu:fif-prev", "上一处目录查找结果", Some("Shift+F4"))?)
+        .item(&mi(
+            app,
+            "menu:fif-prev",
+            "上一处目录查找结果",
+            Some("Shift+F4"),
+        )?)
         .separator()
         .item(&mi(app, "menu:wrap", "切换自动换行", None)?)
         .item(&mi(app, "menu:font-in", "放大字体", None)?)
@@ -134,6 +164,7 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     // 数据: CAN dock / DBC / CAN export / parser dock / scripts.
     let data = SubmenuBuilder::new(app, "数据")
         .item(&mi(app, "menu:can-panel", "报文面板：显示 / 隐藏", None)?)
+        .item(&mi(app, "menu:can-trace", "CAN 趋势图…", None)?)
         .item(&mi(app, "menu:can-timing", "CAN 周期检查…", None)?)
         .item(&mi(app, "menu:can-regex", "CAN 正则试跑与规则…", None)?)
         .item(&mi(app, "menu:can-import", "导入 DBC…", None)?)
@@ -144,9 +175,14 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         .item(&mi(app, "menu:can-export-csv", "导出报文 CSV…", None)?)
         .item(&mi(app, "menu:can-export-jsonl", "导出报文 JSONL…", None)?)
         .separator()
-        .item(&mi(app, "menu:table-panel", "分隔符表格…", None)?)
-        .item(&mi(app, "menu:issue-panel", "离线错误汇总…", None)?)
-        .item(&mi(app, "menu:parser-panel", "日志和插件解析为表格…", None)?)
+        .item(&mi(app, "menu:csv-view", "分隔符表格…", None)?)
+        .item(&mi(app, "menu:issue-summary", "离线错误汇总…", None)?)
+        .item(&mi(
+            app,
+            "menu:parser-panel",
+            "日志和插件解析为表格…",
+            None,
+        )?)
         .item(&mi(app, "menu:regex-table", "自定义正则解析为表格…", None)?)
         .item(&mi(app, "menu:script", "脚本管理器…", None)?)
         .build()?;
@@ -155,7 +191,12 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let settings = SubmenuBuilder::new(app, "设置")
         .item(&mi(app, "menu:theme-light", "主题：浅色", None)?)
         .item(&mi(app, "menu:theme-dark", "主题：暗黑", None)?)
-        .item(&mi(app, "menu:theme-vampire", "主题：吸血鬼 (Dracula)", None)?)
+        .item(&mi(
+            app,
+            "menu:theme-vampire",
+            "主题：吸血鬼 (Dracula)",
+            None,
+        )?)
         .item(&mi(app, "menu:theme-auto", "主题：跟随系统", None)?)
         .separator()
         .item(&mi(app, "menu:keymap", "快捷键设置…", None)?)
