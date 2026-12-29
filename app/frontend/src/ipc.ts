@@ -2187,7 +2187,17 @@ export function gitConflicts(root: string): Promise<GitConflictInfo[]> {
   return call<GitConflictInfo[]>("git_conflicts", { root });
 }
 
+export interface GitWorkFile {
+  absolute: string;
+  marker_line: number | null;
+}
+
+export function gitWorktreeFile(root: string, path: string): Promise<GitWorkFile> {
+  return call<GitWorkFile>("git_worktree_file", { root, path });
+}
+
 export type GitConflictSide = "ours" | "theirs";
+export type GitResolution = GitConflictSide | "worktree";
 
 export interface GitConflictPlan {
   revision: string;
@@ -2197,14 +2207,16 @@ export interface GitConflictPlan {
   target_bytes: number | null;
 }
 
-export function gitConflictPlan(root: string, path: string, side: GitConflictSide): Promise<GitConflictPlan> {
-  return call<GitConflictPlan>("git_conflict_plan", { root, path, side });
+export function gitConflictPlan(
+  root: string, path: string, side: GitResolution, dirtyDocs: number[],
+): Promise<GitConflictPlan> {
+  return call<GitConflictPlan>("git_conflict_plan", { root, path, side, dirtyDocs });
 }
 
 export function gitResolveConflict(
-  root: string, path: string, side: GitConflictSide, confirmed: boolean, revision: string,
+  root: string, path: string, side: GitResolution, confirmed: boolean, revision: string, dirtyDocs: number[],
 ): Promise<void> {
-  return call<void>("git_resolve_conflict", { root, path, side, confirmed, revision });
+  return call<void>("git_resolve_conflict", { root, path, side, confirmed, revision, dirtyDocs });
 }
 
 // ---- launch args / single instance (Plan 43) -----------------------------------

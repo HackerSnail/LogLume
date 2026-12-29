@@ -226,6 +226,7 @@ pub fn run() {
             commands::git_merge_commit,
             commands::git_merge_abort,
             commands::git_conflicts,
+            commands::git_worktree_file,
             commands::git_conflict_plan,
             commands::git_resolve_conflict,
             fif::fif_run,

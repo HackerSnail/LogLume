@@ -9,6 +9,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 
 mod conflicts;
+mod markers;
 pub(super) use conflicts::stages as conflict_stages;
 pub use conflicts::{git_conflict_plan, git_resolve_conflict, GitConflictPlan};
 
@@ -59,6 +60,46 @@ pub(super) fn work_file(repo: &Repository, path: &Path) -> Result<Option<fs::Met
         }
     }
     Err("[git]需要仓库内的文件路径".into())
+}
+
+pub fn git_worktree_path(root: &Path, rel: &str) -> Result<PathBuf, String> {
+    let repo = open_repo(root)?;
+    let path = safe_rel(rel)?;
+    work_file(&repo, path)?;
+    Ok(workdir(&repo)?.join(path))
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct GitWorkFile {
+    pub absolute: String,
+    pub marker_line: Option<u64>,
+}
+
+/// Opening a symlink in the editor could point outside the worktree.
+pub fn git_worktree_file(root: &Path, rel: &str) -> Result<GitWorkFile, String> {
+    let repo = open_repo(root)?;
+    let path = safe_rel(rel)?;
+    let disk = work_file(&repo, path)?.ok_or("[git]磁盘上没有此文件，请刷新或选择已有版本")?;
+    if disk.is_symlink() || !disk.is_file() {
+        return Err("[git]只能打开工作区内的普通文件".into());
+    }
+    let index = index(&repo)?;
+    let conflict = (1..=3).any(|stage| index.get_path(path, stage).is_some());
+    let marker_line = if conflict {
+        conflict_stages(&index, path)?;
+        markers::first(&repo, path)?
+    } else {
+        None
+    };
+    let absolute = workdir(&repo)?
+        .join(path)
+        .into_os_string()
+        .into_string()
+        .map_err(|_| "[git]文件路径无法无损转换为 UTF-8")?;
+    Ok(GitWorkFile {
+        absolute,
+        marker_line,
+    })
 }
 
 fn literal_entry(index: &Index, path: &Path) -> Result<Option<IndexEntry>, String> {

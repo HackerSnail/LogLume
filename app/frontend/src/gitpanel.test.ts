@@ -32,8 +32,9 @@ const stagePath = vi.fn<(root: string, path: string) => Promise<void>>();
 const unstagePath = vi.fn<(root: string, path: string) => Promise<void>>();
 const discardPlan = vi.fn<(root: string, path: string, workingOnly: boolean) => Promise<GitDiscardPlan>>();
 const discardPath = vi.fn<(root: string, path: string, confirmed: boolean, workingOnly: boolean, revision: string) => Promise<void>>();
-const conflictPlan = vi.fn<(root: string, path: string, side: string) => Promise<GitConflictPlan>>();
-const resolveConflict = vi.fn<(root: string, path: string, side: string, confirmed: boolean, revision: string) => Promise<void>>();
+const worktreeFile = vi.fn<(root: string, path: string) => Promise<{ absolute: string; marker_line: number | null }>>();
+const conflictPlan = vi.fn<(root: string, path: string, side: string, dirty: number[]) => Promise<GitConflictPlan>>();
+const resolveConflict = vi.fn<(root: string, path: string, side: string, confirmed: boolean, revision: string, dirty: number[]) => Promise<void>>();
 const fetchRemote = vi.fn<(root: string) => Promise<string>>();
 const pullRemote = vi.fn<(root: string) => Promise<{ status: string; message: string }>>();
 const pushRemote = vi.fn<(root: string, setUpstream?: boolean) => Promise<string>>();
@@ -83,6 +84,7 @@ vi.mock("./ipc", () => ({
   gitUnstagePath: (r: string, p: string) => unstagePath(r, p),
   gitDiscardPlan: (...args: Parameters<typeof discardPlan>) => discardPlan(...args),
   gitDiscardPath: (...args: Parameters<typeof discardPath>) => discardPath(...args),
+  gitWorktreeFile: (...args: Parameters<typeof worktreeFile>) => worktreeFile(...args),
   gitConflictPlan: (...args: Parameters<typeof conflictPlan>) => conflictPlan(...args),
   gitResolveConflict: (...args: Parameters<typeof resolveConflict>) => resolveConflict(...args),
   gitFetch: (r: string) => fetchRemote(r),
@@ -132,13 +134,13 @@ function commit(id: string, summary: string, parents: string[] = []): GitCommit 
   };
 }
 
-function mount(path = "/repo/a.log"): { box: HTMLElement; toast: ReturnType<typeof vi.fn>; error: ReturnType<typeof vi.fn> } {
+function mount(path = "/repo/a.log", hooks: Partial<import("./gitpanel").GitPanelHooks> = {}): { box: HTMLElement; toast: ReturnType<typeof vi.fn>; error: ReturnType<typeof vi.fn> } {
   const box = document.createElement("div");
   box.id = "insp-git";
   document.body.append(box);
   const toast = vi.fn();
   const error = vi.fn();
-  mountGitPanel(box, path, { toast, error });
+  mountGitPanel(box, path, { toast, error, ...hooks });
   return { box, toast, error };
 }
 
@@ -733,7 +735,7 @@ describe("Git panel parity", () => {
     remove.click();
     await settle();
     expect(ask.mock.calls[0][0]).toContain("删除磁盘文件");
-    expect(resolveConflict).toHaveBeenCalledWith("/repo/", "edit.log", "theirs", true, "remove");
+    expect(resolveConflict).toHaveBeenCalledWith("/repo/", "edit.log", "theirs", true, "remove", []);
   });
 
   it("offers only refresh for a stale conflict preview and cancels if closed during review", async () => {
@@ -766,6 +768,59 @@ describe("Git panel parity", () => {
     expect(resolveConflict).not.toHaveBeenCalled();
   });
 
+  it("opens the first marker and checks dirty tabs again before staging the saved merge", async () => {
+    probe.mockResolvedValue(repoInfo());
+    log.mockResolvedValue([]);
+    status.mockResolvedValue([change("manual.txt", "conflicted")]);
+    diffFile.mockResolvedValue({ patch: "patch", notice: null, index_revision: "index" });
+    worktreeFile.mockResolvedValueOnce({ absolute: "/repo/manual.txt", marker_line: 74 });
+    const openFile = vi.fn(async () => {});
+    const dirtyDocs = vi.fn().mockReturnValueOnce([4, 9]).mockReturnValue([11]);
+    const { box, toast } = mount("/repo/main", { openFile, dirtyDocs });
+    await settle();
+    box.querySelector<HTMLButtonElement>(".git-path")!.click();
+    await settle();
+    const [open, done] = box.querySelectorAll<HTMLButtonElement>(".git-conflict-manual button");
+    open.click();
+    await settle();
+    expect(worktreeFile).toHaveBeenCalledWith("/repo/", "manual.txt");
+    expect(openFile).toHaveBeenCalledWith("/repo/manual.txt", 74);
+    conflictPlan.mockResolvedValueOnce({ revision: "save", index_revision: "index", bytes: 0, target_id: null, target_bytes: null });
+    done.click();
+    await settle();
+    expect(conflictPlan).toHaveBeenCalledWith("/repo/", "manual.txt", "worktree", [4, 9]);
+    expect(ask.mock.calls[0][0]).toContain("已保存的磁盘内容");
+    expect(ask.mock.calls[0][1]).toMatchObject({ okLabel: "暂存并标记已解决" });
+    expect(resolveConflict).toHaveBeenCalledWith("/repo/", "manual.txt", "worktree", true, "save", [11]);
+    expect(toast).toHaveBeenCalledWith("已暂存手工合并结果：manual.txt");
+  });
+
+  it("stops on markers or unsaved files and explicitly confirms a manual deletion", async () => {
+    probe.mockResolvedValue(repoInfo());
+    log.mockResolvedValue([]);
+    status.mockResolvedValue([change("ours", "conflicted")]);
+    conflictPlan.mockRejectedValueOnce(new FakeIpcError("第 2 行仍有冲突标记", "git_conflict"))
+      .mockRejectedValueOnce(new FakeIpcError("未保存", "git_dirty"))
+      .mockResolvedValueOnce({ revision: "gone", index_revision: "index", bytes: null, target_id: null, target_bytes: null });
+    const { box, error } = mount();
+    await settle();
+    const choose = () => {
+      box.querySelector<HTMLElement>(".git-item")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true }));
+      [...document.querySelectorAll<HTMLButtonElement>(".ctx-menu-item")].find(item => item.textContent?.includes("手工合并"))!.click();
+    };
+    choose();
+    await settle();
+    choose();
+    await settle();
+    expect(error).toHaveBeenCalledTimes(2);
+    expect(ask).not.toHaveBeenCalled();
+    expect(resolveConflict).not.toHaveBeenCalled();
+    choose();
+    await settle();
+    expect(ask.mock.calls[0][1]).toMatchObject({ okLabel: "确认保留删除" });
+    expect(resolveConflict).toHaveBeenCalledWith("/repo/", "ours", "worktree", true, "gone", []);
+  });
+
   it("resolves by confirmed blob ID and treats zero-byte files as replacements", async () => {
     probe.mockResolvedValue(repoInfo());
     log.mockResolvedValue([]);
@@ -778,11 +833,11 @@ describe("Git panel parity", () => {
     button.click();
     await settle();
     expect(conflictPlan).toHaveBeenCalledOnce();
-    expect(conflictPlan).toHaveBeenCalledWith("/repo/", "a", "theirs");
+    expect(conflictPlan).toHaveBeenCalledWith("/repo/", "a", "theirs", []);
     expect(ask.mock.calls[0][0]).toContain("a1234567（0 字节）");
     expect(ask.mock.calls[0][0]).toContain("覆盖磁盘文件");
     expect(ask.mock.calls[0][1]).toMatchObject({ kind: "warning", okLabel: "采用对方版本" });
-    expect(resolveConflict).toHaveBeenCalledWith("/repo/", "a", "theirs", true, "checked");
+    expect(resolveConflict).toHaveBeenCalledWith("/repo/", "a", "theirs", true, "checked", []);
     expect(toast).toHaveBeenCalledWith("已用对方版本解决：a");
   });
 
@@ -808,7 +863,7 @@ describe("Git panel parity", () => {
     await settle();
     expect(ask.mock.calls[1][0]).toContain("将保留删除状态");
     expect(ask.mock.calls[1][1]).toMatchObject({ okLabel: "确认保留删除" });
-    expect(resolveConflict).toHaveBeenCalledWith("/repo/", "gone.txt", "ours", true, "remove");
+    expect(resolveConflict).toHaveBeenCalledWith("/repo/", "gone.txt", "ours", true, "remove", []);
   });
 
   it("rejects stale conflict rows before showing a dialog and after switching tabs", async () => {

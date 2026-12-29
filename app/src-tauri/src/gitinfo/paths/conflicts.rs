@@ -54,7 +54,8 @@ fn inspect(repo: &Repository, path: &Path, side: &str) -> Result<Review, String>
     let entry = match side {
         "ours" => &conflict.our,
         "theirs" => &conflict.their,
-        _ => return Err("[git]请选择 ours 或 theirs".into()),
+        "worktree" => &None,
+        _ => return Err("[git]请选择本地、对方或已保存的手工合并结果".into()),
     };
     guard_file_slot(&index, path)?;
     let target = entry.as_ref().map(|e| clean_entry(path, e.id, e.mode));
@@ -73,6 +74,18 @@ fn inspect(repo: &Repository, path: &Path, side: &str) -> Result<Review, String>
     };
     let index_revision = super::super::changes::revision(repo, &index)?;
     let disk = work_file(repo, path)?;
+    if side == "worktree" {
+        if let Some(meta) = &disk {
+            if meta.is_symlink() || !meta.is_file() {
+                return Err("[git]手工合并结果必须是普通文件".into());
+            }
+            if let Some(line) = super::markers::first(repo, path)? {
+                return Err(format!(
+                    "[git_conflict]第 {line} 行仍有冲突标记，请打开文件并编辑保存"
+                ));
+            }
+        }
+    }
     let mut stamp = DefaultHasher::new();
     repo.path().hash(&mut stamp);
     path.hash(&mut stamp);
@@ -143,6 +156,30 @@ pub fn git_resolve_conflict(
         state.disk_stamp,
         CHANGED,
     )?;
+    if side == "worktree" {
+        // Keep the user's file (including line endings and hard links)
+        // untouched. add_path applies Git's clean filters and records REUC.
+        if state.plan.bytes.is_some() {
+            index
+                .add_path(path)
+                .map_err(|e| format!("[git]暂存手工合并结果失败：{e}"))?;
+        } else {
+            index
+                .remove_path(path)
+                .map_err(|e| format!("[git]暂存手工删除失败：{e}"))?;
+        }
+        // add_path may have taken time. Use a separate repository so the
+        // check sees the on-disk stages, not the in-memory resolved index.
+        let fresh = open_repo(root)?;
+        recheck(
+            &fresh,
+            path,
+            &state.plan.index_revision,
+            state.disk_stamp,
+            CHANGED,
+        )?;
+        return write(&mut index);
+    }
     // remove_path keeps the former conflict entries in Git's resolve-undo
     // extension. Add the chosen blob verbatim, without re-filtering it.
     index

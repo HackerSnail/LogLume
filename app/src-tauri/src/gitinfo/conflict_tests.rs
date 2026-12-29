@@ -359,3 +359,87 @@ fn multiple_hunks_and_missing_newline_are_visible_once_each() {
         diff.patch
     );
 }
+
+#[test]
+fn stage_manual_result_without_rewriting_or_breaking_links() {
+    let d = conflicted();
+    let dir = d.path();
+    let name = "工位/a[1].log";
+    let full = dir.join(name);
+    fs::write(dir.join(".gitattributes"), "*.log text eol=crlf\n").unwrap();
+    fs::write(&full, b"ours\r\ntheirs\r\n").unwrap();
+    fs::hard_link(&full, dir.join("copy")).unwrap();
+    let before = super::git_worktree_file(dir, name).unwrap();
+    assert_eq!(before.marker_line, None);
+    assert!(same_file::is_same_file(&before.absolute, &full).unwrap());
+    let plan = super::git_conflict_plan(dir, name, "worktree").unwrap();
+    assert_eq!(plan.bytes, Some(14));
+    assert!(git_resolve_conflict(dir, name, "theirs", true, &plan.revision).is_err());
+    git_resolve_conflict(dir, name, "worktree", true, &plan.revision).unwrap();
+    assert_eq!(staged(dir, name).unwrap(), b"ours\ntheirs\n");
+    assert!(same_file::is_same_file(&full, dir.join("copy")).unwrap());
+    assert_eq!(fs::read(&full).unwrap(), b"ours\r\ntheirs\r\n");
+    assert_eq!(git_conflicts(dir).unwrap().len(), 4);
+    assert_eq!(staged(dir, "keep").unwrap(), b"other staged work\n");
+    assert!(resolve(dir, name, "worktree").is_err());
+}
+
+#[test]
+fn manual_deletion_is_explicit_and_refuses_a_recreated_file() {
+    let d = conflicted();
+    let dir = d.path();
+    let name = "both-added";
+    let full = dir.join(name);
+    fs::remove_file(&full).unwrap();
+    assert!(super::git_worktree_file(dir, name).is_err());
+    let review = super::git_conflict_plan(dir, name, "worktree").unwrap();
+    assert_eq!(review.bytes, None);
+    fs::write(&full, b"newer").unwrap();
+    assert!(git_resolve_conflict(dir, name, "worktree", true, &review.revision).is_err());
+    assert_eq!(fs::read(&full).unwrap(), b"newer");
+    fs::remove_file(&full).unwrap();
+    resolve(dir, name, "worktree").unwrap();
+    assert!(staged(dir, name).is_none());
+    assert!(!full.exists());
+    assert_eq!(git_conflicts(dir).unwrap().len(), 4);
+}
+
+#[test]
+fn unresolved_markers_block_manual_staging_and_open_at_the_first_marker() {
+    let d = conflicted();
+    let dir = d.path();
+    let name = "工位/a[1].log";
+    let full = dir.join(name);
+    let plan = super::git_conflict_plan(dir, name, "worktree").unwrap();
+    fs::write(dir.join(".gitattributes"), "*.log conflict-marker-size=9\n").unwrap();
+    fs::write(
+        &full,
+        "ok\r\nmore\r\n<<<<<<<<< HEAD\r\nours\r\n=========\r\ntheirs\r\n>>>>>>>>> side",
+    )
+    .unwrap();
+    let target = super::git_worktree_file(dir, name).unwrap();
+    assert_eq!(target.marker_line, Some(3));
+    let error = super::git_conflict_plan(dir, name, "worktree").unwrap_err();
+    assert!(error.contains("第 3 行"), "{error}");
+    assert!(git_resolve_conflict(dir, name, "worktree", true, &plan.revision).is_err());
+    assert_eq!(git_conflicts(dir).unwrap().len(), 5);
+    assert!(super::git_conflict_plan(dir, name, "ours").is_ok());
+    fs::write(&full, b"combined\n").unwrap();
+    resolve(dir, name, "worktree").unwrap();
+    assert_eq!(staged(dir, name).unwrap(), b"combined\n");
+    for invalid in ["工位", "../keep", ".git/index", "missing"] {
+        assert!(super::git_worktree_file(dir, invalid).is_err(), "{invalid}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn worktree_actions_refuse_symlinks_even_as_leaves() {
+    let d = conflicted();
+    let dir = d.path();
+    let name = "both-added";
+    fs::remove_file(dir.join(name)).unwrap();
+    std::os::unix::fs::symlink("keep", dir.join(name)).unwrap();
+    assert!(super::git_worktree_file(dir, name).is_err());
+    assert!(super::git_conflict_plan(dir, name, "worktree").is_err());
+}

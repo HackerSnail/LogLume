@@ -42,12 +42,14 @@ import {
   gitStagePath,
   gitStatus,
   gitUnstagePath,
+  gitWorktreeFile,
   IpcError,
   type GitBranchInfo,
   type GitChanges,
   type GitCommit,
   type GitCommitFile,
   type GitConflictSide,
+  type GitResolution,
   type GitFileChange,
   type GitDiscardPlan,
   type GitInfo,
@@ -60,6 +62,8 @@ import { showContextMenu, type CtxRow } from "./contextmenu";
 export interface GitPanelHooks {
   toast: (msg: string) => void;
   error: (err: unknown) => void;
+  openFile?: (absolute: string, line: number | null) => Promise<void>;
+  dirtyDocs?: () => number[];
 }
 
 const KIND_BADGE: Record<string, string> = {
@@ -881,7 +885,7 @@ export function mountGitPanel(box: HTMLElement, path: string, hooks: GitPanelHoo
         : "合并进行中 · 冲突已全部解决";
     const hint = el("span", "git-merge-hint");
     hint.textContent =
-      conflicts > 0 ? "在「变更」中逐项核对本地和对方版本" : "可以提交合并";
+      conflicts > 0 ? "点击文件对比两侧，或手工合并后保存并标记为已解决" : "可以提交合并";
     head.append(title, hint);
 
     const row = el("div", "git-commit-row");
@@ -1289,7 +1293,7 @@ export function mountGitPanel(box: HTMLElement, path: string, hooks: GitPanelHoo
         state.classList.toggle("partial", partial);
         row.append(state);
       }
-      const resolve = (side: GitConflictSide) => void resolveConflict(root, c, side, changes.revision, row);
+      const resolve = (side: GitResolution) => void resolveConflict(root, c, side, changes.revision, row);
       row.append(buildChangeTools(root, c, resolve));
       const preview = () => {
         const selected = partial && filters.category === "working" ? "WORKTREE" : c.staged ? "INDEX" : "HEAD";
@@ -1307,7 +1311,12 @@ export function mountGitPanel(box: HTMLElement, path: string, hooks: GitPanelHoo
         const acts: CtxRow[] = [
           { label: "查看差异", run: preview },
         ];
+        if (hooks.openFile) {
+          acts.push({ label: c.kind === "conflicted" ? "打开文件并定位冲突" : "打开工作区文件",
+            run: () => void openWorkingFile(root, c.path, row) });
+        }
         if (c.kind === "conflicted") {
+          acts.push({ label: "标记手工合并结果为已解决", run: () => resolve("worktree") }, "sep");
           for (const side of ["ours", "theirs"] as const) {
             acts.push({ label: conflictAction(c, side), danger: c.conflict?.[side] === false, run: () => resolve(side) });
           }
@@ -1431,13 +1440,39 @@ export function mountGitPanel(box: HTMLElement, path: string, hooks: GitPanelHoo
     });
   }
 
+  async function openWorkingFile(root: string, file: string, origin: HTMLElement): Promise<void> {
+    if (busy || stale() || !hooks.openFile || !origin.isConnected) return;
+    busy = true;
+    syncCommit?.();
+    try {
+      const target = await gitWorktreeFile(root, file);
+      if (stale() || !origin.isConnected) return;
+      await hooks.openFile(target.absolute, target.marker_line);
+    } catch (err) {
+      if (!stale()) hooks.error(err);
+    } finally {
+      busy = false;
+      syncCommit?.();
+    }
+  }
+
   function resolveConflict(
-    root: string, c: GitFileChange, side: GitConflictSide, indexRevision: string, origin: HTMLElement,
+    root: string, c: GitFileChange, side: GitResolution, indexRevision: string, origin: HTMLElement,
   ): Promise<void> {
-    const label = sideLabel(side);
-    return reviewFile(origin, () => gitConflictPlan(root, c.path, side), plan => {
-      if (plan.index_revision !== indexRevision ||
-          (c.conflict && c.conflict[side] !== (plan.target_id !== null))) return null;
+    const dirty = () => hooks.dirtyDocs?.() ?? [];
+    return reviewFile(origin, () => gitConflictPlan(root, c.path, side, dirty()), plan => {
+      if (plan.index_revision !== indexRevision) return null;
+      if (side === "worktree") {
+        const deleted = plan.bytes === null;
+        const effect = deleted ? "将保留删除状态，并将此冲突标记为已解决。" :
+          "将暂存已保存的磁盘内容，并将此冲突标记为已解决。请核对合并结果，确认所有冲突标记均已清理。";
+        return {
+          message: `${c.path}\n${diskSize(plan.bytes)}\n\n${effect}`,
+          title: "确认手工合并结果", okLabel: deleted ? "确认保留删除" : "暂存并标记已解决",
+        };
+      }
+      const label = sideLabel(side);
+      if (c.conflict && c.conflict[side] !== (plan.target_id !== null)) return null;
       const remove = plan.target_id === null;
       const effect = remove
         ? `${label}一侧没有此文件。${plan.bytes === null ? "将保留删除状态" : "将删除磁盘文件"}，并将此冲突标记为已解决。`
@@ -1450,7 +1485,10 @@ export function mountGitPanel(box: HTMLElement, path: string, hooks: GitPanelHoo
         okLabel: remove ? (plan.bytes === null ? "确认保留删除" : "确认删除") : `采用${label}版本`,
       };
     }, async plan => {
-      await gitResolveConflict(root, c.path, side, true, plan.revision);
+      await gitResolveConflict(root, c.path, side, true, plan.revision, dirty());
+      if (side === "worktree") return plan.bytes === null
+        ? `已按删除解决冲突：${c.path}` : `已暂存手工合并结果：${c.path}`;
+      const label = sideLabel(side);
       return plan.target_id === null ? `已按删除解决冲突：${c.path}` : `已用${label}版本解决：${c.path}`;
     });
   }
@@ -1758,7 +1796,20 @@ export function mountGitPanel(box: HTMLElement, path: string, hooks: GitPanelHoo
           button.onclick = () => void resolveConflict(root, conflict.change, side, conflict.revision, preview);
           pick.append(button);
         }
-        preview.append(pick);
+        const manual = el("div", "git-preview-tools git-conflict-manual");
+        if (hooks.openFile) {
+          const open = el("button", "git-btn");
+          open.textContent = "打开文件";
+          open.title = "打开工作区文件并定位首个冲突标记";
+          open.onclick = () => void openWorkingFile(root, file, preview);
+          manual.append(open);
+        }
+        const resolved = el("button", "git-btn");
+        resolved.textContent = "标记为已解决";
+        resolved.title = "暂存已保存的手工合并结果";
+        resolved.onclick = () => void resolveConflict(root, conflict.change, "worktree", conflict.revision, preview);
+        manual.append(resolved);
+        preview.append(pick, manual);
       }
     } catch (err) {
       if (!active()) return;

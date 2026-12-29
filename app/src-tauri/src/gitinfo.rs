@@ -62,6 +62,9 @@ pub fn status_label(s: Status) -> Option<String> {
     if s.is_empty() {
         return None;
     }
+    if s.contains(Status::CONFLICTED) {
+        return Some("冲突待解决".into());
+    }
     if s.contains(Status::IGNORED) {
         return Some("已忽略".to_string());
     }
@@ -543,7 +546,7 @@ fn workdir(repo: &Repository) -> Result<std::path::PathBuf, String> {
 mod paths;
 pub use paths::{
     git_conflict_plan, git_discard_path, git_discard_plan, git_resolve_conflict, git_stage_path,
-    git_unstage_path, GitConflictPlan, GitDiscardPlan,
+    git_unstage_path, git_worktree_file, git_worktree_path, GitConflictPlan, GitDiscardPlan, GitWorkFile,
 };
 
 #[derive(Debug, Serialize)]
@@ -1555,6 +1558,7 @@ mod tests {
     #[test]
     fn status_label_maps_flag_combinations() {
         assert_eq!(status_label(Status::empty()), None);
+        assert_eq!(status_label(Status::CONFLICTED), Some("冲突待解决".into()));
         assert_eq!(status_label(Status::IGNORED), Some("已忽略".into()));
         assert_eq!(status_label(Status::WT_NEW), Some("未跟踪".into()));
         assert_eq!(

@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-29 — 从 Git 预览打开冲突位置，核对未保存编辑并暂存手工合并结果
+
+**Files:** `app/frontend/src/{main,gitpanel,gitpanel.test,ipc}.ts`、`styles.css`、`app/src-tauri/src/{commands,lib,gitinfo,gitinfo/paths,gitinfo/paths/conflicts,gitinfo/paths/markers,gitinfo/conflict_tests}.rs`、`README.md`、`docs/features.md`。
+**Why:** 冲突常需合并两侧内容。可打开工作区文件，定位冲突、保存后仅暂存手工结果或确认保留删除。确认前后拒绝未保存编辑与残留的起止或 diff3 标记，保留磁盘换行、硬链接及无关索引。分块识别自定义标记长度及带 BOM 的 UTF-16，不将日志或 Markdown 的纯等号分隔行单独当作冲突。
+**验证:** `cargo test --locked -p lumelog-app --lib git` 54 通过。`npm --prefix app/frontend test -- src/gitpanel.test.ts src/inspector-git.test.ts src/ipc.test.ts src/menu-contract.test.ts` 71 通过，`vitest run --maxWorkers=3 --minWorkers=1` 885 通过，`npm --prefix app/frontend run build` 通过。`cargo test --locked --workspace` 863 通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings` 通过。Windows WebView2 临时合并仓库从预览打开并定位第 2 行，残留标记、未保存及替代确认框等待时再次编辑均未通过。Ctrl+S 后实际暂存，Git 核对中文结果逐字节相同。另确认手工删除，保留 7 处其他冲突。Unix 专用符号链接用例未在本机运行。
+
 ## 2026-12-29 — 冲突文件直接比较双方或对照共同版本，从预览确认保留或删除
 
 **Files:** `app/src-tauri/src/gitinfo/{paths,preview,conflict_tests}.rs`、`app/frontend/src/{gitpanel,gitpanel.test,ipc}.ts`、`styles.css`、`README.md`、`docs/features.md`。

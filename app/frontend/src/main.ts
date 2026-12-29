@@ -513,7 +513,19 @@ function layout(): void {
   const scroll = document.createElement("div");
   scroll.className = "insp-body";
   inspectorDetails = new InspectorDetails(buildTagBlock, summary => copyText(summary, "已复制文档属性"));
-  inspectorGit = new InspectorGit({ toast: toastMsg, error: reportError });
+  inspectorGit = new InspectorGit({
+    toast: toastMsg,
+    error: reportError,
+    dirtyDocs: () => tabs.list().filter(t => editors.get(t.docId)?.isDirty()).map(t => t.docId),
+    openFile: async (path, line) => {
+      if (!await openPath(path)) return;
+      const id = tabs.active()?.info.docId;
+      if (id === undefined) return;
+      const editor = editors.get(id);
+      if (line && !editor?.isDirty()) locateRecord(id, line);
+      else editor?.focus();
+    },
+  });
   scroll.append(inspectorDetails.root, inspectorGit.root);
   insp.append(inspTitle, scroll);
 

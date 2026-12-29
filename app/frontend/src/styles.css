@@ -2268,7 +2268,11 @@ html[data-tauri-platform="mac"] .win-btns {
 .git-conflict-pick {
   border-top: 1px solid var(--border);
 }
-.git-conflict-pick .git-btn {
+.git-conflict-manual:not(:empty) {
+  padding-top: 0;
+}
+.git-conflict-pick .git-btn,
+.git-conflict-manual .git-btn {
   flex: 1 1 auto;
   justify-content: center;
   height: 26px;

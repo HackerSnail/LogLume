@@ -66,6 +66,7 @@ VS Code 功能全，但启动和内存开销大，打开 GB 级日志容易把�
   取消暂存只恢复所选文件的暂存版本，磁盘内容不变。文件名中的方括号等符号按原样处理。部分暂存时，行内还原按钮「仅丢弃未暂存改动」会将磁盘文件恢复为暂存版本。如果已暂存删除又重建了同名文件，确认后会删除重建的文件。
   右键「丢弃此文件的全部改动」可同时放弃暂存和未暂存改动，恢复 HEAD 版本。HEAD 中没有的新文件会从磁盘和暂存区移除。确认框列出影响和磁盘大小。确认前后需读取文件核对内容，大日志可能耗时。发现文件、分支或暂存区变化时，请刷新后重新核对。
   合并遇到冲突时，按「冲突」筛选。点击文件名直接比较两侧，或切换到「共同版本 → 本地」「共同版本 → 对方」。预览区、行内按钮或右键菜单可选本地（ours，阶段 2）或对方（theirs，阶段 3）。某一侧没有文件时，选择该侧表示删除。确认前核对文件大小、版本和是否会覆盖手工修改。变基时请按 Git 的阶段号辨别两侧。
+  要手工合并，在冲突预览里点「打开文件」，编辑器会尝试定位到第一个冲突标记。编辑并保存后，点「标记为已解决」或用右键菜单暂存磁盘结果。若已手工删除文件，会另行确认保留删除。未保存的编辑和常见起止标记会阻止操作。请自行核对合并内容和残留的等号分隔行。
   **提交范围**由提交框上方的选项决定。有暂存内容时默认只提交暂存区，保留后续改动。没有暂存内容时使用「暂存并提交全部」，包含仓库中未被忽略的未跟踪文件。筛选不缩小提交范围。提交前请先保存需要纳入的编辑，核对范围后点击按钮或按 Ctrl+Enter。
   点 Git 标题可收起整个小节。收起小节或隐藏文档信息栏后，切换文件不会再触发仓库扫描。展开后点「最近提交」查当前路径沿第一父提交的最近改动，再点提交摘要看这次差异。重命名前的路径需要单独查找。
 * **文档查看与恢复**：xlsx / docx / pdf 查看、崩溃恢复、外部修改监听、会话恢复、`.log` 文件关联与单实例启动。
@@ -379,6 +380,7 @@ The full feature list is in [docs/features.md](docs/features.md), design notes i
   Unstage restores only the selected index entry and keeps the working copy intact. Brackets in file names are literal. On partially staged rows the undo button restores the working copy from the index. If you staged a deletion and recreated the file, this removes the new copy.
   To discard both staged and unstaged changes, use the row’s context menu. This restores HEAD on disk and in the index, removing files absent from HEAD. Check the effect and file size in the confirmation dialog. Reading the file before and after confirmation can take time for large logs. Refresh and review again if the file, branch or index changes.
   Filter by conflict to review unmerged files. Click a path to compare the two sides or compare either one to their common base. The preview, row buttons and context menu let you take ours (index stage 2) or theirs (stage 3). Taking a missing side deletes the file. Check the version, size and effect on manual edits before confirming. During a rebase, use the Git stage numbers to identify the two sides.
+  To merge by hand, open the file from its conflict preview. The editor jumps to the first recognized marker. Edit and save, then use Mark resolved to stage the on-disk result. A missing file requires confirmation of deletion. Unsaved edits and common opening or closing markers block resolution. Review the result yourself, including any leftover lines of equals signs.
   **Commit scope** defaults to the index when anything is staged. Otherwise the form offers to stage and commit all changes, including untracked files outside ignore rules. Filters only affect the list. Save the edits you intend to include and review the scope before clicking Commit or pressing Ctrl+Enter.
   Collapse Git or hide the inspector to skip repository scans while switching files. Click the current file’s 「最近提交」 button to find its last change along the first-parent history, then click the summary to inspect the patch. The lookup uses the current path and stops at renames.
 * **Viewers and recovery**: xlsx / docx / pdf viewing, crash recovery, external-change monitoring, session restore, `.log` file association and single-instance launch.

@@ -1563,6 +1563,24 @@ mod reload_tests {
     }
 
     #[test]
+    fn git_merge_requires_saving_the_selected_file_even_if_opened_by_alias() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::gitinfo::git_init(dir.path()).unwrap();
+        let path = dir.path().join("manual");
+        let alias = dir.path().join("linked");
+        std::fs::write(&path, "text").unwrap();
+        std::fs::hard_link(&path, &alias).unwrap();
+        let state = AppDocs::default();
+        let id = state.insert(DocFile::open(&alias, 1 << 20).unwrap());
+        git_require_saved(&state, dir.path(), "manual", &[]).unwrap();
+        git_require_saved(&state, dir.path(), "other", &[id]).unwrap();
+        for name in ["manual", "linked"] {
+            let err = git_require_saved(&state, dir.path(), name, &[id]).unwrap_err();
+            assert!(err.starts_with("[git_dirty]"), "{err}");
+        }
+    }
+
+    #[test]
     fn saving_a_conflicted_copy_cannot_point_back_to_either_original() {
         let dir = tempfile::tempdir().unwrap();
         let source = dir.path().join("opened.log");
@@ -3006,24 +3024,64 @@ pub async fn git_conflicts(root: String) -> Result<Vec<crate::gitinfo::GitConfli
     git_read(move || crate::gitinfo::git_conflicts(Path::new(&root))).await
 }
 
+/// Do not read a stale working copy as the final result of an unsaved merge.
+/// Only inspect the IDs the active webview reports as dirty.
+fn git_require_saved(
+    state: &AppDocs,
+    root: &Path,
+    rel: &str,
+    dirty_docs: &[u64],
+) -> Result<(), String> {
+    if dirty_docs.is_empty() {
+        return Ok(());
+    }
+    let path = crate::gitinfo::git_worktree_path(root, rel)?;
+    for id in dirty_docs {
+        if let Some(doc) = state.get(*id) {
+            let other = doc.lock().map_err(|_| "[git]无法核对未保存的文件")?;
+            if !other.is_draft() && same_path(other.path(), &path) {
+                return Err("[git_dirty]该文件还有未保存的编辑，请先保存或处理这些编辑".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn git_worktree_file(
+    root: String,
+    path: String,
+) -> Result<crate::gitinfo::GitWorkFile, IpcError> {
+    git_read(move || crate::gitinfo::git_worktree_file(Path::new(&root), &path)).await
+}
+
 #[tauri::command]
 pub async fn git_conflict_plan(
+    app: AppHandle,
     root: String,
     path: String,
     side: String,
+    dirty_docs: Vec<u64>,
 ) -> Result<crate::gitinfo::GitConflictPlan, IpcError> {
-    git_read(move || crate::gitinfo::git_conflict_plan(Path::new(&root), &path, &side)).await
+    git_read(move || {
+        git_require_saved(&app.state::<AppDocs>(), Path::new(&root), &path, &dirty_docs)?;
+        crate::gitinfo::git_conflict_plan(Path::new(&root), &path, &side)
+    })
+    .await
 }
 
 #[tauri::command]
 pub async fn git_resolve_conflict(
+    app: AppHandle,
     root: String,
     path: String,
     side: String,
     confirmed: bool,
     revision: String,
+    dirty_docs: Vec<u64>,
 ) -> Result<(), IpcError> {
     git_file_task(move || {
+        git_require_saved(&app.state::<AppDocs>(), Path::new(&root), &path, &dirty_docs)?;
         crate::gitinfo::git_resolve_conflict(Path::new(&root), &path, &side, confirmed, &revision)
     })
     .await
