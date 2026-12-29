@@ -45,7 +45,7 @@ export function planExtract(group: ExtractGroup, before: number, after: number):
 }
 
 const changed = (title: string) => new Error(`${title} 已关闭、改写或重载，请重新查找`);
-export function checkExtract(groups: ExtractPlan[]): void {
+export function checkExtract(groups: { title: string; source: Pick<ExtractSource, "current"> }[]): void {
   if (!groups.length) throw new Error("请先勾选有效文档");
   for (const { source, title } of groups) if (!source.current()) throw changed(title);
 }

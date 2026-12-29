@@ -1,6 +1,16 @@
 import type { Text } from "@codemirror/state";
-import { call, runWithProgress, searchCancel } from "./ipc";
-import { checkExtract, reportTitle, type ExtractPlan, type Layout } from "./find-extract";
+import { call, runWithProgress, searchCancel, type RecordSelection } from "./ipc";
+import { checkExtract, reportTitle, type ExtractPlan, type ExtractSource, type Layout } from "./find-extract";
+
+type Separator = "\n" | "\r\n";
+
+interface TextSection {
+  title: string;
+  heading?: string;
+  source: Pick<ExtractSource, "doc" | "current">;
+  selection: RecordSelection;
+  separator?: Separator;
+}
 
 interface Tick {
   requestId: number;
@@ -13,10 +23,10 @@ interface Tick {
 
 /** Compute the exact UTF-16 size independently of the chunk iterator.
  * Group line numbers by decimal width instead of visiting every row. */
-export function expectedUnits(doc: Text, ranges: [number, number][], numbered: boolean): number {
-  let units = Math.max(0, ranges.length - 1);
+export function expectedUnits(doc: Text, ranges: [number, number][], numbered: boolean, separator: Separator = "\n"): number {
+  let units = Math.max(0, ranges.length - 1) * separator.length;
   for (const [a, b] of ranges) {
-    units += doc.line(b + 1).to - doc.line(a + 1).from;
+    units += doc.line(b + 1).to - doc.line(a + 1).from + (b - a) * (separator.length - 1);
     if (!numbered) continue;
     for (let n = a + 1; n <= b + 1;) {
       const digits = String(n).length;
@@ -31,13 +41,13 @@ export function expectedUnits(doc: Text, ranges: [number, number][], numbered: b
 /** Slice large records without splitting a surrogate pair. Short disjoint
  * ranges share one IPC message. Numbering always uses source positions. */
 export function* editorChunks(
-  doc: Text, ranges: [number, number][], numbered: boolean,
+  doc: Text, ranges: [number, number][], numbered: boolean, separator: Separator = "\n",
 ): Generator<string, void> {
   const pieces: string[] = [];
   let size = 0, first = true;
   for (const [a, b] of ranges) {
     let line = a + 1;
-    const lead = (first ? "" : "\n") + (numbered ? line + "\t" : "");
+    const lead = (first ? "" : separator) + (numbered ? line + "\t" : "");
     first = false;
     pieces.push(lead);
     size += lead.length;
@@ -50,7 +60,8 @@ export function* editorChunks(
         block = block.slice(0, -1);
         to--;
       }
-      if (numbered) block = block.replace(/\n/g, () => "\n" + (++line) + "\t");
+      if (numbered) block = block.replace(/\n/g, () => separator + (++line) + "\t");
+      else if (separator !== "\n") block = block.replaceAll("\n", separator);
       pieces.push(block);
       size += block.length;
       from = to;
@@ -59,25 +70,39 @@ export function* editorChunks(
         pieces.length = size = 0;
       }
     }
+    // A selection can consist entirely of isolated empty rows.
+    if (size >= 128 * 1024) {
+      yield pieces.join("");
+      pieces.length = size = 0;
+    }
   }
   if (size) yield pieces.join("");
+}
+
+export function streamReport(
+  groups: ExtractPlan[], layout: Layout, path: string, signal: AbortSignal, progress: (tick: Tick) => void,
+): Promise<boolean> {
+  return streamSelections(groups.map(({ tab, title, range, source }) => ({
+    title, source, heading: reportTitle(tab, layout.headings),
+    selection: { docId: tab.docId, revision: tab.revision, encoding: tab.encoding,
+      ranges: range.ranges, prefix: source.doc ? undefined : tab.prefix },
+  })), layout.numbered, path, signal, progress);
 }
 
 /** The backend pulls one chunk per numbered request. An empty response
  * ends that section, null discards the report, and the final empty reply
  * authorizes publication only after rechecking every original snapshot. */
-export async function streamReport(
-  groups: ExtractPlan[], layout: Layout, path: string, signal: AbortSignal, progress: (tick: Tick) => void,
+export async function streamSelections(
+  groups: TextSection[], numbered: boolean, path: string, signal: AbortSignal, progress: (tick: Tick) => void,
 ): Promise<boolean> {
   if (signal.aborted) return false;
   checkExtract(groups);
-  const sections = groups.map(({ tab, range, source }) => ({
-    title: reportTitle(tab, layout.headings),
-    editorUnits: source.doc ? expectedUnits(source.doc, range.ranges, layout.numbered) : undefined,
-    selection: { docId: tab.docId, revision: tab.revision, encoding: tab.encoding,
-      ranges: range.ranges, prefix: source.doc ? undefined : tab.prefix },
+  const sections = groups.map(({ heading, selection, source, separator }) => ({
+    title: heading ?? "", selection,
+    editorUnits: source.doc ? expectedUnits(source.doc, selection.ranges, numbered, separator) : undefined,
   }));
-  const inputs = groups.map(g => g.source.doc && editorChunks(g.source.doc, g.range.ranges, layout.numbered));
+  const inputs = groups.map(({ source, selection, separator }) =>
+    source.doc && editorChunks(source.doc, selection.ranges, numbered, separator));
   const sent = groups.map(() => 0);
   let error: unknown;
   let seen = 0;
@@ -121,7 +146,7 @@ export async function streamReport(
       .catch(e => { error ??= e; stop(); });
   };
   const result = await runWithProgress<boolean, Tick>("selection_report", {
-    request: { sections, numbered: layout.numbered, targetPath: path },
+    request: { sections, numbered, targetPath: path },
   }, notify, signal);
   if (error) throw error;
   return result;

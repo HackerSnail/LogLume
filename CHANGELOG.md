@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-30 — 书签和提醒可分块导出含行号原文，解除编辑器另存的 16 MiB 限制
+
+**Files:** `app/frontend/src/{bookmark-view,bookmark-view.test,find-extract,find-report,find-report.test}.ts`、`README.md`、`docs/features.md`。
+**Why:** 从大型日志中选出的片段经常超过剪贴板上限。编辑器按当前未保存内容及换行分块写入，跨区间空行、表情和行号保留。书签和提醒新增含原行号的 UTF-8 导出，只读普通导出仍保留原始字节。取消、窗口关闭或来源失效会中断传输，复制与新建文档超限时提示改用导出。
+**验证:** `npm --prefix app/frontend test -- src/find-report.test.ts src/find-extract.test.ts src/bookmark-model.test.ts src/bookmark-view.test.ts src/recordview.test.ts src/findfiles.test.ts src/findtabs.test.ts src/find-result-marks.test.ts src/find-lines.test.ts src/ipc-doc.test.ts` 97 通过，`vitest run --maxWorkers=3 --minWorkers=1` 1145 通过，`npm --prefix app/frontend run build` 通过。Windows WebView2 实测 CRLF 离散书签含超长中文、表情和空行，普通及编号导出 18,088,217 和 18,088,227 字节，逐字节一致。验证 Esc 取消保留旧目标、拒绝覆盖已打开文件、UTF-16 监控按源字节或含行号 UTF-8 导出，检查 440×560 窄窗。
+
 ## 2026-12-30 — 跨文档提取原文流式另存，支持超长记录、未保存编辑和混合编码
 
 **Files:** `crates/lumelog-core/src/doc/{selection,selection/text}.rs`、`app/src-tauri/src/{lib,selection,selection/report,selection/report/tests}.rs`、`app/frontend/src/{find-report,find-report.test,find-extract,find-extract-view,findfiles}.ts`、`README.md`、`docs/features.md`。

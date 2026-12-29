@@ -1,6 +1,6 @@
 import { save } from "@tauri-apps/plugin-dialog";
 import type { Text } from "@codemirror/state";
-import { docLinesAt, docSelectionText, exportText, IpcError, type AlertHit, type RecordPrefix, type RecordSelection } from "./ipc";
+import { docLinesAt, docSelectionText, IpcError, type AlertHit, type RecordPrefix, type RecordSelection } from "./ipc";
 import type { RowIndex } from "./queryindex";
 import { addQueryMarks, editorPreview, editorText, expandMarks, filterMarks, preview,
   type BookmarkRange, type BookmarkRow } from "./bookmark-model";
@@ -68,6 +68,7 @@ const template = `
     <span>行</span><strong class="bm-count"></strong>
   </div>
   <div class="bm-message"><span class="bm-notice" role="status"></span>
+    <button data-action="cancel" hidden>取消导出</button>
     <button data-action="retry" hidden>重试预览</button>
   </div>
   <footer>
@@ -75,11 +76,12 @@ const template = `
     <button data-action="numbered">复制含行号</button>
     <button data-action="extract">提取到新文档</button>
     <button data-action="export">导出…</button>
+    <button data-action="exportNumbered" title="原行号与完整内容用制表符分隔，另存为 UTF-8 文本">导出含行号…</button>
     <button data-action="jump" class="bm-primary" title="定位当前行（Enter）">跳到原文</button>
   </footer>`;
 
-type Output = "copy" | "numbered" | "extract" | "export";
-const outputs: Output[] = ["copy", "numbered", "extract", "export"];
+type Output = "copy" | "numbered" | "extract" | "export" | "exportNumbered";
+const outputs: Output[] = ["copy", "numbered", "extract", "export", "exportNumbered"];
 
 export class BookmarkDialog {
   private readonly root = document.createElement("dialog");
@@ -89,6 +91,7 @@ export class BookmarkDialog {
   private filtered: BookmarkRow[] = [];
   private undo?: { rows: BookmarkRow[]; checked: Set<number>; current?: number };
   private busy = false;
+  private exporting?: AbortController;
   private stale = false;
   private generation = 0;
   private loading = false;
@@ -157,10 +160,12 @@ export class BookmarkDialog {
     this.action("remove").onclick = () => this.change("remove");
     this.action("undo").onclick = () => this.change("undo");
     this.action("retry").onclick = () => { this.resetNotice(); void this.load(); };
+    this.action("cancel").onclick = () => this.cancelExport();
     this.action("close").onclick = () => this.close();
     this.action("jump").onclick = () => this.jump(this.list.current?.line);
     for (const action of outputs) this.action(action).onclick = () => void this.output(action);
-    root.oncancel = e => { e.preventDefault(); this.close(); };
+    const escape = () => this.exporting ? this.cancelExport() : this.close();
+    root.oncancel = e => { e.preventDefault(); escape(); };
     root.onkeydown = e => {
       if (e.isComposing) return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "c" && e.target === this.get(".bm-list")) {
@@ -168,7 +173,7 @@ export class BookmarkDialog {
         void this.output(e.shiftKey ? "numbered" : "copy");
       } else if (e.key === "Escape") {
         e.preventDefault();
-        this.close();
+        escape();
       }
     };
     root.showModal();
@@ -188,6 +193,7 @@ export class BookmarkDialog {
   close(): void {
     if (!this.root.isConnected) return;
     this.generation++;
+    this.exporting?.abort();
     this.list.destroy();
     this.root.close();
     this.root.remove();
@@ -196,6 +202,7 @@ export class BookmarkDialog {
 
   invalidate(): void {
     this.stale = true;
+    this.exporting?.abort();
     this.generation++;
     this.sync();
   }
@@ -396,9 +403,45 @@ export class BookmarkDialog {
     } catch (e) { this.tell(message(e), true); }
   }
 
+  private cancelExport(): void {
+    if (!this.exporting || this.action("cancel").disabled) return;
+    this.action("cancel").disabled = true;
+    this.get(".bm-notice").textContent = "正在取消…";
+    this.exporting.abort();
+  }
+
+  private async saveText(selection: RecordSelection, name: string, numbered: boolean): Promise<void> {
+    const path = await save({ defaultPath: name + (numbered ? "-含行号.txt" : ".txt") });
+    if (!path || !this.valid()) return this.resetNotice();
+    const { doc, eol } = this.host;
+    const controller = this.exporting = new AbortController();
+    const cancel = this.action("cancel");
+    cancel.hidden = cancel.disabled = false;
+    cancel.focus();
+    try {
+      const { streamSelections } = await import("./find-report");
+      const done = await streamSelections([{
+        title: this.host.name, selection, source: { doc, current: () => this.valid() },
+        separator: /^(crlf|mixed)$/i.test(eol) ? "\r\n" : "\n",
+      }], numbered, path, controller.signal, ({ phase, bytes, total }) => {
+        const notice = this.get(".bm-notice");
+        if (phase === "commit") {
+          cancel.disabled = true;
+          notice.textContent = "正在写入目标文件…";
+        } else if (phase === "verify") notice.textContent = "正在核对原文…";
+        else notice.textContent = `正在导出 UTF-8 文本 · ${total ? Math.floor(bytes / total * 100) : 100}%`;
+      });
+      if (this.valid()) this.tell(done ? "已导出 UTF-8 文本至 " + path : "已取消导出，目标文件保持原样");
+    } finally {
+      this.exporting = undefined;
+      cancel.hidden = true;
+    }
+  }
+
   private async output(action: Output): Promise<void> {
     if (!this.valid() || this.busy) return;
     const host = this.host;
+    const active = document.activeElement;
     this.busy = true;
     this.tell("正在准备…");
     try {
@@ -407,13 +450,9 @@ export class BookmarkDialog {
       const selection: RecordSelection = { docId: this.id, revision: host.revision, encoding: host.encoding, ranges: range.ranges };
       if (host.alerts) selection.prefix = host.alerts.prefix;
       const name = host.name.replace(/\.[^.]+$/, "") + (host.alerts ? "-提醒" : "-书签");
-      if (action === "export") {
-        if (host.doc) {
-          const text = editorText(host.doc, range, false, /^(crlf|mixed)$/i.test(host.eol) ? "\r\n" : "\n");
-          const path = await save({ defaultPath: name + ".txt" });
-          if (!path || !this.valid()) return this.resetNotice();
-          await exportText(path, text);
-          this.tell("已导出 UTF-8 文本至 " + path);
+      if (action === "export" || action === "exportNumbered") {
+        if (host.doc || action === "exportNumbered") {
+          await this.saveText(selection, name, action === "exportNumbered");
         } else {
           const { saveRecords } = await import("./recordview");
           if (!this.valid()) return;
@@ -433,10 +472,16 @@ export class BookmarkDialog {
         this.tell(`已复制 ${range.count.toLocaleString()} 行`);
       }
     } catch (e) {
-      if (this.valid()) this.tell(message(e), true);
+      if (this.valid()) {
+        const reason = message(e);
+        this.tell(reason.includes("16 MiB") ? "结果超过 16 MiB，请改用导出或缩小范围" : reason, true);
+      }
     } finally {
       this.busy = false;
-      if (this.root.isConnected) this.sync();
+      if (this.root.isConnected) {
+        this.sync();
+        if (active instanceof HTMLElement && this.root.contains(active)) active.focus();
+      }
     }
   }
 }

@@ -36,20 +36,29 @@ describe("editor report chunks", () => {
     lines[999] = "车".repeat(600000);
     const doc = Text.of(lines);
     const range = { ranges: [[0, 9999], [10010, 10010], [10028, 10029]] as [number, number][], count: 10003 };
-    for (const numbered of [true, false]) {
-      const chunks = [...editorChunks(doc, range.ranges, numbered)];
+    for (const numbered of [true, false]) for (const separator of ["\n", "\r\n"] as const) {
+      const chunks = [...editorChunks(doc, range.ranges, numbered, separator)];
       expect(chunks.length).toBeGreaterThan(3);
       for (const block of chunks) {
         expect(block.length).toBeGreaterThan(0);
         expect(new TextEncoder().encode(block).length).toBeLessThanOrEqual(1024 * 1024);
         expect(/^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/.test(block)).toBe(false);
       }
-      const expected = editorText(doc, range, numbered);
+      const expected = editorText(doc, range, numbered, separator);
       expect(chunks.join("") === expected).toBe(true);
-      expect(expectedUnits(doc, range.ranges, numbered)).toBe(expected.length);
+      expect(expectedUnits(doc, range.ranges, numbered, separator)).toBe(expected.length);
     }
     expect([...editorChunks(Text.of([""]), [[0, 0]], false)]).toEqual([]);
     expect([...editorChunks(Text.of(["", "", ""]), [[0, 0], [2, 2]], false)]).toEqual(["\n"]);
+  });
+
+  it("bounds transfers even for isolated empty lines and checks the exact CRLF length", () => {
+    const rows = Array.from({ length: 100000 }, (_, i) => [i * 2, i * 2] as [number, number]);
+    const doc = Text.of(Array(200000).fill(""));
+    const chunks = [...editorChunks(doc, rows, false, "\r\n")];
+    expect(chunks.length).toBe(2);
+    expect(chunks.join("") === "\r\n".repeat(99999)).toBe(true);
+    expect(expectedUnits(doc, rows, false, "\r\n")).toBe(199998);
   });
 
   it("sends only a manifest before requested chunks, never sends a disk buffer, and acknowledges completion", async () => {

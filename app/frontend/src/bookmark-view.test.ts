@@ -5,11 +5,12 @@ import { RowIndex } from "./queryindex";
 import { BookmarkDialog } from "./bookmark-view";
 
 const io = vi.hoisted(() => ({
-  save: vi.fn(), export: vi.fn(), preview: vi.fn(), read: vi.fn(), copy: vi.fn(), stream: vi.fn(), inspect: vi.fn(),
+  save: vi.fn(), report: vi.fn(), reply: vi.fn(), cancel: vi.fn(), preview: vi.fn(), read: vi.fn(), copy: vi.fn(), stream: vi.fn(), inspect: vi.fn(),
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ save: io.save }));
 vi.mock("./ipc", () => ({
-  docLinesAt: io.preview, docSelectionText: io.read, exportText: io.export, IpcError: class extends Error {},
+  docLinesAt: io.preview, docSelectionText: io.read,
+  runWithProgress: io.report, call: io.reply, searchCancel: io.cancel, IpcError: class extends Error {},
 }));
 vi.mock("./recordview", () => ({ saveRecords: io.stream, showRecord: io.inspect }));
 const el = (s: string) => document.querySelector<HTMLElement>(".bookmark-dialog " + s)!;
@@ -44,6 +45,14 @@ beforeEach(() => {
   io.read.mockResolvedValue("完整行");
   io.save.mockResolvedValue("/tmp/out.txt");
   io.stream.mockResolvedValue("已导出");
+  io.reply.mockResolvedValue(true);
+  io.cancel.mockResolvedValue(undefined);
+  io.report.mockImplementation(async (_, { request }, tick) => {
+    const editor = request.sections[0].editorUnits != null;
+    if (editor) for (const serial of [1, 2]) tick({ requestId: 1, serial, index: 0, phase: "pull" });
+    tick({ requestId: 1, serial: editor ? 3 : 1, index: 0, phase: "commit" });
+    return true;
+  });
 });
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -109,6 +118,22 @@ describe("extracting an in-memory alert snapshot", () => {
     }, true);
     act("extract").click();
     await until(() => expect(create).toHaveBeenCalledWith("完整行", "step-提醒.txt"));
+  });
+
+  it("streams numbered UTF-8 rows from the alert boundary without reading into the clipboard", async () => {
+    const { prefix } = alerts();
+    input("#20");
+    input("2", "before");
+    act("exportNumbered").click();
+    await until(() => expect(notice()).toContain("已导出"));
+    expect(io.save).toHaveBeenCalledWith({ defaultPath: "step-提醒-含行号.txt" });
+    expect(io.report.mock.calls[0][1].request).toEqual({
+      numbered: true, targetPath: "/tmp/out.txt", sections: [{
+        selection: { docId: 17, revision: 8, encoding: "GBK", ranges: [[17, 19]], prefix }, title: "",
+      }],
+    });
+    expect(io.read).not.toHaveBeenCalled();
+    expect(io.stream).not.toHaveBeenCalled();
   });
 
   it("disables stale output, navigation and marking even when a read is in flight", async () => {
@@ -206,8 +231,15 @@ describe("bookmark list", () => {
     const doc = Text.of(["未保存", "skip", "🚗", "x", "end"]);
     const { host } = setup({ doc, eol });
     act("export").click();
-    await until(() => expect(io.export).toHaveBeenCalledWith("/tmp/out.txt",
-      ["未保存", "🚗", "end"].join(eol === "LF" ? "\n" : "\r\n")));
+    await until(() => expect(notice()).toContain("已导出 UTF-8 文本"));
+    expect(io.report.mock.calls[0][1].request.targetPath).toBe("/tmp/out.txt");
+    const sep = eol === "LF" ? "\n" : "\r\n";
+    expect(io.reply.mock.calls[0][1].text).toBe(["未保存", "🚗", "end"].join(sep));
+    input("1", "after");
+    act("exportNumbered").click();
+    await until(() => expect(io.reply).toHaveBeenCalledTimes(6));
+    expect(io.reply.mock.calls[3][1].text).toBe(["1\t未保存", "2\tskip", "3\t🚗", "4\tx", "5\tend"].join(sep));
+    input("0", "after");
     expect(io.preview).not.toHaveBeenCalled();
     input("未保存");
     act("extract").click();
@@ -293,16 +325,39 @@ describe("deferred reads and stale bookmark snapshots", () => {
     expect(document.querySelector(".bookmark-dialog")).toBeNull();
   });
 
+  it.each(["button", "escape", "close", "invalidate"])("cancels an active stream via %s", async action => {
+    const { dialog } = setup({ doc: Text.of(["one", "two", "three", "four", "five"]) });
+    io.report.mockImplementationOnce((_, __, tick, signal: AbortSignal) => new Promise(resolve => {
+      tick({ requestId: 9, phase: "read", index: 0, bytes: 100, total: 200 });
+      signal.addEventListener("abort", () => resolve(false), { once: true });
+    }));
+    act("export").click();
+    await until(() => expect(notice()).toContain("50%"));
+    expect(act("cancel").hidden).toBe(false);
+    expect(act("exportNumbered").disabled).toBe(true);
+    if (action === "close") dialog.close();
+    else if (action === "invalidate") dialog.invalidate();
+    else if (action === "button") act("cancel").click();
+    else key("Escape");
+    expect(io.report.mock.calls[0][3].aborted).toBe(true);
+    if (action === "close") expect(document.querySelector(".bookmark-dialog")).toBeNull();
+    else {
+      await until(() => expect(act("cancel").hidden).toBe(true));
+      expect(notice()).toContain(action === "invalidate" ? "已改变" : "已取消导出");
+      expect(act("export").disabled).toBe(action === "invalidate");
+    }
+  });
+
   it("rejects stale snapshots returning from a save dialog and lets cancellation be retried", async () => {
     const { dialog } = setup({ doc: Text.of(["one", "two", "three", "four", "five"]) });
     io.save.mockResolvedValueOnce(null);
     act("export").click();
     await until(() => expect(act("export").disabled).toBe(false));
-    expect(io.export).not.toHaveBeenCalled();
+    expect(io.report).not.toHaveBeenCalled();
     act("export").click();
     dialog.invalidate();
     await Promise.resolve();
-    expect(io.export).not.toHaveBeenCalled();
+    expect(io.report).not.toHaveBeenCalled();
     expect(notice()).toContain("已改变");
   });
 });
