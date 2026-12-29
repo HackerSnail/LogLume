@@ -1,5 +1,5 @@
 use super::events::Filter;
-use super::{failed, invalid, stale, IpcError, Job, Session};
+use super::{failed, invalid, signals, stale, Data, IpcError, Job, Periods, Session};
 use crate::export_file::{reject_open_target, same_path, ExportFile};
 use crate::state::AppDocs;
 use lumelog_can::timing::report::{
@@ -42,6 +42,19 @@ pub enum Query {
     Events {
         group: Option<usize>,
         issue: Option<String>,
+    },
+    Signals {
+        #[serde(default)]
+        sort: signals::Sort,
+        #[serde(default)]
+        filter: signals::Selection,
+        #[serde(default)]
+        search: String,
+    },
+    Runs {
+        group: Option<usize>,
+        direction: Option<signals::Side>,
+        clock: Option<signals::Time>,
     },
 }
 
@@ -148,11 +161,25 @@ impl From<Event> for Detail {
 #[derive(Serialize, Debug)]
 #[serde(tag = "view", rename_all = "camelCase")]
 pub enum Page {
-    Series { total: u64, rows: Vec<Group> },
-    Events { total: u64, rows: Vec<Detail> },
+    Series {
+        total: u64,
+        rows: Vec<Group>,
+    },
+    Events {
+        total: u64,
+        rows: Vec<Detail>,
+    },
+    Signals {
+        total: u64,
+        rows: Vec<signals::Group>,
+    },
+    Runs {
+        total: u64,
+        rows: Vec<signals::Detail>,
+    },
 }
 
-impl Session {
+impl Periods {
     fn filter(&self, group: Option<usize>, issue: Option<&str>) -> Result<Filter, IpcError> {
         let key = group
             .map(|index| {
@@ -195,16 +222,13 @@ impl Session {
         indices
     }
 
-    pub(super) fn page(
+    fn page(
         &self,
         query: Query,
         offset: u64,
         limit: usize,
         job: &mut Job<'_>,
     ) -> Result<Page, IpcError> {
-        if !(1..=200).contains(&limit) {
-            return Err(invalid("每页可读取 1 至 200 项"));
-        }
         match query {
             Query::Series { sort } => {
                 let total = self.groups.len() as u64;
@@ -232,6 +256,56 @@ impl Session {
                     rows: rows.into_iter().map(Into::into).collect(),
                 })
             }
+            _ => Err(stale()),
+        }
+    }
+
+    fn write(
+        &self,
+        query: Query,
+        out: &mut impl std::io::Write,
+        job: &mut Job<'_>,
+    ) -> Result<u64, IpcError> {
+        Ok(match query {
+            Query::Series { sort } => {
+                write_series_header(out).map_err(failed)?;
+                let count = self.groups.len() as u64;
+                for (n, i) in self.order(sort).into_iter().enumerate() {
+                    if n % 512 == 0 {
+                        job.update(n as u64, n as u64, count)?;
+                    }
+                    let (key, s) = &self.groups[i];
+                    write_series(out, *key, s, true).map_err(failed)?;
+                }
+                count
+            }
+            Query::Events { group, issue } => {
+                let filter = self.filter(group, issue.as_deref())?;
+                write_event_header(out).map_err(failed)?;
+                self.events
+                    .lock()
+                    .map_err(|_| stale())?
+                    .visit(filter, job, |e| write_event(out, &e, true).map_err(failed))?
+            }
+            _ => return Err(stale()),
+        })
+    }
+}
+
+impl Session {
+    pub(super) fn page(
+        &self,
+        query: Query,
+        offset: u64,
+        limit: usize,
+        job: &mut Job<'_>,
+    ) -> Result<Page, IpcError> {
+        if !(1..=200).contains(&limit) {
+            return Err(invalid("每页可读取 1 至 200 项"));
+        }
+        match &self.data {
+            Data::Periods(report) => report.page(query, offset, limit, job),
+            Data::Signals(report) => report.page(query, offset, limit, job),
         }
     }
 
@@ -241,6 +315,9 @@ impl Session {
             || same_path(config, path)
         {
             return Err(invalid("请勿覆盖源文件或应用配置"));
+        }
+        if let Data::Signals(report) = &self.data {
+            report.reject_catalog_target(path)?;
         }
         reject_open_target(docs, u64::MAX, path)
     }
@@ -273,27 +350,9 @@ impl Session {
         job.check()?;
         let mut output = ExportFile::create(config, path)?;
         let out = &mut output.writer;
-        let written = match query {
-            Query::Series { sort } => {
-                write_series_header(out).map_err(failed)?;
-                let count = self.groups.len() as u64;
-                for (n, i) in self.order(sort).into_iter().enumerate() {
-                    if n % 512 == 0 {
-                        job.update(n as u64, n as u64, count)?;
-                    }
-                    let (key, s) = &self.groups[i];
-                    write_series(out, *key, s, true).map_err(failed)?;
-                }
-                count
-            }
-            Query::Events { group, issue } => {
-                let filter = self.filter(group, issue.as_deref())?;
-                write_event_header(out).map_err(failed)?;
-                self.events
-                    .lock()
-                    .map_err(|_| stale())?
-                    .visit(filter, job, |e| write_event(out, &e, true).map_err(failed))?
-            }
+        let written = match &self.data {
+            Data::Periods(report) => report.write(query, out, job)?,
+            Data::Signals(report) => report.write(query, out, job)?,
         };
         self.check(docs, job)?;
         self.pending.stage(

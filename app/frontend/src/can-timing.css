@@ -116,3 +116,28 @@
   .ct-dialog .ct-report { min-height: 380px; }
   .ct-dialog footer small { display: none; }
 }
+
+.ct-signals .ct-catalog { min-width: 0; overflow-wrap: anywhere; }
+.ct-signals .ct-limits { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.ct-signals .ct-definition { grid-template-columns: 1.05fr 1.25fr .8fr .9fr; }
+.ct-signals .ct-find { display: flex; gap: 4px; min-width: 0; flex: 1 1 230px; max-width: 410px; }
+.ct-signals .ct-find input { flex: 1; }
+.ct-signals .ct-stats details { font-size: 12px; color: var(--ct-note); line-height: 1.6; }
+.ct-signals .ct-stats summary { cursor: pointer; color: var(--ct-link); }
+.ct-signals .ct-stats details[open] { flex-basis: 100%; }
+.ct-signals .ct-grid .ct-key button {
+  display: block; max-width: min(265px, 40vw); overflow: hidden; text-overflow: ellipsis;
+  text-align: left; font-weight: 600;
+}
+.ct-signals :is(.ct-definition-cell, .ct-bound, .ct-key small) {
+  max-width: min(265px, 40vw); overflow: hidden; text-overflow: ellipsis;
+}
+.ct-signals .ct-grid :is(.ct-bound, .ct-definition-cell) small { overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 660px) {
+  .ct-signals .ct-limits { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ct-signals .ct-limits label:last-child { grid-column: auto; }
+  .ct-signals .ct-find { order: 1; flex-basis: 100%; max-width: none; }
+  .ct-signals .ct-breakdown { gap: 1px; }
+  .ct-signals .ct-breakdown button { padding-inline: 2px; }
+  .ct-signals .ct-stats { max-height: 29vh; overflow: auto; flex-shrink: 0; }
+}

@@ -210,6 +210,7 @@ mod tests {
         let c = DbcCatalog {
             database: Arc::new(out.database),
             lines,
+            path: Default::default(),
             checks: Default::default(),
         };
         calculate(

@@ -662,6 +662,7 @@ function industrialRows(): MenuRow[] {
     { label: "CAN 正则试跑与规则…", run: () => void editCanPattern() },
     { label: "CAN 趋势图…", run: openCurrentTrace },
     { label: "CAN 周期检查…", hint: "日志 / BLF", run: () => void openTiming() },
+    { label: "CAN 信号越界检查…", hint: "DBC", run: () => void openTiming(true) },
     { label: "打开 BLF…", run: () => void openBlfFile() },
     { label: "导入 DBC…", run: () => void importDbc() },
     { label: "DBC 浏览器与导入告警…", run: () => void browseDbc() },
@@ -1466,6 +1467,7 @@ function buildCanDock(): HTMLElement {
   canRunBtn.classList.add("can-run");
   const decodeBtn = mkBtn("识别选中", "识别选中文本、光标所在行或只读日志选中行", () => void decodeSelection());
   const timingBtn = mkBtn("周期检查", "扫描日志或 BLF，检查周期和异常间隔", () => void openTiming());
+  const limitsBtn = mkBtn("越界检查", "按 DBC 或自定义限值检查日志或 BLF 的信号", () => void openTiming(true));
   const blfBtn = mkBtn("打开 BLF…", "打开 Vector BLF 二进制日志（压缩/未压缩）", () => void openBlfFile());
   const csvBtn = mkBtn("导出 CSV", "把当前过滤的报文导出为宽表 CSV", () => void onCanExport("csv"));
   const jsonlBtn = mkBtn("导出 JSONL", "把当前过滤的报文导出为 JSONL", () => void onCanExport("jsonl"));
@@ -1497,6 +1499,7 @@ function buildCanDock(): HTMLElement {
     canRegexRow,
     canRunBtn,
     timingBtn,
+    limitsBtn,
     importBtn,
     canDbcLine,
     blfBtn,
@@ -2554,12 +2557,15 @@ async function exportViewer(): Promise<void> {
 
 let timingDialog: import("./can-timing").TimingDialog | undefined;
 
-async function openTiming(): Promise<void> {
+async function openTiming(signals = false): Promise<void> {
   if (document.querySelector("dialog[open]")) return;
-  if (timingDialog) { timingDialog.resume(); return; }
+  if (timingDialog?.signals === signals) { timingDialog.resume(); return; }
   try {
+    if (signals && !activeDbc) await importDbc();
     const { TimingDialog } = await import("./can-timing");
-    if (timingDialog || document.querySelector("dialog[open]")) return;
+    if (document.querySelector("dialog[open]") || (signals && !activeDbc)) return;
+    if (timingDialog?.signals === signals) { timingDialog.resume(); return; }
+    timingDialog?.dismiss();
     const id = tabs.active()?.info.docId;
     const ds = id === undefined ? undefined : docStates.get(id);
     let doc;
@@ -2585,6 +2591,7 @@ async function openTiming(): Promise<void> {
       };
     }
     timingDialog = new TimingDialog({
+      catalog: signals ? activeDbc : undefined,
       doc, blf: blfView ? { path: blfView.path, filter: canFilters.get(BLF_KEY) ?? {} } : undefined,
       closed: () => { timingDialog = undefined; },
     });
@@ -2771,6 +2778,7 @@ function updateDbcBadge(): void {
 /** Reset decoded rows only after a valid replacement was imported. */
 function replaceDbc(next?: import("./dbc-model").Catalog): boolean {
   const previous = activeDbc;
+  if (timingDialog?.signals) timingDialog.dismiss();
   activeDbc = next;
   const hadFrames = (blfView?.store.length ?? 0) > 0 ||
     Array.from(canStores.values()).some(store => store.length > 0) || !!canJob;
@@ -5612,6 +5620,7 @@ const ACTION_DEFS: ActionDef[] = [
   { id: "csv-view", title: "分隔符表格（CSV/TSV）…", run: () => void openTable() },
   { id: "issue-summary", title: "离线错误汇总（告警 / 错误 / 致命）…", run: () => void openIssues() },
   { id: "can-timing", title: "CAN 周期检查（日志 / BLF）…", run: () => void openTiming() },
+  { id: "can-limits", title: "CAN 信号越界检查（DBC / 日志 / BLF）…", run: () => void openTiming(true) },
   { id: "can-panel", title: "报文面板：显示 / 隐藏", run: () => toggleCanDock() },
   { id: "parser-panel", title: "日志和插件解析为表格：JSONL / 键值对 / 时间与级别 / 正则", run: () => toggleParserDock() },
   { id: "regex-table", title: "自定义正则解析为表格：试跑与保存规则", run: openRegexParser },

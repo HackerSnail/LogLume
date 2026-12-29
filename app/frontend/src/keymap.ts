@@ -46,6 +46,7 @@ export const ACTION_IDS = [
   "csv-view",
   "issue-summary",
   "can-timing",
+  "can-limits",
   "can-regex",
   "parser-panel",
   "regex-table",

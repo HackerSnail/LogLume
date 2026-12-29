@@ -6,6 +6,10 @@ import { fillScope, layout, readForm } from "./can-timing-form";
 import { FieldError, timing, type Progress, type Query, type TimingSource } from "./can-timing-model";
 import { number } from "./can-timing-grid";
 import { TimingReport } from "./can-timing-report";
+import type { ReportHost } from "./can-report-pages";
+import { SignalReport } from "./can-signal-report";
+import { defaultSummary, signalReport, type Definition, type SignalQuery } from "./can-signal-report-model";
+import type { Catalog } from "./dbc-model";
 import "./can-timing.css";
 
 interface DocumentSource {
@@ -21,13 +25,14 @@ interface DocumentSource {
   reveal(line: number): void;
 }
 interface Host {
+  catalog?: Catalog;
   doc?: DocumentSource;
   blf?: { path: string; filter: CanFilter };
   closed(): void;
 }
 const message = (e: unknown) => e instanceof IpcError ? e.zh : e instanceof Error ? e.message : String(e);
 const basename = (path: string) => path.split(/[\\/]/).pop() || "CAN";
-const changed = "原文已变化，请重新打开周期检查";
+const changed = "原文已变化，请重新打开 CAN 检查";
 const release = (id: number) => { void timing.close(id).catch(() => {}); };
 
 export class TimingDialog {
@@ -35,7 +40,10 @@ export class TimingDialog {
   private readonly form: HTMLFormElement;
   private readonly panel: HTMLElement;
   private readonly back = document.createElement("div");
-  private report?: TimingReport;
+  private report?: TimingReport | SignalReport;
+  private closing = false;
+  get signals(): boolean { return !!this.host.catalog; }
+  private get firstField(): string { return this.signals ? "ids" : "lower"; }
   private task?: AbortController;
   private publishing = false;
   private closed = false;
@@ -49,7 +57,16 @@ export class TimingDialog {
   constructor(private readonly host: Host) {
     this.root.className = "ct-dialog";
     this.root.setAttribute("aria-labelledby", "ct-title");
-    this.root.innerHTML = layout;
+    this.root.innerHTML = layout(this.signals);
+    if (host.catalog) {
+      this.root.classList.add("ct-signals");
+      const { info, path, name } = host.catalog;
+      const db = this.el(".ct-catalog");
+      db.textContent = `DBC · ${name} · ${number(info.messages.length)} 个报文` +
+        (info.errors.length ? ` · ${number(info.errors.length)} 处导入告警` : "");
+      db.title = path;
+      db.classList.toggle("ct-anomaly", info.errors.length > 0);
+    }
     this.form = this.el("form");
     this.panel = this.el(".ct-report");
     this.path = host.blf?.path;
@@ -57,7 +74,8 @@ export class TimingDialog {
     this.field("regex").value = host.doc?.regex ?? "";
     this.field("regex").title = CAN_REGEX_TITLE;
     this.back.className = "ct-return";
-    this.back.innerHTML = '<button></button><button aria-label="关闭周期报告" title="关闭周期报告">×</button>';
+    const closeTitle = this.signals ? "关闭越界报告" : "关闭周期报告";
+    this.back.innerHTML = `<button></button><button aria-label="${closeTitle}" title="${closeTitle}">×</button>`;
     this.back.hidden = true;
     this.back.querySelector("button")!.onclick = () => this.resume();
     this.back.querySelectorAll("button")[1].onclick = () => this.close();
@@ -70,8 +88,9 @@ export class TimingDialog {
     this.action("clear", () => {
       fillScope(this.form, {});
       this.field("upper").value = this.field("lower").value = "";
+      this.form.querySelector("[aria-invalid]")?.removeAttribute("aria-invalid");
       this.feedback("");
-      this.error("");
+      this.error(this.stale && !this.blf ? changed : "");
     });
     this.action("selection", () => { this.field("range").value = host.doc?.selection ?? ""; });
     this.action("close", () => this.close());
@@ -91,7 +110,7 @@ export class TimingDialog {
     };
     this.form.onsubmit = e => { e.preventDefault(); this.start(); };
     this.form.oninput = () => {
-      this.error("");
+      this.error(this.stale && !this.blf ? changed : "");
       this.form.querySelector("[aria-invalid]")?.removeAttribute("aria-invalid");
     };
     this.root.addEventListener("cancel", e => { e.preventDefault(); this.close(); });
@@ -110,7 +129,7 @@ export class TimingDialog {
     this.source(!!this.path || !host.doc);
     this.root.showModal();
     if (!host.doc && !this.path) this.button("blf").focus();
-    else this.field("lower").focus();
+    else this.field(this.firstField).focus();
   }
 
   private el<T extends HTMLElement = HTMLElement>(s: string) { return this.root.querySelector<T>(s)!; }
@@ -143,7 +162,7 @@ export class TimingDialog {
       this.form.querySelector("[aria-invalid]")?.removeAttribute("aria-invalid");
     }
     this.button("start").disabled = blf ? !this.path : !this.current;
-    this.error("");
+    this.error(this.stale && !blf ? changed : "");
     this.feedback("");
   }
 
@@ -155,7 +174,7 @@ export class TimingDialog {
       if (this.closed || !this.root.open || this.task || this.form.hidden || this.blf ||
           this.format !== "regex" || !this.current || document.querySelector(".pattern-dialog")) return;
       const field = this.field("regex");
-      openCanPattern(trial, field.value, "timing", value => {
+      openCanPattern(trial, field.value, this.signals ? "limits" : "timing", value => {
         if (!this.current || this.closed) return;
         field.value = value;
         field.dispatchEvent(new Event("input", { bubbles: true }));
@@ -171,7 +190,7 @@ export class TimingDialog {
       if (this.closed || !path || typeof path !== "string") return;
       this.path = path;
       this.source(true);
-      this.field("lower").focus();
+      this.field(this.firstField).focus();
     } catch (e) { this.error(message(e)); }
   }
 
@@ -182,7 +201,7 @@ export class TimingDialog {
     this.button("settings").hidden = true;
     this.button("back").hidden = !this.report;
     this.source(this.blf, false);
-    this.field("lower").focus();
+    this.field(this.firstField).focus();
   }
 
   private showReport(): void {
@@ -249,7 +268,7 @@ export class TimingDialog {
       if (!this.saved) this.feedback("");
     } catch (e) {
       if (!signal.aborted) {
-        if (e instanceof IpcError && e.payload.code === "conflict" && e.message.includes("周期报告")) {
+        if (e instanceof IpcError && e.payload.code === "conflict" && e.message.includes("CAN 报告")) {
           this.discard();
           this.showForm();
         }
@@ -262,6 +281,7 @@ export class TimingDialog {
       this.busy(false);
       if (signal.aborted) this.feedback(label.startsWith("导出") ? "导出已停止，未写入目标文件" : "操作已停止");
       if (this.saved) this.button("folder").hidden = false;
+      if (this.closing) this.close();
       if (this.closed) return;
       if (this.form.hidden && this.panel.contains(focus) && focus instanceof HTMLElement && focus.isConnected) {
         focus.focus({ preventScroll: true });
@@ -278,7 +298,7 @@ export class TimingDialog {
     const blf = this.blf;
     const doc = this.host.doc;
     try {
-      options = readForm(this.form);
+      options = readForm(this.form, this.host.catalog?.info.dbcId);
       if (blf) {
         if (!this.path) throw new Error("请先选择 BLF 文件");
         source = { kind: "blf", path: this.path };
@@ -299,7 +319,14 @@ export class TimingDialog {
     const name = blf ? basename(this.path!) : doc!.name;
     const lower = this.field("lower").value.trim();
     const upper = this.field("upper").value.trim();
-    const limits = lower || upper ? `${lower || "0"} – ${upper || "∞"} ms` : "不限制间隔";
+    const value = (key: string) => this.field(key).value.trim();
+    const limits = this.signals ? [this.host.catalog!.name,
+      lower || upper ? `${lower || "−∞"} … ${upper || "∞"}` : "DBC 范围",
+      value("signal"), value("position") && "#" + value("position"),
+      value("minFrames") && `至少 ${value("minFrames")} 帧`,
+      value("minSpan") && `跨度 ≥ ${value("minSpan")} ms`,
+      value("maxGap") && `间隔 ≤ ${value("maxGap")} ms`,
+    ].filter(Boolean).join(" · ") : lower || upper ? `${lower || "0"} – ${upper || "∞"} ms` : "不限制间隔";
     const filters = ["ids", "channel", "extended", "frameKind", "range"].flatMap((key, i) => {
       const el = this.field(key);
       if (!el.value.trim()) return [];
@@ -307,42 +334,85 @@ export class TimingDialog {
         ["ID ", "CAN", "", "", blf ? "帧 " : "行 "][i] + el.value.trim()];
     });
     const conditions = [blf ? "BLF" : this.format, limits, ...filters].join(" · ");
+    // Returning to an existing report after editing criteria must not transfer
+    // the new source, regex, or line range into a single-signal recheck.
+    const narrow = this.makeRecheck(source.kind === "blf" ? source.path : undefined);
     this.discard();
+    const host: ReportHost = {
+      run: (label, task) => void this.run(label, task),
+      reveal: line => this.reveal(line),
+      error: text => this.error(text),
+      copy: text => void this.copy(text),
+      save: (query, count) => this.save(query, count),
+    };
     void this.run("扫描报文", async (progress, signal) => {
-      const info = await timing.start(source, options, progress, signal);
+      let sessionId: number | undefined;
       try {
-        if (signal.aborted || this.closed) return;
-        const page = await timing.page(info.sessionId, { view: "series", sort: "key" }, 0, progress, signal);
-        if (signal.aborted || this.closed) return;
-        const report = new TimingReport(this.panel, {
-          run: (label, task) => void this.run(label, task),
-          reveal: line => this.reveal(line),
-          error: text => this.error(text),
-          copy: text => void this.copy(text),
-          save: (query, count) => this.save(query, count),
-        }, info, name, blf, conditions);
-        report.show(page);
-        this.report = report;
+        if ("limits" in options) {
+          const info = await signalReport.start(source, options, progress, signal);
+          sessionId = info.sessionId;
+          if (signal.aborted || this.closed) return;
+          const page = await signalReport.page(sessionId, defaultSummary, 0, progress, signal);
+          if (signal.aborted || this.closed) return;
+          const report = new SignalReport(this.panel, host, info, name, blf, conditions, narrow);
+          report.show(page);
+          this.report = report;
+        } else {
+          const info = await timing.start(source, options, progress, signal);
+          sessionId = info.sessionId;
+          if (signal.aborted || this.closed) return;
+          const page = await timing.page(sessionId, { view: "series", sort: "key" }, 0, progress, signal);
+          if (signal.aborted || this.closed) return;
+          const report = new TimingReport(this.panel, host, info, name, blf, conditions);
+          report.show(page);
+          this.report = report;
+        }
         this.showReport();
       } finally {
-        if (this.report?.info !== info) release(info.sessionId);
+        if (sessionId !== undefined && this.report?.info.sessionId !== sessionId) release(sessionId);
       }
     });
+  }
+
+  // Keep only the controls and path here. Capturing TimingSource in this
+  // callback would keep a potentially large, unsaved text snapshot alive.
+  private makeRecheck(path?: string): (field: Definition) => void {
+    const form = new FormData(this.form);
+    const format = this.format;
+    return field => this.narrow(field, form, format, path);
+  }
+
+  private narrow(field: Definition, form: FormData, format: string, path?: string): void {
+    if (this.task || !this.report) return;
+    if (path) this.path = path;
+    else this.format = format;
+    this.source(!!path, false);
+    form.forEach((value, key) => { if (typeof value === "string") this.field(key).value = value; });
+    this.field("ids").value = "0x" + field.key.id.toString(16).toUpperCase();
+    this.field("channel").value = String(field.key.channel);
+    this.field("extended").value = field.key.extended ? "extended" : "standard";
+    this.field("frameKind").value = field.key.kind;
+    // A clipped label is for display only. Position still selects the full declaration.
+    this.field("signal").value = field.signal.endsWith("…") ? "" : field.signal;
+    this.field("position").value = String(field.position);
+    this.form.querySelector("[aria-invalid]")?.removeAttribute("aria-invalid");
+    this.showForm();
+    this.field("lower").focus();
   }
 
   private async copy(text: string): Promise<void> {
     try {
       this.saved = undefined;
       await navigator.clipboard.writeText(text);
-      this.feedback("已复制本页，含表头和完整行号");
+      this.feedback(this.report?.blf ? "已复制本页，含表头和完整帧号" : "已复制本页，含表头和完整行号");
     } catch (e) { this.error("复制失败，" + message(e)); }
   }
 
-  private save(query: Query, count: number): void {
+  private save(query: Query | SignalQuery, count: number): void {
     const report = this.report;
     if (!report || !count) return;
     const sessionId = report.info.sessionId;
-    const label = query.view === "series" ? "周期汇总" : "周期异常";
+    const label = { series: "周期汇总", events: "周期异常", signals: "信号汇总", runs: "越界明细" }[query.view];
     void this.run("导出 " + number(count) + " 项", async (progress, signal) => {
       const path = await save({ defaultPath: `${report.name}-${label}.csv`,
         filters: [{ name: "CSV", extensions: ["csv"] }] });
@@ -368,7 +438,7 @@ export class TimingDialog {
     this.focus = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
     this.root.close();
     this.back.hidden = false;
-    this.back.querySelector("button")!.textContent = `返回周期报告 · 第 ${number(this.report.page)} 页`;
+    this.back.querySelector("button")!.textContent = `返回${this.signals ? "越界" : "周期"}报告 · 第 ${number(this.report.page)} 页`;
     this.host.doc!.reveal(line);
   }
 
@@ -409,6 +479,12 @@ export class TimingDialog {
     if (this.report) release(this.report.info.sessionId);
     this.report = undefined;
     this.button("back").hidden = true;
+  }
+
+  /** Host-driven replacement also closes a scan that is still winding down. */
+  dismiss(): void {
+    this.closing = true;
+    this.close();
   }
 
   private close(): void {

@@ -270,6 +270,7 @@ mod tests {
         DbcCatalog {
             database: out.database.into(),
             lines,
+            path: Default::default(),
             checks: Default::default(),
         }
     }

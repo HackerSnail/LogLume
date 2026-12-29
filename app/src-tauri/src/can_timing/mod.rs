@@ -1,8 +1,10 @@
-//! A single local timing report per window. The report owns statistics and
+//! A single local period or signal report per window. The report owns statistics and
 //! a bounded event buffer, not the frame list or the editor's text snapshot.
 mod events;
 mod rows;
 mod scan;
+mod signals;
+mod spool;
 #[cfg(test)]
 mod tests;
 
@@ -22,13 +24,13 @@ fn invalid(message: &str) -> IpcError {
     IpcError::new("invalid_argument", message)
 }
 fn failed(e: impl std::fmt::Display) -> IpcError {
-    IpcError::new("io", format!("周期检查失败：{e}"))
+    IpcError::new("io", format!("CAN 检查失败：{e}"))
 }
 fn stale() -> IpcError {
-    IpcError::new("conflict", "日志或周期报告已变化，请重新检查")
+    IpcError::new("conflict", "日志、DBC 或 CAN 报告已变化，请重新检查")
 }
 fn stopped() -> IpcError {
-    IpcError::new("io", "已停止周期检查操作")
+    IpcError::new("io", "已停止 CAN 检查操作")
 }
 
 #[derive(Serialize)]
@@ -84,10 +86,19 @@ impl Job<'_> {
     }
 }
 
-struct Session {
-    summary: Summary,
+struct Periods {
     groups: Vec<(SeriesKey, Series)>,
     events: Mutex<events::Events>,
+}
+
+enum Data {
+    Periods(Periods),
+    Signals(Box<signals::Report>),
+}
+
+struct Session {
+    summary: Summary,
+    data: Data,
     source: Mutex<scan::Guard>,
     path: PathBuf,
     closed: Arc<AtomicBool>,
@@ -103,6 +114,9 @@ impl Session {
 
     fn verify(&self, docs: &AppDocs) -> Result<(), IpcError> {
         self.source.lock().map_err(|_| stale())?.check(docs)?;
+        if let Data::Signals(report) = &self.data {
+            report.verify(docs)?;
+        }
         if self.closed.load(Ordering::Relaxed) {
             return Err(stale());
         }

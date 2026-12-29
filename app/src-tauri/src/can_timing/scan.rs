@@ -1,9 +1,9 @@
 use super::events::Collector;
-use super::{invalid, stale, IpcError, Job, Session};
+use super::{failed, invalid, signals, stale, Data, IpcError, Job, Periods, Session};
 use crate::commands::build_frame_source;
 use crate::input::{DocLines, LineInput, SourceCheck};
 use crate::state::AppDocs;
-use lumelog_can::frame::SourceStats;
+use lumelog_can::frame::{Frame, SourceStats};
 use lumelog_can::source::FrameSource;
 use lumelog_can::timing::{FrameKind, Limits, SeriesFilter, Timing};
 use lumelog_can::BlfSource;
@@ -62,12 +62,13 @@ struct Scope {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Request {
     source: Source,
     scope: Scope,
     min_us: Option<String>,
     max_us: Option<String>,
+    limits: Option<signals::Settings>,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -84,18 +85,19 @@ pub struct Summary {
     pub reversals: u64,
     pub too_short: u64,
     pub too_long: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limits: Option<signals::Stats>,
 }
 
-struct Scan {
-    first: u64,
-    last: u64,
-    filter: SeriesFilter,
-    timing: Timing,
-    events: Collector,
+pub(super) struct Selection {
+    pub first: u64,
+    pub last: u64,
+    pub filter: SeriesFilter,
 }
 
-impl Scan {
-    fn new(scope: Scope, min: Option<String>, max: Option<String>) -> Result<Self, IpcError> {
+impl Scope {
+    fn selection(self) -> Result<Selection, IpcError> {
+        let scope = self;
         let first = scope.first.unwrap_or(1);
         let last = scope.last.unwrap_or(u64::MAX);
         if first == 0 || first > last {
@@ -121,50 +123,71 @@ impl Scan {
             extended: scope.extended,
             kind,
         };
-        let parse = |v: Option<String>| {
-            v.as_deref()
-                .map(str::parse::<u64>)
-                .transpose()
-                .map_err(|_| invalid("周期限值应为非负整数微秒"))
-        };
-        let min_us = parse(min)?;
-        let max_us = parse(max)?;
-        if min_us.zip(max_us).is_some_and(|(a, b)| a > b) {
-            return Err(invalid("周期下限不能超过上限"));
-        }
-        Ok(Self {
+        Ok(Selection {
             first,
             last,
             filter,
-            timing: Timing::new(Limits { min_us, max_us }),
-            events: Collector::new(),
         })
     }
+}
 
-    fn read(
-        &mut self,
-        src: &mut dyn FrameSource,
+struct Captured {
+    guard: Guard,
+    path: PathBuf,
+    stats: SourceStats,
+}
+
+impl Source {
+    fn capture(
+        self,
+        docs: &AppDocs,
         job: &mut Job<'_>,
-    ) -> Result<SourceStats, IpcError> {
-        while let Some(frame) = src.next_frame() {
-            let decoded = src.stats().decoded;
-            if decoded.is_multiple_of(1024) {
-                job.update(decoded, self.timing.frames(), 0)?;
-            }
-            if !(self.first..=self.last).contains(&frame.line_number)
-                || !self.filter.matches(&frame)
-            {
-                continue;
-            }
-            if let Some(event) = self.timing.push(&frame) {
-                self.events.push(event)?;
-            }
-            if self.timing.groups().len() > MAX_GROUPS {
-                return Err(invalid("超过 10 万个报文组，请缩小 ID、通道或行号范围"));
-            }
-        }
+        mut push: impl FnMut(&Frame) -> Result<u64, IpcError>,
+    ) -> Result<Captured, IpcError> {
         job.check()?;
-        Ok(src.stats())
+        let mut read =
+            |src: &mut dyn FrameSource, job: &mut Job<'_>| -> Result<SourceStats, IpcError> {
+                while let Some(frame) = src.next_frame() {
+                    let selected = push(&frame)?;
+                    let decoded = src.stats().decoded;
+                    if decoded.is_multiple_of(1024) {
+                        job.update(decoded, selected, 0)?;
+                    }
+                }
+                job.check()?;
+                Ok(src.stats())
+            };
+        let (guard, path, stats) = match self {
+            Source::Document {
+                doc_id,
+                input,
+                source_kind,
+                regex,
+            } => {
+                let doc = docs.get(doc_id).ok_or_else(stale)?;
+                let mut lines = DocLines::capture(doc, Some(input), Some(job.cancel.clone()))?;
+                let path = lines.path().to_owned();
+                let mut src = build_frame_source(&source_kind, &regex, &mut lines)?;
+                let stats = read(&mut *src, job)?;
+                drop(src);
+                (Guard::Document(doc_id, lines.into_check()?), path, stats)
+            }
+            Source::Blf { path } => {
+                let snapshot = DocFile::open_deferred(&path, u64::MAX)
+                    .and_then(|d| d.read_snapshot())
+                    .map_err(IpcError::from_core)?;
+                let mut src =
+                    BlfSource::from_file(snapshot.copy_reader().map_err(IpcError::from_core)?)
+                        .map_err(IpcError::from_can)?;
+                src.set_cancel(job.cancel.clone());
+                let stats = read(&mut src, job)?;
+                if let Some(e) = src.take_error() {
+                    return Err(IpcError::from_can(e));
+                }
+                (Guard::Blf(snapshot), path, stats)
+            }
+        };
+        Ok(Captured { guard, path, stats })
     }
 }
 
@@ -177,66 +200,76 @@ impl Request {
     }
 
     pub(super) fn build(self, docs: &AppDocs, job: &mut Job<'_>) -> Result<Session, IpcError> {
-        let mut scan = Scan::new(self.scope, self.min_us, self.max_us)?;
-        job.check()?;
-        let (guard, path, stats) = match self.source {
-            Source::Document {
-                doc_id,
-                input,
-                source_kind,
-                regex,
-            } => {
-                let doc = docs.get(doc_id).ok_or_else(stale)?;
-                let mut lines = DocLines::capture(doc, Some(input), Some(job.cancel.clone()))?;
-                let path = lines.path().to_owned();
-                let mut src = build_frame_source(&source_kind, &regex, &mut lines)?;
-                let stats = scan.read(&mut *src, job)?;
-                drop(src);
-                (Guard::Document(doc_id, lines.into_check()?), path, stats)
+        let selection = self.scope.selection()?;
+        let (captured, data, mut summary) = if let Some(settings) = self.limits {
+            if self.min_us.is_some() || self.max_us.is_some() {
+                return Err(invalid("信号检查不能同时指定周期限值"));
             }
-            Source::Blf { path } => {
-                let snapshot = DocFile::open_deferred(&path, u64::MAX)
-                    .and_then(|d| d.read_snapshot())
-                    .map_err(IpcError::from_core)?;
-                let mut src =
-                    BlfSource::from_file(snapshot.copy_reader().map_err(IpcError::from_core)?)
-                        .map_err(IpcError::from_can)?;
-                src.set_cancel(job.cancel.clone());
-                let stats = scan.read(&mut src, job)?;
-                if let Some(e) = src.take_error() {
-                    return Err(IpcError::from_can(e));
+            let catalog = docs.get_dbc(settings.dbc_id).ok_or_else(stale)?;
+            let mut check = settings.prepare(&catalog.database, selection)?;
+            let captured = self.source.capture(docs, job, |frame| check.push(frame))?;
+            let (report, summary) = check.finish(catalog.clone())?;
+            (captured, Data::Signals(Box::new(report)), summary)
+        } else {
+            let mut timing = Timing::new(periods(self.min_us, self.max_us)?);
+            let mut events = Collector::new();
+            let captured = self.source.capture(docs, job, |frame| {
+                if (selection.first..=selection.last).contains(&frame.line_number)
+                    && selection.filter.matches(frame)
+                {
+                    if let Some(event) = timing.push(frame) {
+                        events.push(event).map_err(failed)?;
+                    }
+                    if timing.groups().len() > MAX_GROUPS {
+                        return Err(invalid("超过 10 万个报文组，请缩小 ID、通道或行号范围"));
+                    }
                 }
-                (Guard::Blf(snapshot), path, stats)
+                Ok(timing.frames())
+            })?;
+            let mut summary = Summary {
+                selected: timing.frames(),
+                groups: timing.groups().len(),
+                issues: timing.issues(),
+                ..Summary::default()
+            };
+            let groups: Vec<_> = timing.into_groups().into_iter().collect();
+            for (_, s) in &groups {
+                summary.intervals += s.intervals;
+                summary.missing += s.missing;
+                summary.reversals += s.reversals;
+                summary.too_short += s.too_short;
+                summary.too_long += s.too_long;
             }
+            let events = Mutex::new(events.finish(summary.issues)?);
+            (captured, Data::Periods(Periods { groups, events }), summary)
         };
-        let mut summary = Summary {
-            session_id: job.id,
-            decoded: stats.decoded,
-            skipped: stats.skipped,
-            selected: scan.timing.frames(),
-            groups: scan.timing.groups().len(),
-            issues: scan.timing.issues(),
-            ..Summary::default()
-        };
-        let groups: Vec<_> = scan.timing.into_groups().into_iter().collect();
-        for (_, s) in &groups {
-            summary.intervals += s.intervals;
-            summary.missing += s.missing;
-            summary.reversals += s.reversals;
-            summary.too_short += s.too_short;
-            summary.too_long += s.too_long;
-        }
-        let events = Mutex::new(scan.events.finish(summary.issues)?);
+        summary.session_id = job.id;
+        summary.decoded = captured.stats.decoded;
+        summary.skipped = captured.stats.skipped;
         let session = Session {
-            groups,
-            events,
+            data,
             summary,
-            path,
-            source: Mutex::new(guard),
+            path: captured.path,
+            source: Mutex::new(captured.guard),
             pending: Default::default(),
             closed: job.cancel.clone(),
         };
         session.check(docs, job)?;
         Ok(session)
     }
+}
+
+fn periods(min: Option<String>, max: Option<String>) -> Result<Limits, IpcError> {
+    let parse = |v: Option<String>| {
+        v.as_deref()
+            .map(str::parse::<u64>)
+            .transpose()
+            .map_err(|_| invalid("周期限值应为非负整数微秒"))
+    };
+    let min_us = parse(min)?;
+    let max_us = parse(max)?;
+    if min_us.zip(max_us).is_some_and(|(a, b)| a > b) {
+        return Err(invalid("周期下限不能超过上限"));
+    }
+    Ok(Limits { min_us, max_us })
 }

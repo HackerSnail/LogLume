@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-29 — 桌面端按整份 DBC 检查信号越界，支持分页、回查和独立导出
+
+**Files:** `app/frontend/src/{can-regex-dialog,can-timing,can-timing-form,can-timing-grid,can-timing-model,can-timing-report,can-report-pages,can-signal-report,can-signal-report-grid,can-signal-report-model,can-signal-report.test,keymap,main}.ts`、`app/frontend/src/can-timing.css`、`app/src-tauri/src/{commands,dbc_browser,dbc_browser/checks,dbc_browser/trial,dbc_browser/trial/edit,menu,state}.rs`、`app/src-tauri/src/can_timing/{events,mod,rows,scan,spool,tests,tests/limit_checks,signals/mod,signals/records,signals/rows}.rs`、`README.md`、`docs/features.md`。
+**Why:** 无需预先把大日志解码到报文面板，直接扫描当前文档、草稿、选区或独立 BLF。复用周期报告的来源校验、可取消扫描、临时文件索引和两阶段导出。可搜信号和报文、分组排序、按方向和时钟筛选、从原文返回、按单个信号复查。保留原始整数、微秒和定义位置，导出前核对导入的 DBC 并保护其文件和硬链接。
+**验证:** `cargo test --locked -p lumelog-app --lib can_timing::` 10 通过。`npm --prefix app/frontend test -- src/can-signal-report.test.ts src/can-timing.test.ts src/can-limits.test.ts src/can-regex.test.ts src/can-regex-dialog.test.ts src/canfilter.test.ts src/dbc-model.test.ts src/ipc.test.ts src/keymap.test.ts src/menu-contract.test.ts` 122 通过，`vitest run --maxWorkers=3 --minWorkers=1` 966 通过，`npm --prefix app/frontend run build` 通过。`cargo test --locked --workspace` 918 通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings` 通过。修正扩展帧测试使用的 DBC 定义和旧版 TypeScript 目标不支持的测试 API 后重跑通过。Windows WebView2 实测在解码 8,192 帧时停止再重查。65,536 帧文本、8,388,608 帧文本、1,200,000 帧 BLF 分别导出 1,024、131,072 和 9,375 段，三份 CSV 均与命令行逐字节一致。核对 435 像素窄窗、组合条件、复制、从第 328 页定位第 8,388,528 行并返回、单信号复查、导入新 DBC 和编辑后关闭旧报告、旧周期检查最后一页。
+
 ## 2026-12-29 — 命令行流式检查整份 DBC 的物理值越界段
 
 **Files:** `crates/lumelog-can/src/{limits,limits/series,limits/report,dbc,decode,lib,timing}.rs`、`crates/lumelog-can/src/bin/{lumelog-can,limits/mod,selection/mod,timing/mod}.rs`、`crates/lumelog-can/tests/{limits.rs,data/limits.dbc}`、`README.md`、`docs/features.md`。

@@ -301,6 +301,7 @@ mod tests {
         DbcCatalog {
             database: Arc::new(result.database),
             lines,
+            path: Default::default(),
             checks: Default::default(),
         }
     }

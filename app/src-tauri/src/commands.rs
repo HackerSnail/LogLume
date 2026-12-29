@@ -842,7 +842,7 @@ pub async fn dbc_import(app: AppHandle, path: String) -> Result<DbcInfo, IpcErro
         let (messages, errors) = dbc_summaries(&outcome, &lines);
         let version = outcome.database.version.clone();
         let node_count = outcome.database.nodes.len();
-        let dbc_id = app.state::<AppDocs>().insert_dbc(outcome.database, lines);
+        let dbc_id = app.state::<AppDocs>().insert_dbc(outcome.database, lines, path.into());
         Ok(DbcInfo { dbc_id, version, node_count, messages, errors })
     })
     .await

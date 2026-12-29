@@ -22,6 +22,7 @@ pub struct DocSnapshot {
 }
 
 pub struct DbcCatalog {
+    pub path: std::path::PathBuf,
     pub database: Arc<Database>,
     pub lines: Vec<MessageLines>,
     pub checks: std::sync::OnceLock<Vec<lumelog_can::dbc::check::Issue>>,
@@ -145,9 +146,9 @@ impl AppDocs {
     }
 
     /// Register a freshly imported DBC database, returning its id.
-    pub fn insert_dbc(&self, database: Database, lines: Vec<MessageLines>) -> u64 {
+    pub fn insert_dbc(&self, database: Database, lines: Vec<MessageLines>, path: std::path::PathBuf) -> u64 {
         let id = Self::next_id(&self.next_dbc_id);
-        let catalog = DbcCatalog { database: Arc::new(database), lines, checks: Default::default() };
+        let catalog = DbcCatalog { path, database: Arc::new(database), lines, checks: Default::default() };
         self.dbc.lock().unwrap().insert(id, Arc::new(catalog));
         id
     }
@@ -169,8 +170,8 @@ mod tests {
     #[test]
     fn dbc_store_roundtrip() {
         let s = AppDocs::default();
-        let a = s.insert_dbc(Database::default(), vec![]);
-        let b = s.insert_dbc(Database::default(), vec![]);
+        let a = s.insert_dbc(Database::default(), vec![], Default::default());
+        let b = s.insert_dbc(Database::default(), vec![], Default::default());
         assert_ne!(a, b, "each import mints a distinct id");
         let job = s.get_dbc(a).unwrap().database.clone();
         s.remove_dbc(a);

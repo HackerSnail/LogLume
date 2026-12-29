@@ -60,7 +60,7 @@ export const timing = {
   page(sessionId: number, query: Query, offset: number, progress: Progress, signal: AbortSignal): Promise<Page> {
     return runWithProgress("can_timing_page", { sessionId, query, offset, limit: pageSize }, progress, signal);
   },
-  prepare(sessionId: number, query: Query, targetPath: string, progress: Progress, signal: AbortSignal):
+  prepare(sessionId: number, query: Query | import("./can-signal-report-model").SignalQuery, targetPath: string, progress: Progress, signal: AbortSignal):
     Promise<{ id: number; written: number }> {
     return runWithProgress("can_timing_export", { sessionId, query, targetPath }, progress, signal);
   },
@@ -77,12 +77,12 @@ export class FieldError extends Error {
 }
 
 /** Convert decimal text before crossing IPC. Never round sub-µs limits. */
-function micros(field: string, text: string): string | undefined {
+export function micros(field: string, text: string): string | undefined {
   if (!text.trim()) return;
   const m = /^(\d+)(?:\.(\d{1,3}))?$/.exec(text.trim());
-  if (!m) throw new FieldError(field, "周期限值请填非负毫秒数，最多三位小数");
+  if (!m) throw new FieldError(field, "请填非负毫秒数，最多三位小数");
   const us = (m[1] + (m[2] ?? "").padEnd(3, "0")).replace(/^0+/, "") || "0";
-  if (us.length > 20 || BigInt(us) > (1n << 64n) - 1n) throw new FieldError(field, "周期限值超出范围");
+  if (us.length > 20 || BigInt(us) > (1n << 64n) - 1n) throw new FieldError(field, "毫秒数超出范围");
   return us;
 }
 

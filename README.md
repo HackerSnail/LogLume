@@ -48,7 +48,7 @@ VS Code 功能全，但启动和内存开销大，打开 GB 级日志容易把�
 * **文件对比**。`Ctrl+Alt+D`、标签右键或命令面板打开。左、右侧可分别选文档、打开文件或限定原始行范围。已修改的文件默认对照当前磁盘内容，按标签所选编码读取。支持只看差异、忽略大小写和空白变化、用 `F3` / `Shift+F3` 切换差异、双击回到原文，并复制或导出统一差异文件。按空格勾选一处或多处差异，点“合并”选择更新哪一侧。可一次撤销，不会自动保存。
 * **日志直接转表格**。在工控工具打开“日志和插件解析为表格”，自动识别 JSON Lines、logfmt 和常规时间级别日志。用“选列与范围”选择嵌套字段和原始行号区间，点“未识别”核对坏行。支持未保存文本和只读大文件。每批最多 20 万行、64 MiB 单元格文本，复制和“导出本批”沿用表格的筛选、排序和勾选。
 * **全量导出日志字段**。五种内置日志解析方式都可直接点“全量导出”，按原始行号跨批次写出完整值。可选列和范围，输出 CSV、TSV 或 JSONL。默认跳过并报告异常，也可遇错即停或单独导出未识别行。命令行可用 `lumelog fields`。
-* **试跑 CAN 正则**。在工控工具或 `Ctrl+Shift+P` 打开「CAN 正则试跑与规则」，选择内置示例或输入自己的表达式。可从文档开头、当前行或手填样本预览最多 12 行，核对通道、时间、ID、帧类型、数据和跳过原因。「应用到面板」只设置当前文档的报文源，「应用并解析全文」立即解析。周期检查里也能试跑，确认后只填入正则。点「保存规则」才会将规则写入本机，样本不保存。
+* **试跑 CAN 正则**。在工控工具或 `Ctrl+Shift+P` 打开「CAN 正则试跑与规则」，选择内置示例或输入自己的表达式。可从文档开头、当前行或手填样本预览最多 12 行，核对通道、时间、ID、帧类型、数据和跳过原因。「应用到面板」只设置当前文档的报文源，「应用并解析全文」立即解析。周期和信号越界检查里也能试跑，确认后只填入正则。点「保存规则」才会将规则写入本机，样本不保存。
 * **自定义日志拆列**。在工控工具或 `Ctrl+Shift+P` 中选“自定义正则解析为表格”。写一个命名组就能生成一列，例如 `ECU(?<id>[0-9]+)\s+RPM:(?<rpm>[0-9.]+)`。用当前行、文档开头、内置示例或手填样本试跑，再选列和范围。仅点“保存规则”才会把名称、正则和大小写设置写到本机，样本不保存。
 * **插件结果表格**。在工控工具里打开“插件解析为表格”，按列、数值、空值或正则筛选。点表头排序，Shift 点表头按文本排。勾选后可复制、提取到新文档或按当前顺序分批导出 CSV、TSV、JSONL，点击数据行返回源日志。
 * **脚本管理器**。命令面板选“脚本…”，直接编辑或从去空行、筛告警、连续去重、加行号、提取 JSONL 等模板开始。`Ctrl+S` 保存，`Ctrl+Shift+S` 另存为 UTF-8 副本，`Ctrl+Enter` 运行并导出。遇到同名或磁盘版本变化会保留原文件。
@@ -118,6 +118,12 @@ Windows 需要 10 及以上，这是 Tauri v2 与 WebView2 运行时的最低要
 在「工控工具 → CAN 周期检查」中直接扫描当前日志、未保存草稿或单独选择的 BLF，无需先解码到面板。以 10 ms 周期、允许偏差 1 ms 为例，填下限 `9`、上限 `11`，ID 填 `0x123` 或 `0x120..0x12F`。限值含两端，可保留三位小数。两项留空时仍检查缺失时间戳和时间倒退。支持按原文行号或 BLF 帧序号限定范围，点「使用选区」可带入文本选区的起止行。
 
 分组汇总和明细以微秒显示，按通道、ID、标准 / 扩展及帧类型分别计算。为保持相邻关系，面板的字节、信号、消息名和时间筛选不参与检查。点异常次数查该组，点前后行号定位原文，「返回周期报告」恢复当前页。BLF 只显示帧序号。输入页码按回车或用 Page Up / Page Down 翻页，「复制本页」复制含表头的制表符文本，「导出 CSV」保存当前排序和筛选下的全部页。
+
+**检查整份 DBC 的信号越界**。在「工控工具 → CAN 信号越界检查」或报文面板点「越界检查」，没有 DBC 时先选择文件。直接扫描当前文档、草稿或 BLF，支持选区、行号或帧号范围。点「清空条件」可去掉面板带入的 ID、格式、通道及信号条件。留空上下限时使用 DBC 的有效范围，等值占位会跳过。只查一个信号时可自定义单侧或双侧限值，未填的一侧不限。ID 用 `0x123` 表示十六进制，信号定义序号从 1 开始。
+
+例如要求至少 4 帧连续越界、跨度达到 30 ms、相邻间隔不超过 15 ms，分别填 `4`、`30`、`15`。恢复正常、方向变化或缺读数都会断段。填最大间隔时，缺时间或时间倒退也会断段。填最短跨度后只保留时间有效的段。检查统计会分开列出短帧、未激活、选择器异常和非有限读数。
+
+在汇总搜索 `CAN0 0x123 #2` 后按回车，点越界计数看明细，或点信号名单独复查。明细可按方向和时间状态过滤，点首行、峰值行或末行定位原文，再点「返回越界报告」继续浏览。BLF 显示解码帧号。复制包含本页表头，CSV 按当前筛选和顺序导出所有页。跨度、时间戳用微秒，峰值原始整数保留完整位数。
 
 要逐帧查看数据，在「工控工具」中解析日志，点「ID 统计」查看同通道、同 ID、同格式和帧类型的数量、平均/最小/最大间隔和时间倒退次数。点一组查看明细，再点「返回统计」恢复原筛选。「复制统计」可直接粘贴到表格。明细表里用 ↑/↓ 选帧、空格展开与同组上一帧的字节差异、回车定位源行。可按通道、帧类型和连续字节（如 `DE AD`）等条件筛选后导出 CSV 或 JSONL。
 
@@ -463,6 +469,12 @@ Move with the arrow keys, extend a selection with `Shift`, or click a source lin
 Choose **CAN 周期检查** in the industrial tools menu to scan the open log, unsaved editor text, or a separate BLF directly. For a 10 ms period with a 1 ms tolerance, enter `9` and `11` as the inclusive bounds. Limits accept up to three decimal places in milliseconds. Leave them blank to check only for missing and reversed timestamps. Enter `0x123` or `0x120..0x12F` for the ID. You can restrict the scan to selected lines, a line range or BLF frame numbers.
 
 The report shows microseconds and separates each channel, ID, format and frame kind. It ignores payload, signal, message and time filters to keep adjacent frames together. Select a count to inspect anomalies, then either line number to jump to the source. Return to resume on the same page. BLF shows frame numbers only. Enter a page number or use Page Up and Page Down. Copy takes the current page with a tab-separated header. CSV exports every page in the current order and scope.
+
+**Check signal limits across a DBC.** Choose **CAN 信号越界检查** in Industrial Tools or **越界检查** in the CAN panel. Select a DBC if prompted. Scan the current document, an unsaved draft, a selection, a line range or a BLF directly. Clear conditions to remove prefilled filters. Leave both physical bounds blank to use valid DBC ranges. Equal placeholder bounds are skipped. Custom bounds apply to one definition, with any omitted side unrestricted. Use `0x123` for hexadecimal IDs and one-based positions for signal definitions.
+
+For example, enter `4` consecutive frames, `30` ms minimum span and `15` ms maximum gap. In-range or unavailable readings and changes of direction end a run. With a maximum gap, missing or reversed timestamps also split runs. A minimum span requires valid timing. Expand the statistics for short frames, inactive multiplexed signals, invalid selectors and non-finite readings.
+
+Search for `CAN0 0x123 #2` and press Enter. Select a count to inspect runs, or a signal name to recheck it individually. Filter by direction and timestamp status. Jump to the first, peak or last source line and return to the same page. BLF shows decoded frame numbers. Copy includes the current page and headers. CSV exports all filtered pages in the displayed order, preserving timestamps and spans in microseconds and the exact raw integer at the peak.
 
 For frame-by-frame inspection, open ID statistics (「ID 统计」) after decoding a log. Each channel, ID, ID format and frame type has its own count, mean/min/max interval and clock reversal count. Open any group to inspect frames, return to restore the previous filters, or copy the summary into a spreadsheet. In the frame grid, use ↑/↓ to select a frame, Space to compare bytes with the previous visible frame in its group, and Enter to jump to the source. Channel, frame type and contiguous byte filters such as `DE AD` also apply to CSV and JSONL exports.
 

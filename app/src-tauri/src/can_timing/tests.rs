@@ -1,3 +1,5 @@
+mod limit_checks;
+
 use super::rows::Sort;
 use super::*;
 use lumelog_can::timing::{Event, FrameKind, Issue};
@@ -57,15 +59,22 @@ impl Fixture {
     }
 
     fn request(&self, scope: Value, buffer: Option<&str>) -> Request {
+        let mut request = self.input(scope, buffer);
+        request["minUs"] = json!("9000");
+        request["maxUs"] = json!("11000");
+        serde_json::from_value(request).unwrap()
+    }
+
+    fn input(&self, scope: Value, buffer: Option<&str>) -> Value {
         let doc = self.docs.get(self.id).unwrap();
         let d = doc.lock().unwrap();
-        serde_json::from_value(json!({
+        json!({
             "source": {
                 "kind": "document", "docId": self.id, "sourceKind": "candump",
                 "input": { "revision": d.revision(), "encoding": d.encoding().as_str(), "text": buffer }
             },
-            "scope": scope, "minUs": "9000", "maxUs": "11000"
-        })).unwrap()
+            "scope": scope
+        })
     }
     fn session(&self) -> Session {
         self.request(json!({}), None)

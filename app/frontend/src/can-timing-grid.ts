@@ -9,7 +9,7 @@ interface GridActions {
   detail(group: Group, issue?: Issue): void;
 }
 
-function link(label: string, title: string, run: () => void): HTMLButtonElement {
+export function link(label: string, title: string, run: () => void): HTMLButtonElement {
   const button = document.createElement("button");
   button.type = "button";
   button.textContent = label;
@@ -19,7 +19,7 @@ function link(label: string, title: string, run: () => void): HTMLButtonElement 
   return button;
 }
 
-function cell(row: HTMLTableRowElement, value: number | string | HTMLElement, name?: string): HTMLTableCellElement {
+export function cell(row: HTMLTableRowElement, value: number | string | HTMLElement, name?: string): HTMLTableCellElement {
   const td = row.insertCell();
   if (name) td.className = name;
   td.append(typeof value === "number" ? number(value) : value);

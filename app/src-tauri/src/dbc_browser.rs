@@ -306,6 +306,7 @@ mod tests {
         DbcCatalog {
             database: Arc::new(result.database),
             lines,
+            path: Default::default(),
             checks: Default::default(),
         }
     }
@@ -476,7 +477,7 @@ mod tests {
     fn releasing_a_catalog_does_not_revoke_in_flight_reads_or_hide_a_stale_id() {
         let docs = AppDocs::default();
         let (o, lines) = parse_lenient_with_lines("BO_ 7 Speed: 1 Bus\n");
-        let id = docs.insert_dbc(o.database, lines);
+        let id = docs.insert_dbc(o.database, lines, Default::default());
         let db = requested_dbc(&docs, Some(id)).unwrap().unwrap();
         docs.remove_dbc(id);
         assert_eq!(db.messages[0].name, "Speed");

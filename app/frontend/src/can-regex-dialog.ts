@@ -43,7 +43,7 @@ function summary(result: PatternTrial): string {
   return `识别 ${frames.length}/${result.rows.length} 帧${missing ? " · 缺时间戳 " + missing : ""}`;
 }
 
-export function openCanPattern(source: TrialSource, initial: string, target: "panel" | "timing",
+export function openCanPattern(source: TrialSource, initial: string, target: "panel" | "timing" | "limits",
   apply: (pattern: string, run: boolean) => void): void {
   const ignoreCase = initial.startsWith("(?i)");
   const pattern = ignoreCase ? initial.slice(4) : initial;
@@ -53,7 +53,7 @@ export function openCanPattern(source: TrialSource, initial: string, target: "pa
   }, {
     store: CAN_RULE_STORE, title: "CAN 正则试跑与规则", examples: canExamples,
     hint: CAN_REGEX_HINT + "。可选 channel、extended（STD / EXT）、kind（classic / fd / remote / error）、fd、brs、esi、dlc。每行取首个匹配，使用 Rust 正则。",
-    preview, summary, action: panel ? "应用到面板" : "填入周期检查",
+    preview, summary, action: panel ? "应用到面板" : target === "limits" ? "填入越界检查" : "填入周期检查",
     alternate: panel ? { name: "decode", label: "应用并解析全文" } : undefined,
     footer: "试跑最多 12 行，不保存样本。时间统一显示为毫秒。",
   });
