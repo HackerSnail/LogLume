@@ -1,7 +1,8 @@
 import { el, errorMessage } from "./dbc-detail";
 import { formula, messageId, typeLabel, type Catalog } from "./dbc-model";
-import { candumpText, parsePayload, payloadText, readTrial, trialCells, trialTsv,
+import { candumpText, parsePayload, payloadText, readTrial, collectTrialTsv, trialTsv, TRIAL_COPY_LIMIT,
   TrialHistory, type Sample, type TrialPage, type TrialQuery } from "./dbc-trial-model";
+import { comparisonSummary, renderReadings } from "./dbc-trial-compare";
 import { TrialBytes } from "./dbc-trial-bits";
 import { TrialEditor } from "./dbc-trial-edit";
 import { floatBits } from "./canseries";
@@ -47,11 +48,21 @@ const template = `
     <option value="active">已解码</option>
     <option value="inactive">复用未激活</option>
     <option value="short">载荷不足</option>
+    <optgroup label="信号对照">
+      <option value="changed">仅看变化</option>
+      <option value="compared">对照全部</option>
+      <option value="modified">值变化</option>
+      <option value="gained">新增读数</option>
+      <option value="lost">缺失读数</option>
+      <option value="status">原因变化</option>
+    </optgroup>
   </select>
+  <button data-act="compare" aria-pressed="false" title="与原帧或逐位对照中指定的基准比较">信号对照</button>
   <button data-act="prev" aria-label="试算上一页">‹</button>
   <span class="dt-page"></span>
   <button data-act="next" aria-label="试算下一页">›</button>
 </div>
+<div class="dt-comparison" role="status" hidden></div>
 <div class="dt-scroller" tabindex="0" role="grid" aria-label="信号试算结果">
   <table>
     <thead><tr><th>序号</th><th>信号</th><th>复用</th><th>原始值</th><th>物理值</th><th>单位</th><th>枚举</th><th>状态</th></tr></thead>
@@ -65,6 +76,7 @@ const template = `
   <small role="status"></small>
   <button data-act="edit" title="通过物理值、原始值或十六进制位模式更新试算副本">修改信号…</button>
   <button data-act="rows" title="按当前筛选复制本页信号和载荷为 TSV">复制本页</button>
+  <button data-act="allRows" title="按当前筛选跨页复制全部匹配信号，最多 16 MiB" hidden>复制全部匹配</button>
   <button data-act="definition" class="dbc-primary">查看定义</button>
 </footer>`;
 
@@ -79,6 +91,9 @@ export class TrialDialog {
   private scroller: HTMLElement;
   private data: number[] = [];
   private page?: TrialPage;
+  private query?: TrialQuery;
+  private collecting?: object;
+  private get comparing() { return !!this.category.selectedOptions[0]?.closest("optgroup"); }
   private selected = -1;
   private resize?: ResizeObserver;
   private closed = false;
@@ -105,6 +120,7 @@ export class TrialDialog {
     this.bytes = new TrialBytes(this.get(".dt-payload"), parsePayload(sample ? original : this.input.value), !!sample, {
       apply: data => { if (host.current()) this.replace(payloadText(data), false); },
       copy: text => void this.copy(text, "字节差异"),
+      pinned: () => { if (this.comparing) this.refresh(0); },
     });
     this.button("undo").onclick = () => this.replace(this.history.step(false));
     this.button("redo").onclick = () => this.replace(this.history.step(true));
@@ -126,8 +142,13 @@ export class TrialDialog {
       ...Array<number>(this.msg.dlc - this.data.length).fill(0)]));
     this.button("copy").onclick = () => void this.copy(payloadText(this.data, ""), "HEX");
     this.button("frame").onclick = () => void this.copy(candumpText(this.msg, this.data, sample), "candump 数据帧");
+    this.button("compare").onclick = () => {
+      this.category.value = this.comparing ? "all" : "changed";
+      this.refresh(0);
+    };
+    this.button("allRows").onclick = () => void this.copyAll();
     this.button("rows").onclick = () => {
-      if (this.page) void this.copy(trialTsv(this.msg, this.data, this.page.rows), `本页 ${this.page.rows.length} 个信号`);
+      if (this.page) void this.copy(trialTsv(this.msg, this.data, this.page.rows, this.query?.baseline), `本页 ${this.page.rows.length} 个信号`);
     };
     this.button("definition").onclick = () => this.inspect();
     this.button("prev").onclick = () => this.flip(-1);
@@ -226,6 +247,11 @@ export class TrialDialog {
     this.offset = offset;
     this.selected = -1;
     this.page = undefined;
+    this.query = undefined;
+    this.cancelCollection();
+    this.button("allRows").hidden = true;
+    this.button("compare").setAttribute("aria-pressed", String(this.comparing));
+    this.get(".dt-comparison").hidden = true;
     this.get("tbody").replaceChildren();
     this.get(".dt-page").textContent = this.get(".dt-selected").textContent = "";
     this.get(".dt-empty").textContent = "";
@@ -259,6 +285,7 @@ export class TrialDialog {
       message: this.host.message, data: this.data, offset, text: this.search.value,
       category: this.category.value as TrialQuery["category"],
     };
+    if (this.comparing) query.baseline = this.bytes.baseline;
     const fetch = async () => {
       try {
         const page = await readTrial(this.host.catalog.info.dbcId, query);
@@ -266,6 +293,7 @@ export class TrialDialog {
         if (!this.host.current()) return this.close();
         if (offset && offset >= page.count) return this.refresh(0);
         this.page = page;
+        this.query = query;
         const { active, inactive, short } = page.counts;
         stats.textContent = size + ` · 已解码 ${active} · 复用未激活 ${inactive} · 载荷不足 ${short}`;
         this.render(page);
@@ -287,8 +315,18 @@ export class TrialDialog {
     this.button("prev").disabled = !offset;
     this.button("next").disabled = offset + limit >= count;
     this.button("rows").disabled = !rows.length;
+    this.button("allRows").hidden = count <= limit;
+    if (page.differences) {
+      const summary = this.get(".dt-comparison");
+      summary.textContent = comparisonSummary(page.differences, this.bytes.label);
+      summary.title = `基准 HEX　${payloadText(this.query?.baseline ?? []) || "0 字节"}`;
+      summary.hidden = false;
+    }
     this.get(".dt-page").textContent = count ? `${offset + 1}–${offset + rows.length} / ${count}` : "0 项";
     this.get(".dt-empty").textContent = !rows.length ? (this.msg.signalCount ? "没有匹配的信号" : "这条报文没有信号定义") : "";
+    if (!rows.length && page.differences && !this.search.value.trim() && this.category.value === "changed") {
+      this.get(".dt-empty").textContent = "与基准相比，信号读数和可用状态没有变化";
+    }
     const body = this.get("tbody");
     rows.forEach((row, i) => {
       const tr = el("tr");
@@ -298,11 +336,7 @@ export class TrialDialog {
       tr.classList.toggle("dt-unavailable", !row.value);
       tr.onclick = () => { this.scroller.focus({ preventScroll: true }); this.select(i); };
       tr.ondblclick = () => { this.select(i); this.inspect(); };
-      for (const cell of trialCells(row)) tr.append(el("td", "", cell || "—"));
-      if (row.value?.enumText === "") tr.cells[6].textContent = "（空文本）";
-      if (row.value?.rawExact && !row.value.floatType) {
-        tr.cells[4].title = "物理值按双精度浮点数计算，完整整数见原始值";
-      }
+      renderReadings(tr, row);
       body.append(tr);
     });
     this.scroller.setAttribute("aria-rowcount", String(count + 1));
@@ -378,10 +412,42 @@ export class TrialDialog {
     this.host.definition(row.signal.position);
   }
 
+  private cancelCollection() {
+    this.collecting = undefined;
+    this.button("allRows").textContent = "复制全部匹配";
+  }
+
+  private async copyAll() {
+    const page = this.page, query = this.query;
+    if (!page || !query || !this.host.current() || this.closed) return;
+    const btn = this.button("allRows");
+    if (this.collecting) {
+      this.cancelCollection();
+      this.tell("已取消复制");
+      return;
+    }
+    const job = this.collecting = {};
+    const current = () => this.collecting === job && !this.closed && this.host.current();
+    btn.textContent = "取消复制";
+    this.tell("正在读取全部匹配信号…");
+    try {
+      const text = await collectTrialTsv(this.host.catalog.info.dbcId, this.msg, query, page.count, current,
+        n => this.tell(`已读取 ${n} / ${page.count} 个信号`));
+      if (text === undefined || !current()) return;
+      this.cancelCollection();
+      await this.copy(text, `全部 ${page.count} 个匹配信号`);
+    } catch (e) {
+      if (current()) this.tell(errorMessage(e), true);
+    } finally {
+      if (this.collecting === job) this.cancelCollection();
+    }
+  }
+
   private async copy(text: string, what: string) {
+    this.cancelCollection();
     const ticket = this.version;
     if (!this.host.current() || this.closed) return;
-    if (text.length > 16 * 1024 * 1024 || new TextEncoder().encode(text).length > 16 * 1024 * 1024) {
+    if (text.length > TRIAL_COPY_LIMIT || new TextEncoder().encode(text).length > TRIAL_COPY_LIMIT) {
       return this.tell("内容超过 16 MiB，请缩小筛选范围", true);
     }
     try {

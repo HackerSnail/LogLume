@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { call } from "./ipc";
 import { TrialDialog } from "./dbc-trial";
-import { candumpText, parsePayload, payloadText, TrialHistory, trialInput, trialPresets, trialTsv, type TrialPage, type TrialRow } from "./dbc-trial-model";
+import { candumpText, collectTrialTsv, parsePayload, payloadText, TrialHistory, trialInput, trialPresets, trialTsv, type TrialPage, type TrialRow } from "./dbc-trial-model";
 import type { DbcSignal } from "./dbc-model";
 
 vi.mock("./ipc", () => ({ call: vi.fn(), IpcError: class extends Error {} }));
@@ -68,6 +68,43 @@ describe("manual DBC payloads", () => {
     for (let i = 0; i < 60; i++) h.record(String(i));
     for (let i = 1; i <= 50; i++) expect(h.step(false)).toBe(String(59 - i));
     expect(h.canUndo).toBe(false);
+  });
+
+  it("exports exact codes, bit patterns, missing readings and escaped enum text on both sides", () => {
+    const r = row(0), lost = row(1);
+    r.signal.length = 64;
+    r.value!.rawExact = "18446744073709551614";
+    r.value!.enumText = "\t@cmd";
+    r.before = { change: "modified", value: { ...r.value!, rawExact: "18446744073709551615", enumText: "=7" }, issue: null };
+    lost.before = { change: "lost", value: lost.value, issue: null };
+    lost.value = null;
+    lost.issue = "至少需要 2 字节";
+    const lines = trialTsv(message, [254], [r, lost], [255, 255]).split("\r\n").map(s => s.split("\t"));
+    expect(lines.map(a => a.length)).toEqual([24, 24, 24]);
+    expect(lines[1].slice(5, 7)).toEqual(["18446744073709551615", "18446744073709551614"]);
+    expect(lines[1].slice(9, 11)).toEqual(["'=7", "' @cmd"]);
+    expect(lines[1].slice(13, 15)).toEqual(["0xFFFFFFFFFFFFFFFF", "0xFFFFFFFFFFFFFFFE"]);
+    expect(lines[2].slice(11, 15)).toEqual(["", "至少需要 2 字节", "0x7", ""]);
+    expect(lines[2].slice(-2)).toEqual(["FFFF", "FE"]);
+    expect(() => trialTsv(message, [], [row(0)], [])).toThrow("缺少基准");
+  });
+
+  it("copies sparse declaration chunks once and stops before inconsistent or cancelled results reach the clipboard", async () => {
+    const query = { message: 0, text: "State", category: "all" as const, data: [3], offset: 60 };
+    const progress = vi.fn();
+    const read = (current = () => true) => collectTrialTsv(9, message, query, 3, current, progress);
+    send.mockReset().mockResolvedValueOnce([row(0), row(17)]).mockResolvedValueOnce([row(61)]);
+    expect(await read()).toBe(trialTsv(message, [3], [row(0), row(17), row(61)]));
+    expect(send.mock.calls[1]).toEqual(["dbc_trial_chunk", { dbcId: 9, query, cursor: 18 }]);
+    expect(progress.mock.calls).toEqual([[2], [3]]);
+    for (const stale of [[], [row(1), row(1)], [row(63)], [row(0), row(1), row(3), row(4)]]) {
+      send.mockResolvedValueOnce(stale);
+      await expect(read()).rejects.toThrow("结果已变化");
+    }
+    send.mockResolvedValueOnce([row(1)]);
+    let active = true;
+    expect(await read(() => { const old = active; active = false; return old; })).toBeUndefined();
+    send.mockReset();
   });
 
   it("recognises whole HEX bytes without joining half-bytes or silently truncating long input", () => {
@@ -329,6 +366,50 @@ describe("DBC trial dialog", () => {
     await vi.waitFor(() => expect(dlg.querySelector<HTMLButtonElement>("[data-edit=apply]")!.disabled).toBe(false));
     expect(send.mock.calls[1][1]).toMatchObject({ edit: { text: "0", mode: "physical" } });
     expect(input.value).toBe("01 FF");
+  });
+
+  it("compares only when requested, displays different NaN bits and refreshes after pinning", async () => {
+    const result = page(), r = result.rows[1];
+    r.signal.length = 32;
+    r.value = { ...r.value!, floatType: "f32", rawFloat: "NaN", raw: 0x7fc00001, physical: null };
+    r.before = { change: "modified", issue: null, value: { ...r.value, raw: 0x7fc00002 } };
+    const compared = { ...result, offset: 0, count: 1, rows: [r], differences: { modified: 1, gained: 0, lost: 0, status: 0 } };
+    send.mockResolvedValueOnce(page()).mockResolvedValue(compared);
+    const { dlg, btn } = open();
+    await vi.waitFor(() => expect(btn("rows").disabled).toBe(false));
+    btn("zero").click();
+    btn("compare").click();
+    await vi.waitFor(() => expect(btn("rows").disabled).toBe(false));
+    expect(send.mock.calls[2][1]).toMatchObject({ query: { category: "changed", data: [0, 0, 0], baseline: [1, 255] } });
+    expect(dlg.querySelector(".dt-old")!.textContent).toContain("0x7FC00002");
+    expect(dlg.querySelector(".dt-new")!.textContent).toContain("0x7FC00001");
+    expect(dlg.querySelector(".dt-comparison")!.textContent).toContain("值变化 1");
+    dlg.querySelector<HTMLButtonElement>("[data-byte=toggle]")!.click();
+    dlg.querySelector<HTMLButtonElement>("[data-byte=pin]")!.click();
+    expect(send.mock.calls[3][1]).toMatchObject({ query: { baseline: [0, 0, 0] } });
+    btn("compare").click();
+    expect(send.mock.calls[4][1]).not.toHaveProperty("query.baseline");
+  });
+
+  it("cancels pending multi-page clipboard operations on a new copy, manual cancel, or payload change", async () => {
+    const writeText = vi.fn(async (_s: string) => {});
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    let resolve!: (p: TrialRow[]) => void;
+    const pending = () => new Promise<TrialRow[]>(done => { resolve = done; });
+    send.mockResolvedValueOnce(page()).mockImplementationOnce(pending).mockImplementationOnce(pending)
+      .mockImplementationOnce(pending).mockResolvedValue(page());
+    const { btn, type } = open();
+    await vi.waitFor(() => expect(btn("rows").disabled).toBe(false));
+    const rows = Array.from({ length: 62 }, (_, i) => row(i));
+    for (const cancel of [() => btn("allRows").click(), () => btn("frame").click(), () => type("00")]) {
+      btn("allRows").click();
+      expect(btn("allRows").textContent).toBe("取消复制");
+      cancel();
+      resolve(rows);
+      await new Promise(requestAnimationFrame);
+      expect(btn("allRows").textContent).toBe("复制全部匹配");
+    }
+    expect(writeText.mock.calls).toEqual([["can3 123##301FF"]]);
   });
 
   it("discards late rows and stale copy actions, validates input and coalesces rapid changes", async () => {

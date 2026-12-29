@@ -4,19 +4,28 @@ import { floatBits } from "./canseries";
 import { clipboardLine } from "./parser-results";
 
 export type Sample = Pick<FrameJson, "lineNumber" | "dataHex" | "isFd" | "brs" | "esi" | "channel">;
-export interface TrialRow {
-  signal: DbcSignal;
+export const changeText = {
+  same: "未变化", modified: "值变化", gained: "新增读数", lost: "缺失读数", status: "原因变化",
+};
+type Change = keyof typeof changeText;
+export interface Reading {
   value: SignalValueJson | null;
   issue: string | null;
 }
+export interface TrialRow extends Reading {
+  signal: DbcSignal;
+  before?: Reading & { change: Change };
+}
 export interface TrialPage extends Page<TrialRow> {
   counts: { active: number; inactive: number; short: number };
+  differences?: Record<Exclude<Change, "same">, number>;
 }
 export interface TrialQuery {
   message: number;
   data: number[];
   text: string;
-  category: "all" | "active" | "inactive" | "short";
+  category: "all" | "active" | "inactive" | "short" | "compared" | "changed" | Exclude<Change, "same">;
+  baseline?: number[];
   offset: number;
 }
 
@@ -55,12 +64,13 @@ export function trialCells(row: TrialRow): string[] {
   const raw = v ? v.rawFloat ?? v.rawExact ?? String(v.raw) : "";
   return [
     String(s.position + 1), s.name, s.mux, raw,
-    v?.physical == null ? "" : String(v.physical), s.unit, v?.enumText ?? "",
+    v?.physical == null ? "" : Object.is(v.physical, -0) ? "-0" : String(v.physical), s.unit, v?.enumText ?? "",
     issue ?? (v?.physical == null ? "物理值无效" : v.enumMissing ? "未定义枚举" : ""),
   ];
 }
 
-export function trialTsv(msg: DbcMsgSummary, data: number[], rows: TrialRow[]): string {
+export function trialTsv(msg: DbcMsgSummary, data: number[], rows: TrialRow[], baseline?: number[]): string {
+  if (baseline) return comparisonTsv(msg, data, rows, baseline);
   const bytes = payloadText(data, "");
   const header = ["序号", "信号", "复用", "原始值", "物理值", "单位", "枚举", "状态",
     "类型", "浮点原始位", "起始位", "位长", "位序", "声明行号", "报文", "ID", "载荷 (HEX)"];
@@ -70,6 +80,55 @@ export function trialTsv(msg: DbcMsgSummary, data: number[], rows: TrialRow[]): 
       String(s.startBit), String(s.length), s.littleEndian ? "Intel" : "Motorola", String(s.line),
       msg.name, messageId(msg), bytes]);
   })].join("\r\n");
+}
+
+function comparisonTsv(msg: DbcMsgSummary, data: number[], rows: TrialRow[], baseline: number[]) {
+  const header = ["序号", "信号", "复用", "变化", "单位", "基准原始值", "当前原始值", "基准物理值", "当前物理值",
+    "基准枚举", "当前枚举", "基准状态", "当前状态", "基准位模式", "当前位模式", "类型", "起始位", "位长", "位序",
+    "声明行号", "报文", "ID", "基准载荷 (HEX)", "当前载荷 (HEX)"];
+  const base = payloadText(baseline, ""), bytes = payloadText(data, "");
+  return [clipboardLine(header), ...rows.map(row => {
+    if (!row.before) throw new Error("缺少基准读数，请重新试算");
+    const a = { signal: row.signal, ...row.before };
+    const s = row.signal;
+    const left = trialCells(a), right = trialCells(row);
+    return clipboardLine([right[0], s.name, s.mux, changeText[row.before.change], s.unit,
+      left[3], right[3], left[4], right[4], left[6], right[6], left[7], right[7],
+      trialInput(a, "bits"), trialInput(row, "bits"), typeLabel(s), String(s.startBit), String(s.length),
+      s.littleEndian ? "Intel" : "Motorola", String(s.line), msg.name, messageId(msg), base, bytes]);
+  })].join("\r\n");
+}
+
+export const TRIAL_COPY_LIMIT = 16 * 1024 * 1024;
+
+/** Walk declarations once, independent of the page currently on screen.
+ * A changed query, closing the dialog or explicit cancellation aborts copying. */
+export async function collectTrialTsv(
+  dbcId: number, msg: DbcMsgSummary, query: TrialQuery, count: number,
+  current: () => boolean, progress: (n: number) => void,
+): Promise<string | undefined> {
+  const encoder = new TextEncoder();
+  const chunks: string[] = [];
+  let cursor = 0, length = 0, done = 0;
+  while (done < count) {
+    if (!current()) return;
+    const rows = await call<TrialRow[]>("dbc_trial_chunk", { dbcId, query, cursor });
+    if (!current()) return;
+    const invalid = new Error("试算结果已变化，请重试");
+    if (!rows.length || done + rows.length > count) throw invalid;
+    for (const { signal } of rows) {
+      if (signal.message !== query.message || signal.position < cursor || signal.position >= msg.signalCount) throw invalid;
+      cursor = signal.position + 1;
+    }
+    let text = trialTsv(msg, query.data, rows, query.baseline);
+    if (done) text = text.slice(text.indexOf("\r\n"));
+    length += encoder.encode(text).length;
+    if (length > TRIAL_COPY_LIMIT) throw new Error("内容超过 16 MiB，请缩小筛选范围");
+    chunks.push(text);
+    done += rows.length;
+    progress(done);
+  }
+  return current() ? chunks.join("") : undefined;
 }
 
 export type InputMode = "raw" | "bits" | "physical";

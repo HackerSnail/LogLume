@@ -162,6 +162,7 @@ pub fn run() {
             dbc_browser::checks::dbc_check_text,
             dbc_browser::dbc_signals,
             dbc_browser::trial::dbc_trial,
+            dbc_browser::trial::dbc_trial_chunk,
             dbc_browser::trial::edit::dbc_preview_edit,
             dbc_browser::dbc_values,
             dbc_browser::dbc_release,

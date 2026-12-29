@@ -6,6 +6,7 @@ import { byteChanges, changeSummary, changesTsv, type ByteChange } from "./dbc-b
 interface Host {
   apply(data: number[]): void;
   copy(text: string): void;
+  pinned?(): void;
 }
 
 const template = `
@@ -51,6 +52,8 @@ export class TrialBytes {
   private signal?: DbcSignal;
   private index = 0;
   private bit = 7;
+  get baseline() { return this.base.slice(); }
+  get label() { return this.baseName; }
   private get size() { return Math.max(this.data.length, this.base.length); }
   private get expanded() { return !this.panel.hidden; }
 
@@ -77,6 +80,7 @@ export class TrialBytes {
       this.base = this.data.slice();
       this.baseName = "自定基准";
       this.compare();
+      this.host.pinned?.();
       this.focusBit();
     };
     this.cmd("restore").onclick = () => {

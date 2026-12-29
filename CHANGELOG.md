@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-29 — 离线试算新增信号前后对照和可取消的跨页复制
+
+**Files:** `app/src-tauri/src/{dbc_browser/trial,lib}.rs`、`app/frontend/src/{dbc-trial,dbc-trial-bits,dbc-trial-compare,dbc-trial-model,dbc-trial.test}.ts`、`dbc-trial.css`、`README.md`、`docs/features.md`。
+**Why:** 需要确认换载荷后哪些信号受影响。按声明位置和原始位核对两侧，区分实际值变化、读数增减和不可用原因类别变化，忽略持续未激活的分支。只解码当前页，复制全部匹配按声明位置继续读取，保留基准和当前位模式。取消、更改条件或另一次复制均终止旧任务。
+**验证:** `cargo test --locked -p lumelog-app --lib dbc_browser::` 16 通过。`npm --prefix app/frontend test -- src/dbc-byte-diff.test.ts src/dbc-trial.test.ts src/can-limits.test.ts src/can-trace.test.ts src/can-trace-data.test.ts src/can-trace-export.test.ts src/canpanel.test.ts src/parser-export.test.ts src/menu-contract.test.ts src/dbc-model.test.ts src/dbc-browser.test.ts` 117 通过，`vitest run --maxWorkers=3 --minWorkers=1` 926 通过，`npm --prefix app/frontend run build` 通过。`cargo test --locked --workspace` 890 通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings` 通过。Windows WebView2 用 65 个复用信号核对双页、同名分支和短帧，12,013 条定义验证取消后剪贴板未写，跨页复制逐行核对全部 24 列结构、序号、值及载荷。自定基准后隔位翻转得到预期的 6,007 个变化信号。
+
 ## 2026-12-29 — DBC 试算可按枚举标签选值和预览边界，标出无法编码的代码
 
 **Files:** `crates/lumelog-can/src/dbc/check.rs`、`app/src-tauri/src/dbc_browser.rs`、`app/frontend/src/{can-limit-dbc,dbc-detail,dbc-model,dbc-trial,dbc-trial-model,dbc-trial-edit,dbc-trial.test}.ts`、`dbc-trial.css`、`README.md`、`docs/features.md`。

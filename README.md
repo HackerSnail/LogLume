@@ -128,6 +128,8 @@ Windows 需要 10 及以上，这是 Tauri v2 与 WebView2 运行时的最低要
 
 点任一字节或「逐位对照」，从位 7 到位 0 查看二进制数。下标是所选信号的原始值位号。用方向键移动，空格翻转，按 0 或 1 赋值。默认和原帧或本次打开时的载荷比较，也可以「设为基准」。变化处有圆点标记。可逐处跳转、还原单字节、恢复整个基准，或复制带异或掩码和 DBC 位号的差异表。新增和缺少的字节单列，不假定其值为零。
 
+点「信号对照」查看与同一基准相比有哪些读数变化。每个信号上方是基准，下方是当前值。下拉菜单可看全部，或只看值变化、新增读数、缺失读数和未解码原因类别变化。比较使用原始位，可区分大整数、浮点正负零和不同的 NaN。两边都未激活的分支不会仅因选择器数值变动而列入变化。多页时可「复制全部匹配」为 TSV，包含每个信号前后的读数、位模式和载荷，最多 16 MiB。
+
 选中已解码信号，点「修改信号…」，输入目标物理值、十进制原始值或十六进制位模式。按 Enter 预览回读值、变化字节和受影响的复用或重叠信号。也可点「选枚举」按代码或文字搜索，点击某行预览。无法精确表示的代码会标出并禁用。快捷按钮随输入方式切换，可试算有效的声明上下限、整数极值、浮点正负零或全 0 / 全 1 位模式。整数信号按最接近的原始值编码。超出 DBC 声明范围会提示，超出实际位宽会阻止应用。确认后点「应用到试算」。载荷框支持 Ctrl+Z 撤销、Ctrl+Y 或 Ctrl+Shift+Z 重做。
 
 可复制 HEX、无时间戳的 candump 数据帧或当前页信号表。64 位整数请看原始值，物理值按双精度计算。试算只在本机内存中进行，关闭 DBC 浏览器会清空各报文的试算输入。不会修改文件或向设备发送报文。
@@ -454,6 +456,8 @@ Right-click a decoded frame or an ID summary row to open its DBC message. Right-
 **Try a payload offline.** Select a DBC message or signal and click 「离线试算」. Opening from a decoded data frame brings in its payload. You can also paste `010AFF`, `01 0A FF` or `0x01,0x0A,0xFF`. Decoding uses the actual 0–64 bytes. Select a signal to highlight its bytes and hover to inspect bit masks. Search by name, unit or `#65`, filter for inactive or truncated fields, and press Enter on a result to inspect the declaration. Copy the payload, an untimed candump data frame or the current page as TSV. For 64-bit integers, check the exact raw value alongside the double-precision physical value. The browser retains each payload in memory until closed. It never writes to the source or transmits on a bus.
 
 Click any byte or 「逐位对照」 to inspect bits 7 through 0. Subscripts identify the selected signal's raw bits. Move with the arrow keys, toggle with Space or set a bit with 0 or 1. Compare against the captured or initial payload, or pin the current bytes with 「设为基准」. Jump between changes, restore one byte or the whole reference, and copy a TSV report with XOR masks and DBC bit positions. Missing and added bytes are listed separately.
+
+Click 「信号对照」 to compare signal readings against the same reference. Each row shows the reference above the current value. Filter by changed raw bits, newly available or missing readings, or changes in the reason a signal is unavailable. Exact comparisons distinguish signed zeros and different NaN payloads. Branches that remain inactive are excluded from changes. Copy all matching pages as TSV with both readings, bit patterns and payloads, up to 16 MiB.
 
 Select a decoded signal and click 「修改信号…」 to enter a physical value, a decimal raw value or a hexadecimal bit pattern. Press Enter to preview the decoded result, changed bytes and effects on overlapping or multiplexed signals. Use 「选枚举」 to search by code or label. Codes the field cannot represent exactly are disabled. The shortcuts below the input preview declared limits, integer extrema, signed floating-point zeros or all-zero and all-one bit patterns. Integer signals use the nearest raw code. Exceeding a declared DBC limit produces a warning. Codes that do not fit the field are rejected. Click 「应用到试算」 to update the sample. Use Ctrl+Z to undo and Ctrl+Y or Ctrl+Shift+Z to redo in the payload box.
 
