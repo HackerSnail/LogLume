@@ -15,19 +15,46 @@ afterEach(() => {
 
 describe("recent files and session restores", () => {
   it("only suppresses history on restore and keeps path operations distinct", async () => {
-    ipc.invoke.mockResolvedValue(undefined);
+    ipc.invoke.mockResolvedValueOnce(12).mockResolvedValue(undefined);
     await docOpen("a", vi.fn(), [1]);
     await docOpen("b", vi.fn(), [1], true, "UTF-16 BE");
-    expect(ipc.invoke.mock.calls[0][1]).toMatchObject({ path: "a", restoring: false });
-    expect(ipc.invoke.mock.calls[1][1]).toMatchObject({ path: "b", restoring: true, encoding: "UTF-16 BE" });
+    expect(ipc.invoke.mock.calls[0]).toEqual(["workspace_begin", {}]);
+    expect(ipc.invoke.mock.calls[1][1]).toMatchObject({ workspace: 12, path: "a", restoring: false });
+    expect(ipc.invoke.mock.calls[2][1]).toMatchObject({ workspace: 12, path: "b", restoring: true, encoding: "UTF-16 BE" });
     await recentCatalog();
     await recentPin("a", true);
     await recentRemove("a");
     await recentClear();
-    expect(ipc.invoke.mock.calls.slice(2)).toEqual([
+    expect(ipc.invoke.mock.calls.slice(3)).toEqual([
       ["recent_catalog", {}], ["recent_pin", { path: "a", pinned: true }],
       ["recent_remove", { path: "a" }], ["recent_clear", {}],
     ]);
+  });
+});
+
+describe("window lifetime", () => {
+  it("shares a pending workspace across all kinds of open and retries setup after failure", async () => {
+    vi.resetModules();
+    const api = await import("./ipc");
+    ipc.invoke.mockRejectedValueOnce({ code: "io", message: "未能初始化" });
+    await expect(api.docNew()).rejects.toThrow("未能初始化");
+    expect(ipc.invoke).toHaveBeenCalledTimes(1);
+    ipc.invoke.mockClear();
+    let ready!: (id: number) => void;
+    ipc.invoke.mockReturnValueOnce(new Promise<number>(r => { ready = r; })).mockResolvedValue({});
+    const pending = Promise.all([
+      api.workspaceBegin(), api.docOpen("log", vi.fn()), api.docNew("draft"),
+      api.dbcImport("bus.dbc"), api.mf4Open("data.mf4"), api.viewerOpen("book.xlsx"),
+    ]);
+    expect(ipc.invoke.mock.calls).toEqual([["workspace_begin", {}]]);
+    ready(51);
+    await pending;
+    expect(ipc.invoke.mock.calls.slice(1).map(([name]) => name)).toEqual([
+      "doc_open", "doc_new", "dbc_import", "mf4_open", "viewer_open",
+    ]);
+    for (const [, args] of ipc.invoke.mock.calls.slice(1)) expect(args.workspace).toBe(51);
+    expect(await api.workspaceBegin()).toBe(51);
+    expect(ipc.invoke).toHaveBeenCalledTimes(6);
   });
 });
 

@@ -588,12 +588,22 @@ export function docSelectionExport(
   return runWithProgress("doc_selection_export", { selection, targetPath }, onProgress, signal);
 }
 
-/** Create an anonymous document. The first save always supplies a path. */
-export function docNew(text = ""): Promise<DocInfo> {
-  return call<DocInfo>("doc_new", { text });
+// One generation per page. All simultaneous opens share the same handshake.
+// Retry a failed setup on the next user action, never an expired open itself.
+let workspaceReady: Promise<number> | undefined;
+export function workspaceBegin(): Promise<number> {
+  return workspaceReady ??= call<number>("workspace_begin").catch(error => {
+    workspaceReady = undefined;
+    throw error;
+  });
 }
 
-export function docOpen(
+/** Create an anonymous document. The first save always supplies a path. */
+export async function docNew(text = ""): Promise<DocInfo> {
+  return call<DocInfo>("doc_new", { text, workspace: await workspaceBegin() });
+}
+
+export async function docOpen(
   path: string,
   onProgress: (p: IndexProgress) => void,
   openDocs: number[] = [],
@@ -602,7 +612,7 @@ export function docOpen(
 ): Promise<DocInfo> {
   const ch = new Channel<IndexProgress>();
   ch.onmessage = onProgress;
-  return call<DocInfo>("doc_open", { path, onProgress: ch, openDocs, restoring, encoding });
+  return call<DocInfo>("doc_open", { path, workspace: await workspaceBegin(), onProgress: ch, openDocs, restoring, encoding });
 }
 
 export function docChunk(
@@ -789,8 +799,8 @@ export function dbcRelease(dbcId: number): Promise<void> {
   return call<void>("dbc_release", { dbcId });
 }
 
-export function dbcImport(path: string): Promise<DbcInfo> {
-  return call<DbcInfo>("dbc_import", { path });
+export async function dbcImport(path: string): Promise<DbcInfo> {
+  return call<DbcInfo>("dbc_import", { path, workspace: await workspaceBegin() });
 }
 
 /** Two separate Tauri channels can deliver the completion tally before
@@ -1284,8 +1294,8 @@ export interface Mf4Series {
   series: Mf4SeriesEntry[];
 }
 
-export function mf4Open(path: string): Promise<Mf4Info> {
-  return call<Mf4Info>("mf4_open", { path });
+export async function mf4Open(path: string): Promise<Mf4Info> {
+  return call<Mf4Info>("mf4_open", { path, workspace: await workspaceBegin() });
 }
 
 export function mf4Close(id: number): Promise<void> {
@@ -1581,8 +1591,8 @@ export interface ViewerExportStats {
   written: number;
 }
 
-export function viewerOpen(path: string): Promise<ViewerInfo> {
-  return call<ViewerInfo>("viewer_open", { path });
+export async function viewerOpen(path: string): Promise<ViewerInfo> {
+  return call<ViewerInfo>("viewer_open", { path, workspace: await workspaceBegin() });
 }
 
 export function viewerRows(args: {

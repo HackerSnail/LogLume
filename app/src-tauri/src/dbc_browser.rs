@@ -290,8 +290,8 @@ pub async fn dbc_values(
 }
 
 #[tauri::command]
-pub async fn dbc_release(state: State<'_, AppDocs>, dbc_id: u64) -> Result<(), IpcError> {
-    state.remove_dbc(dbc_id);
+pub async fn dbc_release(window: tauri::WebviewWindow, dbc_id: u64) -> Result<(), IpcError> {
+    crate::workspace::close_asset(&window, crate::workspace::Asset::Dbc(dbc_id));
     Ok(())
 }
 

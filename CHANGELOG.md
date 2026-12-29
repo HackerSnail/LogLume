@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-29 — 窗口刷新时释放旧文档、目录监听和 DBC、MF4、办公文档会话
+
+**Files:** `app/src-tauri/src/{workspace,lib,commands,dbc_browser,watch}.rs`、`app/frontend/src/{main,ipc,ipc-doc.test}.ts`、`docs/features.md`。
+**Why:** WebView 刷新后旧标签失去接收器，原来的文档、索引和数据库仍由进程持有，查看器还会耗尽 4 个名额。每个窗口按页面代次登记资源，正常关闭和刷新共用释放逻辑，过期的异步打开回滚，另存为与关闭交错时按实际登记的路径平衡监听。MF4 和办公文件打开移出主线程，保留已写入的恢复副本。
+**验证:** `cargo test --locked -p lumelog-app --lib workspace::` 4 通过。`npm --prefix app/frontend test -- src/ipc-doc.test.ts src/ipc.test.ts src/session.test.ts src/tabs.test.ts src/document-events.test.ts src/recovery.test.ts` 92 通过，`vitest run --maxWorkers=3 --minWorkers=1` 978 通过，`npm --prefix app/frontend run build` 通过。`cargo test --locked --workspace` 923 通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings` 通过。Windows WebView2 隔离窗口连续 6 轮打开 272 MiB 日志、草稿、DBC、MF4 和 DOCX 后刷新，后台始终回到当前 1 份文档，旧编号和旧页面创建请求均失效。中文及表情草稿从横幅恢复后仍标为未保存。再刷新 3 次后保存、撤销、回写逐字节一致，外部修改自动加载及脏文档提示正常。
+
 ## 2026-12-29 — 按文档和版本分发磁盘通知，避免旧快照触发误重载
 
 **Files:** `app/src-tauri/src/watch.rs`、`app/frontend/src/{document-events,document-events.test,ipc,main}.ts`、`docs/features.md`。

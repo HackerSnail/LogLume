@@ -37,6 +37,7 @@ mod table;
 mod viewers;
 mod wasmi_host;
 mod watch;
+mod workspace;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -81,6 +82,7 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .manage(state::AppDocs::default())
+        .manage(workspace::Workspaces::default())
         .manage(logfind::Sessions::default())
         .manage(compare::Sessions::default())
         .manage(can_timing::Sessions::default())
@@ -94,6 +96,7 @@ pub fn run() {
         )))
         .invoke_handler(tauri::generate_handler![
             commands::app_ping,
+            workspace::workspace_begin,
             commands::ocr_image,
             commands::doc_new,
             commands::reveal_in_folder,

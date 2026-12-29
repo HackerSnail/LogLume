@@ -83,6 +83,7 @@ import {
   type RecentEntry,
   viewerPdfBytes,
   launchArgs,
+  workspaceBegin,
   revealInFolder,
   aiConfigGet,
   type AiConfigView,
@@ -6179,6 +6180,7 @@ registerCloseGuard();
 // timing endpoint for the manual GUI cold-start measurement. A headless CI
 // cannot observe real first-paint, so §2 records P1/P2 as human smoke items.
 void appPing().catch(() => {});
+void workspaceBegin().catch(reportError);
 const recoveryReady = initRecovery();
 void initWatch();
 const syntaxReady = initSyntaxPlugins();

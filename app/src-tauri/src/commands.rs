@@ -34,6 +34,7 @@ use crate::mf4::{
 };
 use crate::watch::{AppWatch, ExternalEvent, WatchStatus};
 use crate::state::AppDocs;
+use crate::workspace::{self, Asset, Owner, Workspaces};
 
 use lumelog_core::doc::file::MAX_DOCUMENT_BYTES as SIZE_LIMIT;
 /// Edit/read-only split (spec §4.3/A1): files up to 200 MiB mount in CodeMirror;
@@ -74,11 +75,15 @@ pub struct OcrProgressJson {
 /// Create an unnamed document for new buffers, recovered drafts and OCR.
 /// No public temp path, recent entry or directory watch until its first save.
 #[tauri::command]
-pub async fn doc_new(app: AppHandle, text: String) -> Result<DocInfo, IpcError> {
+pub async fn doc_new(
+    window: tauri::WebviewWindow, workspace: u64, text: String,
+) -> Result<DocInfo, IpcError> {
+    let owner = Owner::new(&window, workspace)?;
+    let app = window.app_handle().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let doc = DocFile::draft(&text, EDIT_THRESHOLD).map_err(IpcError::from_core)?;
         let mut info = document_info(0, &doc);
-        info.doc_id = app.state::<AppDocs>().insert(doc);
+        info.doc_id = owner.document(&app, doc)?;
         Ok(info)
     }).await.map_err(|e| IpcError::new("io", format!("新建文档失败：{e}")))?
 }
@@ -154,23 +159,25 @@ pub async fn ocr_image(
 /// the virtual list as offsets appear. Edit docs index inline (fast at ≤200 MB).
 #[tauri::command]
 pub async fn doc_open(
-    app: AppHandle,
+    window: tauri::WebviewWindow,
+    workspace: u64,
     path: String,
     on_progress: Channel<IndexProgress>,
     open_docs: Option<Vec<u64>>,
     restoring: Option<bool>,
     encoding: Option<String>,
 ) -> Result<DocInfo, IpcError> {
+    let owner = Owner::new(&window, workspace)?;
+    let app = window.app_handle().clone();
     tauri::async_runtime::spawn_blocking(move || {
         open_document(
-            &app, path, on_progress, open_docs.as_deref().unwrap_or_default(),
+            &app, &owner, path, on_progress, open_docs.as_deref().unwrap_or_default(),
             restoring.unwrap_or(false), encoding.as_deref(),
         )
     }).await.map_err(|e| IpcError::new("io", format!("打开文件失败：{e}")))?
 }
 
-// Restrict reuse to mounted tabs. A WebView reload can leave shell-side
-// documents with no matching editor or receiver for index progress.
+// Only a mounted tab has a live editor or a receiver for index progress.
 fn mounted_document(state: &AppDocs, path: &Path, ids: &[u64]) -> Option<DocInfo> {
     for &id in ids {
         let Some(arc) = state.get(id) else { continue };
@@ -213,6 +220,7 @@ fn open_for_index(path: &Path, encoding: Option<&str>) -> Result<DocFile, IpcErr
 
 fn open_document(
     app: &AppHandle,
+    owner: &Owner,
     path: String,
     on_progress: Channel<IndexProgress>,
     open_docs: &[u64],
@@ -240,10 +248,8 @@ fn open_document(
 
     if readonly {
         let mut info = document_info(0, &doc);
-        let doc_id = state.insert(doc);
+        let doc_id = owner.document(app, doc)?;
         info.doc_id = doc_id;
-        // Watch the document's directory so external modifications reach the UI.
-        app.state::<AppWatch>().watch_path(Path::new(&path));
         record_open();
         // Background indexing: lock the doc per chunk so GUI `doc_chunk`
         // requests interleave. A weak reference lets a closed document stop
@@ -285,7 +291,10 @@ fn open_document(
                     break;
                 }
             })
-            .map_err(|e| IpcError::new("io", e.to_string()))?;
+            .map_err(|e| {
+                let _ = owner.close_document(app, doc_id);
+                IpcError::new("io", e.to_string())
+            })?;
         return Ok(info);
     }
 
@@ -297,9 +306,8 @@ fn open_document(
         }
     };
     let mut info = document_info(0, &doc);
-    let doc_id = state.insert(doc);
+    let doc_id = owner.document(app, doc)?;
     info.doc_id = doc_id;
-    app.state::<AppWatch>().watch_path(Path::new(&path));
     record_open();
     let _ = on_progress.send(IndexProgress {
         doc_id,
@@ -482,11 +490,7 @@ pub async fn doc_save(
             (report, old)
         };
         if let Some(new) = opts.path.filter(|p| p != &old_path) {
-            if old_path.as_os_str().is_empty() {
-                app.state::<AppWatch>().watch_path(&new);
-            } else {
-                app.state::<AppWatch>().retarget(&old_path, &new);
-            }
+            app.state::<Workspaces>().saved_as(&app.state(), doc_id, &new);
             if let Ok(store) = crate::recent::recent_path(&app) {
                 let _ = crate::recent::record_recent(&store, &new.to_string_lossy());
             }
@@ -715,32 +719,10 @@ fn recode_document(
 /// open). Drops the `DocFile` (closes the handle, frees the line index + cache)
 /// so opening/closing repeatedly does not leak documents (I5).
 #[tauri::command]
-pub fn doc_close(
-    state: tauri::State<'_, AppDocs>,
-    app: AppHandle,
-    doc_id: u64,
-) -> Result<(), IpcError> {
-    if let Some(arc) = state.get(doc_id) {
-        let path = {
-            let d = arc.lock().unwrap_or_else(|p| p.into_inner());
-            d.path().to_path_buf()
-        };
-        if !path.as_os_str().is_empty() {
-            app.state::<AppWatch>().unwatch_path(&path);
-        }
-    }
-    if state.remove(doc_id) {
-        app.state::<crate::logfind::Sessions>().remove(doc_id, None);
-        app.state::<crate::table::Sessions>().remove_doc(doc_id);
-        app.state::<crate::compare::Sessions>().remove_doc(doc_id);
-        app.state::<crate::can_timing::Sessions>().remove_doc(doc_id);
-        Ok(())
-    } else {
-        Err(IpcError::new(
-            "unknown_doc",
-            format!("no document {doc_id}"),
-        ))
-    }
+pub async fn doc_close(window: tauri::WebviewWindow, doc_id: u64) -> Result<(), IpcError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        workspace::close_document(window.app_handle(), window.label(), doc_id)
+    }).await.map_err(|e| IpcError::new("io", format!("关闭文档失败：{e}")))?
 }
 
 /// Subscribe to external-change events (spec §4.4). Returns the degradation
@@ -836,13 +818,18 @@ fn dbc_summaries(o: &ParseOutcome, lines: &[MessageLines]) -> (Vec<DbcMsgSummary
 /// Import a DBC file (spec §9 `dbc_import`): parse lenient, cache the database,
 /// return the message summary + warnings. A read failure is an `io` error.
 #[tauri::command]
-pub async fn dbc_import(app: AppHandle, path: String) -> Result<DbcInfo, IpcError> {
+pub async fn dbc_import(
+    window: tauri::WebviewWindow, workspace: u64, path: String,
+) -> Result<DbcInfo, IpcError> {
+    let owner = Owner::new(&window, workspace)?;
+    let app = window.app_handle().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let (outcome, lines) = import_dbc_info(Path::new(&path))?;
         let (messages, errors) = dbc_summaries(&outcome, &lines);
         let version = outcome.database.version.clone();
         let node_count = outcome.database.nodes.len();
         let dbc_id = app.state::<AppDocs>().insert_dbc(outcome.database, lines, path.into());
+        owner.asset(&app, Asset::Dbc(dbc_id))?;
         Ok(DbcInfo { dbc_id, version, node_count, messages, errors })
     })
     .await
@@ -1753,13 +1740,21 @@ mod tail_tests {
 // ---- MF4 measurement sessions (Roadmap-4 increment 1) ----------------------
 
 #[tauri::command]
-pub fn mf4_open(state: tauri::State<'_, Mf4Sessions>, path: String) -> Result<Mf4InfoJson, IpcError> {
-    crate::mf4::open_session(&state, std::path::Path::new(&path))
+pub async fn mf4_open(
+    window: tauri::WebviewWindow, workspace: u64, path: String,
+) -> Result<Mf4InfoJson, IpcError> {
+    let owner = Owner::new(&window, workspace)?;
+    let app = window.app_handle().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let info = crate::mf4::open_session(&app.state(), Path::new(&path))?;
+        owner.asset(&app, Asset::Mf4(info.id))?;
+        Ok(info)
+    }).await.map_err(|e| IpcError::new("io", format!("测量文件打开失败：{e}")))?
 }
 
 #[tauri::command]
-pub fn mf4_close(state: tauri::State<'_, Mf4Sessions>, id: u64) -> Result<(), IpcError> {
-    crate::mf4::close_session(&state, id);
+pub fn mf4_close(window: tauri::WebviewWindow, id: u64) -> Result<(), IpcError> {
+    workspace::close_asset(&window, Asset::Mf4(id));
     Ok(())
 }
 
@@ -2098,11 +2093,16 @@ fn lock_viewers<'a>(
 }
 
 #[tauri::command]
-pub fn viewer_open(
-    state: ViewerState<'_>,
-    path: String,
+pub async fn viewer_open(
+    window: tauri::WebviewWindow, workspace: u64, path: String,
 ) -> Result<crate::viewers::ViewerInfoJson, IpcError> {
-    lock_viewers(&state).open(Path::new(&path))
+    let owner = Owner::new(&window, workspace)?;
+    let app = window.app_handle().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let info = lock_viewers(&app.state()).open(Path::new(&path))?;
+        owner.asset(&app, Asset::Viewer(info.id))?;
+        Ok(info)
+    }).await.map_err(|e| IpcError::new("io", format!("查看文件失败：{e}")))?
 }
 
 #[tauri::command]
@@ -2117,8 +2117,9 @@ pub fn viewer_rows(
 }
 
 #[tauri::command]
-pub fn viewer_close(state: ViewerState<'_>, id: u64) -> Result<bool, IpcError> {
-    Ok(lock_viewers(&state).close(id))
+pub async fn viewer_close(window: tauri::WebviewWindow, id: u64) -> Result<bool, IpcError> {
+    tauri::async_runtime::spawn_blocking(move || workspace::close_asset(&window, Asset::Viewer(id)))
+        .await.map_err(|e| IpcError::new("io", format!("关闭查看文件失败：{e}")))
 }
 
 /// CSV/TXT export. Sync logic in an async command (spawn_blocking) so a large

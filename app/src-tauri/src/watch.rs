@@ -251,6 +251,9 @@ impl AppWatch {
     /// thread (once). A watcher that cannot be created degrades to save-time
     /// checks only — it never fails this call.
     pub fn start(&self, app: &AppHandle, channel: Channel<ExternalEvent>) -> WatchStatus {
+        // Serialize registry changes with their OS operations. Otherwise a
+        // delayed unwatch could undo the new page's watch for the same dir.
+        let mut slot = self.watcher.lock().unwrap_or_else(|p| p.into_inner());
         let dirs = {
             let mut inner = self.inner();
             inner.channel = Some(channel);
@@ -258,7 +261,6 @@ impl AppWatch {
         };
         let mut fail: Option<String> = None;
         {
-            let mut slot = self.watcher.lock().unwrap_or_else(|p| p.into_inner());
             if slot.is_none() {
                 let shared = self.shared.clone();
                 let handler = move |res: notify::Result<notify::Event>| {
@@ -300,6 +302,7 @@ impl AppWatch {
         if let Some(e) = fail {
             self.set_degraded(e);
         }
+        drop(slot);
         if !self.started.swap(true, Ordering::SeqCst) {
             let app = app.clone();
             let shared = self.shared.clone();
@@ -311,28 +314,18 @@ impl AppWatch {
     /// Track `path` (a document opened). Safe before `start`: the registry keeps
     /// the directory and `start` replays it into the fresh watcher.
     pub fn watch_path(&self, path: &Path) {
-        let dir = {
-            let mut inner = self.inner();
-            inner.registry.watch(path)
-        };
-        let Some(dir) = dir else { return };
-        let mut fail: Option<String> = None;
-        {
-            let mut slot = self.watcher.lock().unwrap_or_else(|p| p.into_inner());
-            if let Some(w) = slot.as_mut() {
-                if let Err(e) = w.watch(&dir, RecursiveMode::NonRecursive) {
-                    fail = Some(format!("文件监听不可用：{e}"));
-                }
+        let mut slot = self.watcher.lock().unwrap_or_else(|p| p.into_inner());
+        let dir = self.inner().registry.watch(path);
+        if let (Some(w), Some(dir)) = (slot.as_mut(), dir) {
+            if let Err(e) = w.watch(&dir, RecursiveMode::NonRecursive) {
+                self.set_degraded(format!("文件监听不可用：{e}"));
             }
-        }
-        if let Some(e) = fail {
-            self.set_degraded(e);
         }
     }
 
-    /// Stop tracking one `path` reference; stops the directory watch once its
-    /// last document is gone.
+    /// Stop tracking one path reference, and the directory on its last close.
     pub fn unwatch_path(&self, path: &Path) {
+        let mut slot = self.watcher.lock().unwrap_or_else(|p| p.into_inner());
         let dir = {
             let mut inner = self.inner();
             let dir = inner.registry.unwatch(path);
@@ -341,20 +334,14 @@ impl AppWatch {
             }
             dir
         };
-        let Some(dir) = dir else { return };
-        let mut slot = self.watcher.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(w) = slot.as_mut() {
+        if let (Some(w), Some(dir)) = (slot.as_mut(), dir) {
             let _ = w.unwatch(&dir);
         }
     }
 
-    /// Save-As moved a document: unwatch the old path, watch the new one.
-    pub fn retarget(&self, old: &Path, new: &Path) {
-        if old == new {
-            return;
-        }
-        self.unwatch_path(old);
-        self.watch_path(new);
+    #[cfg(test)]
+    pub(crate) fn tracks(&self, path: &Path) -> bool {
+        self.inner().registry.tracked(path)
     }
 
     /// Current degradation state (surfaced via `watch_status`).
