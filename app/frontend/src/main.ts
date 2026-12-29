@@ -83,6 +83,7 @@ import {
   type RecentEntry,
   viewerPdfBytes,
   launchArgs,
+  launchHandled,
   workspaceBegin,
   revealInFolder,
   aiConfigGet,
@@ -149,6 +150,7 @@ import { isLogDocument } from "./docKind";
 import { BOOKMARK_LIMIT_MESSAGE, parseBookmarkStore, serializeBookmarkStore, type BookmarkStore } from "./bookmarks-store";
 import type { FormatCommand } from "./format-plan";
 import { macroForAccel, parseMacroBindings, serializeMacroBindings, type MacroBindings } from "./macrokeys";
+import { LaunchInbox } from "./launch";
 import { ClosedFiles, historyKey, parseSession, serializeSession, StartupPlan, type FileLocation } from "./session";
 import {
   addTag,
@@ -4020,17 +4022,27 @@ function saveSession(): void {
   }
 }
 
+const launches = new LaunchInbox({
+  subscribe: wake => listen("second-instance-open", wake),
+  read: launchArgs,
+  handled: launchHandled,
+  open: openPaths,
+  error: reportError,
+});
+
 async function restoreSession(ready: Promise<void>): Promise<void> {
   let saved: string | null = null;
   try { saved = localStorage.getItem(SESSION_KEY); } catch { /* launch arguments still apply */ }
   const session = parseSession(saved);
   let restored = 0, missing = 0, failedArgs = 0;
+  let completed = false;
   window.addEventListener("pointerdown", preserveStartupFocus, true);
   window.addEventListener("keydown", preserveStartupFocus, true);
   try {
-    const [args] = await Promise.all([launchArgs().catch(() => []), ready.catch(() => {})]);
+    const [args] = await Promise.all([launches.initial(), ready.catch(() => {})]);
     const plan = new StartupPlan(session, args);
     for (const file of plan.files) {
+      if (file.restoring) await launches.drain();
       if (file.location?.syntax?.startsWith("plugin:")) await syntaxReady;
       const ok = await openPath(file.path, {
         quiet: file.restoring, restoring: file.restoring, location: file.location, startup: plan,
@@ -4040,6 +4052,7 @@ async function restoreSession(ready: Promise<void>): Promise<void> {
         else missing++;
       } else if (!ok) failedArgs++;
     }
+    completed = true;
     if (startupInteracted) return;
     const parts: string[] = [];
     if (restored) parts.push(`已恢复 ${restored} 个文档`);
@@ -4051,6 +4064,7 @@ async function restoreSession(ready: Promise<void>): Promise<void> {
     window.removeEventListener("keydown", preserveStartupFocus, true);
     restoringSession = false;
     if (tabs.active() || restored) saveSession();
+    void launches.resume(completed);
   }
 }
 
@@ -6192,11 +6206,6 @@ void restoreSession(recoveryReady).catch(reportError).finally(() => {
   updateStartPage();
 });
 initDragDrop();
-
-// Plan 43: a second instance hands its file args to this one.
-void listen<string[]>("second-instance-open", (e) => {
-  void openPaths(e.payload);
-});
 
 // Native app menu (macOS): Rust menu items forward their `menu:` ids here.
 // ACTION_DEFS first (shared with the keymap), then the extended commands.

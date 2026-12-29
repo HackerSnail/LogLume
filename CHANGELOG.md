@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-29 — 按启动目录解析文件路径，排队接收单实例转交并在刷新后补读
+
+**Files:** `app/src-tauri/src/{launch,lib}.rs`、`app/frontend/src/{launch,launch.test,ipc,main}.ts`、`docs/features.md`、`docs/specs/2026-10-31-file-assoc-design.md`。
+**Why:** 第二个进程从另一个目录打开文件时会找错目标，首次启动参数每次刷新都会重放，监听未就绪时后续请求还可能丢失。按发起目录解析相对路径，支持 `--`，按到达顺序保存批次，窗口订阅后拉取并在处理完成时确认，恢复会话间优先接收新请求。重新启动应用时还原已最小化的主窗口。
+**验证:** `cargo test --locked -p lumelog-app --lib launch::` 6 通过。`npm --prefix app/frontend test -- src/launch.test.ts src/session.test.ts src/ipc-doc.test.ts src/tabs.test.ts src/document-events.test.ts` 62 通过，`vitest run --maxWorkers=3 --minWorkers=1` 985 通过，`npm --prefix app/frontend run build` 通过。`cargo test --locked --workspace` 928 通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings` 通过。Windows WebView2 隔离实例用两个工作目录复现并修复相对路径报错。在监听前和延迟打开期间从真实次进程送入 3 批共 8 个请求并刷新，依次处理 7 个有效文件、1 个缺失路径和原会话 5 项。中文空格、短横线文件名、同名切换、关闭后刷新、启动期间输入焦点与后台恢复间优先处理后续请求均符合预期。
+
 ## 2026-12-29 — 窗口刷新时释放旧文档、目录监听和 DBC、MF4、办公文档会话
 
 **Files:** `app/src-tauri/src/{workspace,lib,commands,dbc_browser,watch}.rs`、`app/frontend/src/{main,ipc,ipc-doc.test}.ts`、`docs/features.md`。

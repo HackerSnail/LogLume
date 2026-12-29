@@ -41,8 +41,8 @@ mod workspace;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    launch::collect();
     tauri::Builder::default()
+        .manage(launch::collect())
         .menu(menu::build)
         .on_menu_event(|app, event| {
             use tauri::Emitter;
@@ -70,16 +70,7 @@ pub fn run() {
         })
         // Single-instance MUST be the first plugin (its callback fires before
         // any window exists): forward the second launch's file args and focus.
-        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
-            use tauri::{Emitter, Manager};
-            let paths = launch::from_argv(&argv.to_vec());
-            if !paths.is_empty() {
-                let _ = app.emit("second-instance-open", paths);
-            }
-            if let Some(w) = app.get_webview_window("main") {
-                let _ = w.set_focus();
-            }
-        }))
+        .plugin(tauri_plugin_single_instance::init(launch::forward))
         .plugin(tauri_plugin_dialog::init())
         .manage(state::AppDocs::default())
         .manage(workspace::Workspaces::default())
@@ -248,6 +239,7 @@ pub fn run() {
             table::table_output,
             table::table_close,
             launch::launch_args,
+            launch::launch_handled,
         ])
         .run(tauri::generate_context!())
         .expect("error while running LogLume");

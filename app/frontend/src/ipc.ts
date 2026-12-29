@@ -2247,9 +2247,13 @@ export function gitResolveConflict(
 
 // ---- launch args / single instance (Plan 43) -----------------------------------
 
-/** Files passed on the initial command line (double-click / association). */
-export function launchArgs(): Promise<string[]> {
-  return call<string[]>("launch_args");
+/** Pending file requests in arrival order, including second instances. */
+export function launchArgs(after: number): Promise<import("./launch").LaunchBatch[]> {
+  return call("launch_args", { after });
+}
+
+export function launchHandled(through: number): Promise<void> {
+  return call("launch_handled", { through });
 }
 
 // ---- Find in files -----------------------------------------------------------

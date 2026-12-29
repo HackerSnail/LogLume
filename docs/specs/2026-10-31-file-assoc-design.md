@@ -5,11 +5,8 @@
 
 ## 1. 单实例（Rust）
 
-- `tauri-plugin-single-instance`（须第一个注册）：第二实例启动时回调
-  拿到 argv，`launch::from_argv` 过滤（跳过程序名与 `-` 开头参数），
-  `emit("second-instance-open", paths)` 给前端并 `set_focus()` 主窗口；
-- `launch.rs`：进程启动时 `collect()` 存初始 argv（OnceLock），
-  命令 `launch_args()` 返回——前端启动时打开双击传入的文件。
+- `tauri-plugin-single-instance` 最先注册。首次命令行和后续进程均将参数按各自工作目录解析，保留顺序和重复路径，跳过程序名、空参数和选项。`--` 之后按文件名处理。Windows 跨盘须提供绝对路径。
+- `launch.rs` 按到达顺序给每批文件编号，保存在进程内。`second-instance-open` 仅通知主窗口读取，唤醒时还原最小化状态。`launch_args(after)` 返回游标之后未完成的批次，`launch_handled(through)` 仅确认截至该编号的请求。
 
 ## 2. 文件关联（bundle 配置）
 
@@ -19,10 +16,8 @@
 
 ## 3. 前端
 
-- 启动：`launchArgs()` → 逐个 `openPath`（非 quiet，双击打开的报错
-  用户要看见）；监听 `second-instance-open` 事件逐个打开；
-- 会话恢复（Plan 40）已在启动序列，二者叠加：argv 文件开在会话之后
-  （双击意图优先）。
+- 启动先订阅通知再读取队列，先按传入顺序打开显式请求，再恢复上次会话并保留原有标签位置。恢复文件的间隙优先处理新转交的文件。
+- 正常打开与启动恢复都按批次顺序处理。启动阶段在完成会话恢复后统一确认，处理中刷新会重新读取未确认的请求。处理过的无效路径提示后也会确认，避免每次刷新都报错。
 
 ## 4. 验收
 
