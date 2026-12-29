@@ -14,17 +14,46 @@ export interface LineResult {
   size: number;
   targets: Int32Array | null;
   text?: string;
+  review?: ReviewOffsets;
 }
 
-export function transformSlices(slices: Iterable<TextSlice>, op: LineOp): LineResult[] {
+export interface ReviewOffsets {
+  different: Uint32Array;
+  omitted: Uint32Array;
+}
+
+/** Position-by-position differences and actual removals tell two different
+ * stories after filtering. Build both indexes off the UI thread, on demand. */
+function reviewOffsets(before: string[], { lines, targets }: RowTransform): ReviewOffsets {
+  const omitted = new Uint32Array(before.length - lines.length);
+  const different = new Uint32Array(before.length);
+  const seen = omitted.length ? new Uint8Array(lines.length) : null;
+  let diff = 0, removed = 0;
+  for (let i = 0; i < before.length; i++) {
+    if (before[i] !== lines[i]) different[diff++] = i;
+    if (seen && targets) {
+      const target = targets[i];
+      if (target < 0 || seen[target]) omitted[removed++] = i;
+      else seen[target] = 1;
+    }
+  }
+  return { different: diff < before.length / 2 ? different.slice(0, diff) : different.subarray(0, diff), omitted };
+}
+
+export type LineRequest = LineOp | { preview: LineOp };
+
+export function transformSlices(slices: Iterable<TextSlice>, request: LineRequest): LineResult[] {
+  const op = typeof request === "string" ? request : request.preview;
   const results: LineResult[] = [];
   let index = 0;
   for (const { text } of slices) {
-    const result = changedRows(text.split("\n"), op);
+    const before = text.split("\n");
+    const result = changedRows(before, op);
     if (result) {
       const { lines, targets } = result;
       const entry: LineResult = { index, size: lines.length, targets };
       if (!targets || op === "join") entry.text = lines.join("\n");
+      if (typeof request !== "string") entry.review = reviewOffsets(before, result);
       results.push(entry);
     }
     index++;

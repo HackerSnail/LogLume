@@ -207,5 +207,5 @@ function assemble(scope: LineScope, results: Iterable<ChangedBlock>) {
       }
     }
   }
-  return { changes, selection: EditorSelection.create(ranges, main), moves };
+  return { changes, selection: EditorSelection.create(ranges, main), moves, next };
 }

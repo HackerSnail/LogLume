@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-29 — 预览整行操作的实际变化、合并去向，支持回到原行与生成副本
+
+**Files:** `app/frontend/src/{editor,line-edit,line-plan,line.worker,line-preview,line-preview.test,line-review,line-review.test,main}.ts`、`line-preview.css`、`README.md`、`docs/features.md`。
+**Why:** 去重会引起后续行位置变化，单看前后对比难以分清实际移除内容。本地按需构建差异与删并索引，每页 40 行，可显示空白、查看合并去向和定位原行。支持取消、将处理后的全文生成独立草稿，或复用同一份预览一次性应用并撤销。
+**验证:** `npm --prefix app/frontend test -- src/line-preview.test.ts src/line-review.test.ts src/line-commands.test.ts src/line-plan.test.ts src/line-view.test.ts src/line-edit.test.ts src/editor.test.ts src/text-job.test.ts src/replace-view.test.ts` 86 通过，`vitest run --maxWorkers=3 --minWorkers=1` 850 通过，`npm --prefix app/frontend run build` 通过。Windows WebView2 实测多选去重及撤销、显示空白、生成新草稿、原行跳转、420 px 窄窗口、超长 emoji 行、50 万行停止后 Ctrl+Enter 重试并核对第 12,500 页和应用撤销。
+
 ## 2026-12-29 — 实时显示文档属性和只读索引进度，保留未提交的标签输入
 
 **Files:** `app/frontend/src/{main,inspector-details,inspector-details.test}.ts`、`styles.css`、`README.md`、`docs/features.md`。

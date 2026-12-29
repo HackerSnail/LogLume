@@ -81,7 +81,7 @@ import {
 } from "./editorops";
 import { mountOverview } from "./overview";
 import {
-  inverseRows, largeLineEdit, lineEdit, lineScope, mapRowPosition, workerLineEdit, type LineTask, type RowMove,
+  inverseRows, largeLineEdit, lineEdit, lineScope, mapRowPosition, workerLineEdit, type LineScope, type LineTask, type RowMove,
 } from "./line-edit";
 import {
   classifyMove,
@@ -326,6 +326,7 @@ export interface EditorHandle extends EditorNavigation {
   isWrap(): boolean;
   /** One line operation over the selection's line range (whole doc if empty). */
   lineOp(op: LineOp): void;
+  applyLineReview(scope: LineScope, op: LineOp, plan: NonNullable<ReturnType<typeof lineEdit>>): boolean;
   /** Nudge the editor font size (Plan 27 zoom); clamped. */
   zoomFont(delta: number): void;
   /** Back to the base font size. */
@@ -668,6 +669,13 @@ export async function openEditable(
       }
       if (macro !== null && macro.length < MACRO_MAX_OPS) macro.push({ kind: "line", op });
       dispatchLineEdit(view, lineEdit(state, op, scope));
+    },
+    applyLineReview: (scope, op, plan) => {
+      const { state } = view;
+      if (destroyed || state.doc !== scope.state.doc || !state.selection.eq(scope.state.selection) ||
+          state.readOnly || !state.facet(EditorView.editable)) return false;
+      if (macro !== null && macro.length < MACRO_MAX_OPS) macro.push({ kind: "line", op });
+      return dispatchLineEdit(view, plan);
     },
     zoomFont: (delta: number) => {
       zoom.size = clampFontSize(zoom.size + delta);

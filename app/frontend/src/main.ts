@@ -981,6 +981,8 @@ function openEditorContextMenu(e: MouseEvent, handle: EditorHandle): void {
       label: "行操作",
       icon: "i-sort",
       items: [
+        { label: "行操作预览…", run: () => previewLines(handle) },
+        "sep",
         { label: "排序（升序）", run: () => handle.lineOp("sort-asc") },
         { label: "排序（降序）", run: () => handle.lineOp("sort-desc") },
         { label: "自然排序（升序）", run: () => handle.lineOp("sort-natural-asc") },
@@ -3324,8 +3326,26 @@ async function openPath(path: string, opts?: OpenOptions): Promise<boolean> {
   }
 }
 
-let editBar: import("./format-view").FormatBar | LineBar | undefined;
+let editBar: import("./format-view").FormatBar | import("./line-preview").LinePreview | LineBar | undefined;
 let editRequest = 0;
+
+function previewLines(h = activeEditor()): void {
+  if (!h) { toastMsg("请先打开可编辑的文档"); return; }
+  editBar?.close();
+  h.focus();
+  const request = ++editRequest;
+  const { doc, selection } = h.view.state;
+  const active = () => request === editRequest && activeEditor() === h;
+  void import("./line-preview").then(({ LinePreview }) => {
+    if (!active() || h.view.state.doc !== doc || !h.view.state.selection.eq(selection) ||
+        document.querySelector("dialog[open], .modal-3way")) return;
+    const bar = editBar = new LinePreview({
+      editor: h, name: basenameOf(docStates.get(h.docId)!.path), active,
+      create: newDraft, notify: toastMsg,
+      closed: () => { if (editBar === bar) editBar = undefined; },
+    });
+  }).catch(reportError);
+}
 
 function chooseLines(h: EditorHandle | undefined): void {
   if (!h) { toastMsg("请先打开可编辑的文档"); return; }
@@ -4558,7 +4578,7 @@ async function mountDoc(info: DocInfo, path: string): Promise<void> {
     onLineTask: task => { if (editorRef) startLineTask(editorRef, task); },
     // Includes programmatic jumps, selection changes and edits.
     onCursors: () => {
-      if (editBar instanceof LineBar && editBar.id === info.docId) editBar.selectionChanged();
+      if (editBar?.id === info.docId && "selectionChanged" in editBar) editBar.selectionChanged();
       if (editorRef && info.docId === tabs.active()?.info.docId) updatePos(editorRef);
     },
     onLanguageError: (error) => {
@@ -5785,6 +5805,7 @@ function buildCommands(): Command[] {
     { id: "font-in", title: "放大编辑器字体", run: () => activeEditor()?.zoomFont(1) },
     { id: "font-out", title: "缩小编辑器字体", run: () => activeEditor()?.zoomFont(-1) },
     { id: "font-reset", title: "重置编辑器字体", run: () => activeEditor()?.fontReset() },
+    { id: "line-preview", title: "行操作预览…", run: () => previewLines() },
     { id: "line-actions", title: "全部行操作…", run: () => chooseLines(activeEditor()) },
     ...lineCommands(op => {
       const h = activeEditor();
