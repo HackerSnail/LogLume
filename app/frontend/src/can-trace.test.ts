@@ -161,6 +161,48 @@ describe("CAN trace dialog", () => {
     expect(button("limits").getAttribute("aria-expanded")).toBe("false");
   });
 
+  it("uses sustained runs for locations, shows excluded totals and invalidates results when a criterion changes", async () => {
+    const writeText = vi.fn(async (_text: string) => {});
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    const samples = [1, 2, 3, 10, 12, 13, 14, 15].map((n, i) => frame(n, 20 - i));
+    const { root, button, cursor, select } = await open(samples);
+    const act = (name: string) => root.querySelector<HTMLButtonElement>("[data-limit=" + name + "]")!;
+    const input = (name: string) => root.querySelector<HTMLInputElement>("[name=" + name + "]")!;
+    const summary = root.querySelector<HTMLElement>(".tl-summary")!;
+    const note = root.querySelector<HTMLElement>(".tl-note")!;
+    button("limits").click();
+    input("upper").value = "9";
+    input("min-frames").value = "4";
+    input("max-gap-ms").value = "1.25";
+    input("min-ms").value = "3.75";
+    input("min-ms").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+    await vi.waitFor(() => expect(summary.textContent).toContain("越界 4 帧，1 段"));
+    expect(summary.textContent).toContain("按间隔断开 2 次");
+    expect(summary.textContent).toContain("已排除 4 帧，2 段");
+    expect(cursor.value).toBe("5");
+    expect(act("next").disabled).toBe(true);
+    act("end").click();
+    expect(button("reveal").textContent).toBe("定位第 15 行");
+    act("copy").click();
+    expect(writeText.mock.calls[0][0].split("\n")[1].endsWith("\t4\t3.75\t1.25")).toBe(true);
+    input("min-ms").value = "4";
+    input("min-ms").dispatchEvent(new Event("input"));
+    expect(summary.hidden).toBe(true);
+    expect(root.querySelector(".tr-event")).toBeNull();
+    act("run").click();
+    await vi.waitFor(() => expect(summary.textContent).toContain("越界 0 帧，0 段"));
+    expect(note.textContent).toContain("没有符合全部条件");
+    expect(root.querySelector<HTMLElement>(".tl-detail")!.hidden).toBe(true);
+    act("clear").click();
+    for (const key of ["upper", "min-ms", "min-frames", "max-gap-ms"]) expect(input(key).value).toBe("");
+    input("lower").value = "1";
+    input("min-frames").value = "1.5";
+    act("run").click();
+    expect(note.textContent).toContain("正整数");
+    await select("field", "dlc");
+    expect(input("min-frames").value).toBe("");
+  });
+
   it("does not reuse stale limits, renders no invalid geometry, and supports BLF frame labels", async () => {
     const { root, button } = await open([frame(10, 0), frame(13, 0), frame(16, null)], true);
     button("limits").click();

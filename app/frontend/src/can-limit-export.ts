@@ -3,10 +3,14 @@ import { exportTable, rowBatches, type WriteProgress } from "./parser-export";
 import { clipboardLine } from "./parser-results";
 import { frameAt } from "./can-trace-data";
 import type { TraceFile } from "./can-trace-export";
-import type { Excursions } from "./can-limits";
+import type { Excursions, Limits } from "./can-limits";
 import { kindLabel } from "./canseries";
 
-export function excursionColumns(binary: boolean): ParserColumn[] {
+function filtered(limits: Limits): boolean {
+  return limits.minFrames !== undefined || limits.minMs !== undefined || limits.maxGapMs !== undefined;
+}
+
+export function excursionColumns(binary: boolean, limits: Limits = {}): ParserColumn[] {
   const source = binary ? "帧号" : "行号";
   return [
     ["end", "结束" + source], ["peak", "极值" + source], ["number", "越界段序号"],
@@ -17,6 +21,9 @@ export function excursionColumns(binary: boolean): ParserColumn[] {
     ["startTime", "起点时间 (ms)"], ["endTime", "终点时间 (ms)"], ["elapsed", "首末跨度 (ms)"],
     ["clock", "时间异常"], ["peakValue", "极值"], ["peakTime", "极值时间 (ms)"], ["peakData", "极值数据 (HEX)"],
     ["from", "检查首帧序号"], ["to", "检查末帧序号"],
+    ...(filtered(limits) ? [
+      ["minFrames", "最少连续帧数"], ["minMs", "最短跨度 (ms)"], ["maxGapMs", "最大间隔 (ms)"],
+    ] : []),
   ].map(([key, label]) => ({ key, label }));
 }
 
@@ -36,13 +43,16 @@ export function excursionRow(report: Excursions, index: number): ParserRow {
       String(lo + 1), String(hi + 1), String(peak + 1), finite(a.timestampMs), finite(b.timestampMs),
       finite(elapsed), issue ?? "", finite(values[peak]), finite(extreme.timestampMs), extreme.dataHex,
       String(span.lo + 1), String(span.hi + 1),
+      ...(filtered(report.limits) ? [
+        finite(report.limits.minFrames), finite(report.limits.minMs), finite(report.limits.maxGapMs),
+      ] : []),
     ],
   };
 }
 
 export function excursionText(report: Excursions, index: number, binary: boolean) {
   const row = excursionRow(report, index);
-  const heading = [binary ? "起始帧号" : "起始行号", ...excursionColumns(binary).map(c => c.label)];
+  const heading = [binary ? "起始帧号" : "起始行号", ...excursionColumns(binary, report.limits).map(c => c.label)];
   return clipboardLine(heading) + "\n" + clipboardLine([String(row.line), ...row.cells]);
 }
 
@@ -51,7 +61,7 @@ export function exportExcursions(
 ): Promise<number | null> {
   const { group, field, span } = report.range;
   const first = frameAt(group, span.lo);
-  const columns = excursionColumns(file.source.kind === "blf");
+  const columns = excursionColumns(file.source.kind === "blf", report.limits);
   function* rows() {
     for (let i = 0; i < report.count; i++) yield excursionRow(report, i);
   }

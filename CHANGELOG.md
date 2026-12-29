@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-29 — CAN 越界检查按连续帧数、时间跨度和最大帧间隔筛选
+
+**Files:** `app/frontend/src/{can-limits,can-limits.test,can-limit-view,can-limit-export,can-trace,can-trace.test,can-trace-export.test}.ts`、`can-trace.css`、`README.md`、`docs/features.md`。
+**Why:** 同方向的瞬时尖峰和停采前后的两次超限容易被误判为持续故障。可限定相邻帧间隔，先断段，再按帧数和首末时间差保留完整段。分开统计排除帧数、段数及时间不可用的段。跳转、最长段、复制和导出共用筛选结果，设置条件时附带条件列。
+**验证:** 改前 4 项筛选回归测试失败，改后 `npm --prefix app/frontend test -- src/can-limits.test.ts src/can-trace.test.ts src/can-trace-data.test.ts src/can-trace-export.test.ts src/canpanel.test.ts src/parser-export.test.ts src/menu-contract.test.ts` 70 通过，`vitest run --maxWorkers=3 --minWorkers=1` 895 通过，`npm --prefix app/frontend run build` 通过。Windows WebView2 解析 100,003 帧日志，选中组 50,000 帧中 78 段筛至 17 段、35,034 帧。独立脚本逐段对照 CSV 起止行、时间、方向、极值和条件，核对最长段复制及定位。改为 0.5 ms 最大间隔时断开 38,603 次。2,000 帧 BLF 的 7 段 TSV 起止帧号全部匹配，定位到第 1,792 帧。
+
 ## 2026-12-29 — 中止合并按清单恢复文件，保留无关改动和暂存后的编辑
 
 **Files:** `app/frontend/src/{gitpanel,gitpanel.test,git-abort,save-dialog,ipc}.ts`、`styles.css`、`app/src-tauri/src/{commands,lib,gitinfo,gitinfo/paths,gitinfo/paths/abort,gitinfo/abort_tests}.rs`、`README.md`、`docs/features.md`。

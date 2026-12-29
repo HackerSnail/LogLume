@@ -15,12 +15,15 @@ interface Host {
   export(report: Excursions): void;
 }
 
-const note = "边界值正常，缺值断开。时长取段内首末样本时间差，不推算采样间隙。";
+const note = "边界值正常，缺值断开。跨度取段内首末时间差。";
 const template = `
   <div class="tl-form">
     <label>下限<input name="lower" placeholder="不限" inputmode="decimal" autocomplete="off"></label>
     <label>上限<input name="upper" placeholder="不限" inputmode="decimal" autocomplete="off"></label>
     <span class="tl-unit"></span>
+    <label title="同向越界的连续帧数，含首末帧">至少连续<input name="min-frames" placeholder="1" inputmode="numeric" autocomplete="off">帧</label>
+    <label title="要求首末时间差达到指定毫秒数。填 0 也会排除时间不可用的段">最短跨度<input name="min-ms" placeholder="不限" inputmode="decimal" autocomplete="off">ms</label>
+    <label title="相邻两帧间隔超限、时间倒退或时间戳缺失时断开">最大间隔<input name="max-gap-ms" placeholder="不限" inputmode="decimal" autocomplete="off">ms</label>
     <select name="check-span" aria-label="越界检查范围"><option value="group">全组</option><option value="span">当前区间</option></select>
     <button data-limit="run">检查</button>
     <button data-limit="stop" hidden>停止</button>
@@ -41,7 +44,7 @@ const template = `
       <button data-limit="end">终点</button>
       <button data-limit="zoom">放大此段</button>
       <button data-limit="copy">复制本段</button>
-      <button data-limit="save" title="使用底部所选 CSV 或 TSV 格式，导出本次检查范围内所有越界段">导出越界段…</button>
+      <button data-limit="save" title="使用底部所选 CSV 或 TSV 格式，导出本次检查中符合条件的所有越界段">导出越界段…</button>
     </div>
   </div>`;
 
@@ -51,6 +54,9 @@ export class LimitPanel {
   private job?: AbortController;
   private readonly lower: HTMLInputElement;
   private readonly upper: HTMLInputElement;
+  private readonly minFrames: HTMLInputElement;
+  private readonly minMs: HTMLInputElement;
+  private readonly maxGapMs: HTMLInputElement;
   private readonly span: HTMLSelectElement;
   private readonly episode: HTMLInputElement;
 
@@ -58,6 +64,9 @@ export class LimitPanel {
     root.innerHTML = template;
     this.lower = this.get("[name=lower]");
     this.upper = this.get("[name=upper]");
+    this.minFrames = this.get("[name=min-frames]");
+    this.minMs = this.get("[name=min-ms]");
+    this.maxGapMs = this.get("[name=max-gap-ms]");
     this.span = this.get("[name=check-span]");
     this.episode = this.get("[name=episode]");
     this.button("save").hidden = !host.canExport;
@@ -71,7 +80,7 @@ export class LimitPanel {
         this.lower.focus({ preventScroll: true });
       }
     };
-    for (const input of [this.lower, this.upper]) {
+    for (const input of this.inputs()) {
       input.oninput = () => this.reset();
       input.onkeydown = e => {
         if (e.key !== "Enter" || e.isComposing) return;
@@ -86,7 +95,7 @@ export class LimitPanel {
       this.button("run").focus();
     };
     this.button("clear").onclick = () => {
-      this.lower.value = this.upper.value = "";
+      for (const input of this.inputs()) input.value = "";
       this.reset();
       this.lower.focus();
     };
@@ -117,6 +126,13 @@ export class LimitPanel {
     };
   }
 
+  private inputs() { return [this.lower, this.upper, this.minFrames, this.minMs, this.maxGapMs]; }
+  private guidance() {
+    const duration = this.minMs.value.trim() ? " 按跨度筛选时排除时间不可用的段。" : "";
+    const gap = this.maxGapMs.value.trim() ? " 间隔超限、时间缺失或倒退时断开。" : "";
+    return note + duration + gap;
+  }
+
   private get<T extends HTMLElement = HTMLElement>(s: string): T { return this.root.querySelector<T>(s)!; }
   private button(name: string): HTMLButtonElement { return this.get(`[data-limit=${name}]`); }
   private tell(message: string, warn = false) {
@@ -132,7 +148,7 @@ export class LimitPanel {
     if (focus) (on ? stop : run).focus();
   }
 
-  private reset(message = note) {
+  private reset(message = this.guidance()) {
     this.job?.abort();
     this.job = undefined;
     this.report = undefined;
@@ -147,7 +163,7 @@ export class LimitPanel {
   clear() {
     this.root.hidden = true;
     this.toggle.setAttribute("aria-expanded", "false");
-    this.lower.value = this.upper.value = "";
+    for (const input of this.inputs()) input.value = "";
     this.span.value = "group";
     this.reset();
   }
@@ -164,7 +180,9 @@ export class LimitPanel {
     this.reset();
     const controller = this.job = new AbortController();
     try {
-      const limits = readLimits(this.lower.value, this.upper.value);
+      const limits = readLimits(this.lower.value, this.upper.value, {
+        minFrames: this.minFrames.value, minMs: this.minMs.value, maxGapMs: this.maxGapMs.value,
+      });
       const range = this.host.range();
       const all = this.span.value === "group";
       if (all) range.span = fullSpan(range.values.length);
@@ -180,7 +198,13 @@ export class LimitPanel {
       summary.hidden = false;
       const where = all ? "全组" : `组内第 ${n(range.span.lo + 1)}–${n(range.span.hi + 1)} 帧`;
       summary.textContent = `${where} · 越界 ${n(below + above)} 帧，${n(count)} 段 · 低 ${n(below)} · 高 ${n(above)} · 缺值 ${n(missing)}${unknownTime ? " · 时长不可用 " + n(unknownTime) + " 段" : ""}`;
-      this.tell(missing === range.span.hi - range.span.lo + 1 ? "此范围没有有效读数" : note);
+      if (result.splits) summary.textContent += ` · 按间隔断开 ${n(result.splits)} 次`;
+      if (result.excluded) {
+        summary.textContent += ` · 已排除 ${n(result.excludedFrames)} 帧，${n(result.excluded)} 段`;
+        if (result.excludedClock) summary.textContent += `（其中 ${n(result.excludedClock)} 段时长不可用）`;
+      }
+      if (missing === range.span.hi - range.span.lo + 1) this.tell("此范围没有有效读数");
+      else if (!count && result.excluded) this.tell("有越界读数，但没有符合全部条件的段。可放宽帧数或时间条件再检查。");
       if (count) this.select(result.near(this.host.cursor()));
       else this.paint();
     } catch (e) {
@@ -220,7 +244,7 @@ export class LimitPanel {
     const pos = from === to ? String(from) : `${from}–${to}`;
     const duration = elapsed === undefined ? `时长不可用（${issue}）` : `首末跨度 ${compactNumber(elapsed, 12)} ms`;
     description.textContent = `${below ? "低于下限" : "高于上限"} · ${this.host.binary ? "帧号" : "行号"} ${pos} · 连续 ${hi - lo + 1} 帧 · ${duration} · ${below ? "最低" : "最高"} ${values[peak]} ${field.unit}`;
-    this.tell(note);
+    this.tell(this.guidance());
     this.paint();
     this.host.seek(peak);
   }
@@ -230,7 +254,7 @@ export class LimitPanel {
     const result = this.report;
     try {
       await navigator.clipboard.writeText(excursionText(result, this.current, this.host.binary));
-      if (this.report === result) this.tell("已复制本段的范围、时间、极值和阈值");
+      if (this.report === result) this.tell("已复制本段的范围、时间、极值和检查条件");
     } catch {
       if (this.report === result) this.tell("剪贴板不可用", true);
     }

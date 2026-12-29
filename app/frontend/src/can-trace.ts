@@ -414,7 +414,7 @@ export class TraceView {
     controls.hidden = this.button("copy").hidden = this.button("reveal").hidden = true;
     stop.disabled = stop.hidden = false;
     stop.focus({ preventScroll: true });
-    tip.textContent = report ? `选择保存位置，导出全部 ${count} 个越界段…` : `选择保存位置，导出区间内全部 ${count} 帧…`;
+    tip.textContent = report ? `选择保存位置，导出符合条件的 ${count} 个越界段…` : `选择保存位置，导出区间内全部 ${count} 帧…`;
     try {
       const progress = (n: number, committing: boolean) => {
         if (!this.host.current()) { job.abort(); return; }

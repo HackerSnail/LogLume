@@ -1,14 +1,22 @@
 import { frameAt, timeDelta, type Span } from "./can-trace-data";
 import type { TraceRange } from "./can-trace-export";
 
-export interface Limits { lower?: number; upper?: number }
+export interface Limits {
+  lower?: number;
+  upper?: number;
+  minFrames?: number;
+  minMs?: number;
+  maxGapMs?: number;
+}
+
+interface RunFilters { minFrames?: string; minMs?: string; maxGapMs?: string }
 export interface LimitsOverlay {
   limits: Limits;
   span: Span;
   selected?: Span;
 }
 
-export function readLimits(low: string, high: string): Limits {
+export function readLimits(low: string, high: string, filters: RunFilters = {}): Limits {
   const parse = (input: string, name: string) => {
     const text = input.trim();
     if (!text) return;
@@ -22,7 +30,20 @@ export function readLimits(low: string, high: string): Limits {
   const lower = parse(low, "下限"), upper = parse(high, "上限");
   if (lower === undefined && upper === undefined) throw new Error("请至少填写一个界限");
   if (lower !== undefined && upper !== undefined && lower > upper) throw new Error("下限不能高于上限");
-  return { lower, upper };
+  const limits: Limits = { lower, upper };
+  const frames = filters.minFrames?.trim();
+  if (frames) {
+    const n = Number(frames);
+    if (!/^\d+$/.test(frames) || !Number.isSafeInteger(n) || n < 1) throw new Error("连续帧数需要正整数");
+    limits.minFrames = n;
+  }
+  for (const [key, name] of [["minMs", "最短跨度"], ["maxGapMs", "最大间隔"]] as const) {
+    const value = parse(filters[key] ?? "", name);
+    if (value === undefined) continue;
+    if (value < 0) throw new Error(name + "不能小于 0 ms");
+    limits[key] = value;
+  }
+  return limits;
 }
 
 export interface Excursion extends Span {
@@ -44,6 +65,10 @@ export class Excursions {
   above = 0;
   missing = 0;
   unknownTime = 0;
+  excluded = 0;
+  excludedFrames = 0;
+  excludedClock = 0;
+  splits = 0;
   longest = -1;
   private duration = -1;
 
@@ -53,6 +78,19 @@ export class Excursions {
     const { group } = this.range;
     const dt = timeDelta(frameAt(group, hi).timestampMs, frameAt(group, lo).timestampMs);
     if (!flags && !Number.isFinite(dt)) flags |= OVERFLOW;
+    // Apply both criteria to whole runs, before assigning a page, ordinal or
+    // longest-run marker. An explicit zero still requires a usable clock.
+    const n = hi - lo + 1;
+    const { lower, minMs, minFrames } = this.limits;
+    const noClock = minMs !== undefined && flags !== 0;
+    if (n < (minFrames ?? 1) || noClock || (minMs !== undefined && dt < minMs)) {
+      this.excluded++;
+      this.excludedFrames += n;
+      if (noClock) this.excludedClock++;
+      return;
+    }
+    if (lower !== undefined && this.range.values[peak] < lower) this.below += n;
+    else this.above += n;
     if (flags) this.unknownTime++;
     else if (dt > this.duration) {
       this.duration = dt;
@@ -93,7 +131,7 @@ export class Excursions {
 }
 
 /** Work on the captured readings in order, never on downsampled plot pixels.
- * A gap ends a run. A bad clock keeps the run but invalidates its duration. */
+ * With a gap limit, require a comparable clock for each adjacent pair. */
 export async function scanLimits(range: TraceRange, limits: Limits, signal: AbortSignal): Promise<Excursions> {
   signal.throwIfAborted();
   const { group, values, span } = range;
@@ -104,7 +142,14 @@ export async function scanLimits(range: TraceRange, limits: Limits, signal: Abor
   for (let i = span.lo; i <= span.hi; i++) {
     const v = values[i];
     const side = !Number.isFinite(v) ? 0 : v < lower ? -1 : v > upper ? 1 : 0;
-    if (side !== direction) {
+    const now = side ? frameAt(group, i).timestampMs ?? NaN : NaN;
+    let split = false;
+    if (side && direction === side && limits.maxGapMs !== undefined) {
+      const gap = timeDelta(now, previous);
+      split = !Number.isFinite(gap) || gap < 0 || gap > limits.maxGapMs;
+      if (split) result.splits++;
+    }
+    if (side !== direction || split) {
       if (direction) result.add(start, i - 1, peak, flags);
       direction = side;
       start = peak = i;
@@ -112,10 +157,7 @@ export async function scanLimits(range: TraceRange, limits: Limits, signal: Abor
       previous = NaN;
     }
     if (side) {
-      if (side < 0) result.below++;
-      else result.above++;
       if (side < 0 ? v < values[peak] : v > values[peak]) peak = i;
-      const now = frameAt(group, i).timestampMs ?? NaN;
       if (!Number.isFinite(now)) flags |= MISSING;
       else if (now < previous) flags |= REVERSED;
       previous = now;

@@ -133,7 +133,11 @@
 }
 .can-trace :is(.tl-form,.tl-actions) { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .can-trace .tr-limits :is(button,select,input) { padding: 3px 6px; }
+.can-trace .tl-form { gap: 6px 12px; }
 .can-trace .tl-form input { width: 11ch; }
+.can-trace .tl-form input[name=min-frames] { width: 6ch; }
+.can-trace .tl-form input:is([name=min-ms], [name=max-gap-ms]) { width: 8ch; }
+.can-trace .tl-form label { gap: 4px; }
 .can-trace .tl-actions { margin-top: 6px; }
 .can-trace .tl-actions input { width: 8ch; text-align: right; }
 .can-trace .tl-actions button:is([data-limit=prev],[data-limit=next]) {

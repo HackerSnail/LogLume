@@ -83,3 +83,54 @@ describe("CAN limit checks on captured samples", () => {
     await expect(task).rejects.toMatchObject({ name: "AbortError" });
   });
 });
+
+describe("sustained CAN limit violations", () => {
+  it("accepts optional inclusive thresholds and rejects fractional or unsafe frame counts and invalid times", () => {
+    expect(readLimits("2", "", { minFrames: " 03 ", minMs: "0", maxGapMs: "1e-2" }))
+      .toMatchObject({ minFrames: 3, minMs: 0, maxGapMs: .01 });
+    expect(readLimits("2", "", { minFrames: "  ", minMs: "", maxGapMs: "" })).toEqual(readLimits("2", ""));
+    for (const bad of ["0", "-1", ".5", "2.5", "1e5", "1.0", "9007199254740992", "3x"]) {
+      expect(() => readLimits("", "0", { minFrames: bad })).toThrow("连续帧数");
+    }
+    for (const bad of ["-0.01", "NaN", "1ms", "1e999", "1e-999", "0x10"]) {
+      expect(() => readLimits("1", "", { minMs: bad })).toThrow("最短跨度");
+      expect(() => readLimits("1", "", { maxGapMs: bad })).toThrow("最大间隔");
+    }
+  });
+
+  it("counts, navigates and ranks only complete runs passing both tests", async () => {
+    const data = range([2, 0, 10, 11, 5, 2, 1, 1, NaN, 19, 20, 22, 0, 1, 2, 3],
+      [1, 1000, 1100, 1200, 1250, 1300, 1310, 1320, 1330, 1340, 1345, 1350, 1360, 1370, 1390, 1391]);
+    const result = await scanLimits(data, { lower: 4, upper: 6, minFrames: 3, minMs: 20 }, signal);
+    expect(result).toMatchObject({ count: 2, below: 7, above: 0, missing: 1, excluded: 3, excludedFrames: 7,
+      longest: 1, unknownTime: 0 });
+    expect(result.at(0)).toMatchObject({ lo: 5, hi: 7, peak: 6, elapsed: 20 });
+    expect(result.at(1)).toMatchObject({ lo: 12, hi: 15, peak: 12, elapsed: 31 });
+    expect([0, 7, 9, 12, 15].map(n => result.near(n))).toEqual([0, 0, 1, 1, 1]);
+  });
+
+  it("keeps unknown spans with only a frame filter and distinguishes a zero span from unavailable", async () => {
+    const data = range([8, 8, 1, 9, 9, 1, 7, 7, 1, 7], [0, undefined, 0, 2, 1, 0, 5, 5, 0, 7]);
+    const frames = await scanLimits(data, { upper: 5, minFrames: 2 }, signal);
+    expect(frames).toMatchObject({ count: 3, unknownTime: 2, above: 6, longest: 2, excluded: 1, excludedClock: 0 });
+    const timed = await scanLimits(data, { upper: 5, minMs: 0 }, signal);
+    expect(timed).toMatchObject({ count: 2, unknownTime: 0, above: 3, excluded: 2, excludedClock: 2, longest: 0 });
+    const none = await scanLimits(data, { upper: 5, minMs: 1 }, signal);
+    expect(none).toMatchObject({ count: 0, above: 0, excluded: 4, excludedFrames: 7, excludedClock: 2, longest: -1 });
+  });
+
+  it("splits before testing duration when adjacent samples are too far apart or clocks cannot be compared", async () => {
+    const data = range([7, 8, 9, 10, 11, 12, 7, 8, 6, 5, 7],
+      [.1, .3, 50, 50.2, undefined, 52, 51, 51, 51.2, 500, 800]);
+    const result = await scanLimits(data, { upper: 5, maxGapMs: .2 }, signal);
+    expect(result).toMatchObject({ count: 6, above: 10, splits: 4, unknownTime: 1, excluded: 0 });
+    expect(result.at(0)).toMatchObject({ lo: 0, hi: 1, elapsed: .2 });
+    expect(result.at(1)).toMatchObject({ lo: 2, hi: 3, elapsed: .2 });
+    expect(result.at(2)).toMatchObject({ lo: 4, hi: 4, issue: "缺少时间戳" });
+    expect(result.at(3)).toMatchObject({ lo: 5, hi: 5, elapsed: 0 });
+    expect(result.at(4)).toMatchObject({ lo: 6, hi: 8, peak: 7, elapsed: .2 });
+    const selected = await scanLimits(data, { upper: 5, maxGapMs: .2, minFrames: 2, minMs: .2 }, signal);
+    expect(selected).toMatchObject({ count: 3, above: 7, splits: 4, unknownTime: 0, excluded: 3 });
+    expect(selected.at(2)).toMatchObject({ lo: 6, hi: 8, peak: 7, elapsed: .2 });
+  });
+});

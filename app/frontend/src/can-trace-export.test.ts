@@ -189,6 +189,28 @@ describe("CAN excursion exports", () => {
     expect(excursionText(report, 0, true)).toMatch(/^起始帧号\t结束帧号\t极值帧号\t/);
   });
 
+  it("exports only accepted runs and appends the active criteria to the file and clipboard", async () => {
+    const data = await range([0, 2, 3, 4, 18, 19, 20, 21, 22].map(i => frame(i)), "dlc");
+    const limits = { lower: 3, minFrames: 3, minMs: 0, maxGapMs: 1 };
+    const report = await scanLimits(data, limits, signal);
+    expect(report).toMatchObject({ count: 2, below: 8, excluded: 1, splits: 2 });
+    const header = excursionColumns(true, limits);
+    expect(header.slice(-3).map(c => c.key)).toEqual(["minFrames", "minMs", "maxGapMs"]);
+    const lines = excursionText(report, 0, true).split("\n");
+    expect(lines[0].split("\t").slice(-3)).toEqual(["最少连续帧数", "最短跨度 (ms)", "最大间隔 (ms)"]);
+    expect(lines[1].split("\t").slice(-3)).toEqual(["3", "0", "1"]);
+    send.mockResolvedValueOnce(2).mockResolvedValueOnce(2);
+    await expect(exportExcursions(file, report, "csv", signal, vi.fn())).resolves.toBe(2);
+    expect(send.mock.calls[0][1]).toMatchObject({ request: { columns: header, count: 2 } });
+    const { rows } = send.mock.calls[1][1] as { rows: { line: number; cells: string[] }[] };
+    expect(rows.map(r => r.line)).toEqual([7, 39]);
+    expect(rows.map(r => r.cells[2])).toEqual(["1", "2"]);
+    expect(rows.every(r => r.cells.length === header.length)).toBe(true);
+    expect(rows[1].cells.slice(-3)).toEqual(["3", "0", "1"]);
+    const partial = await scanLimits(data, { lower: 3, minFrames: 2 }, signal);
+    expect(excursionRow(partial, 0).cells.slice(-3)).toEqual(["2", "", ""]);
+  });
+
   it("aborts an excursion export before publishing any partial document report", async () => {
     const data = await range([frame(0), frame(1)], "dlc");
     const report = await scanLimits(data, { upper: 1 }, signal);
