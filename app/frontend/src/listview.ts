@@ -331,10 +331,11 @@ export class ListView implements TabView {
     const before = this.scroll.top;
     if (byPage) this.scroll.scrollTo(before + delta * ROW_HEIGHT);
     this.scroll.revealRow(next);
-    if (before !== this.scroll.top) {
-      this.opts.onScrollTop?.(this.scroll.top, this.maxScrollTop());
-      this.render(false);
-    }
+    // A paused jump can already place the last row on screen. End still
+    // signals an explicit return to the tail without a native scroll event.
+    const moved = before !== this.scroll.top;
+    if (moved || key === "end") this.opts.onScrollTop?.(this.scroll.top, this.maxScrollTop());
+    if (moved) this.render(false);
     this.updateSelection();
   }
 

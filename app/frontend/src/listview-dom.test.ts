@@ -18,6 +18,24 @@ function list(lines: string[]) {
 }
 
 describe("read-only document updates", () => {
+  it("reports an explicit End even when the first added row was already beside the tail", () => {
+    const onScrollTop = vi.fn();
+    const view = new ListView({
+      docId: 9, totalLines: () => 100, indexedLines: () => 100, onScrollTop,
+      loadWindow: async (first, count) => ({ first, lines: Array(count).fill("row"), invalidCount: 0 }),
+    });
+    Object.defineProperty(view.root, "clientHeight", { value: 200 });
+    view.refresh();
+    view.revealLine(96, 2);
+    view.selectLine(96);
+    expect(view.scrollTop()).toBe(view.maxScrollTop());
+    onScrollTop.mockClear();
+    view.root.dispatchEvent(new KeyboardEvent("keydown", { key: "End", ctrlKey: true, cancelable: true }));
+    expect(onScrollTop).toHaveBeenCalledWith(view.maxScrollTop(), view.maxScrollTop());
+    expect(view.selectedLines()).toEqual({ from: 99, to: 99 });
+    view.destroy();
+  });
+
   it("marks only clipped rows, keeping the badge outside the line and its highlight offsets", async () => {
     const view = new ListView({
       docId: 5, totalLines: () => 3, indexedLines: () => 3,

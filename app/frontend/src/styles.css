@@ -815,25 +815,41 @@ html[data-tauri-platform="mac"] .win-btns {
   background: var(--accent);
   color: #fff;
 }
-.follow-resume {
-  position: fixed;
+.follow-actions {
+  position: absolute;
   right: 20px;
-  bottom: 84px;
-  z-index: var(--z-toast);
-  height: var(--h-control);
-  padding: 0 12px;
+  bottom: 18px;
+  z-index: var(--z-sticky);
+  display: flex;
+  max-width: calc(100% - 32px);
   border: 1px solid var(--border);
   border-radius: var(--r-md);
   background: var(--bg);
-  color: var(--accent);
-  font-size: 12px;
   box-shadow: var(--shadow-2);
-  cursor: pointer;
   animation: fade-up var(--dur-2) var(--ease-out);
 }
-.follow-resume:hover {
-  border-color: var(--accent);
+.follow-actions button {
+  height: var(--h-control);
+  padding: 0 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  color: var(--accent);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
 }
+.follow-actions .follow-jump {
+  border-right: 1px solid var(--border);
+  border-radius: var(--r-md) 0 0 var(--r-md);
+  color: var(--fg);
+}
+.follow-resume { flex-shrink: 0; }
+.follow-actions button:hover { background: var(--hover); }
+.follow-actions button:focus-visible { outline: 2px solid var(--accent); }
 /* Non-blocking "changed on disk" bar for a dirty document (spec §4.4).
  * LogLume-only surface, derived from NoteLume's prompt card at bar scale. */
 .ext-bar {
@@ -2674,6 +2690,7 @@ html[data-tauri-platform="mac"] .win-btns {
 /* Tab host: the strip is a fixed row, the active view fills the rest.
  * `min-height:0` is what lets the flex child actually shrink and scroll. */
 #tabs {
+  position: relative;
   flex: 1 1 auto;
   min-height: 0;
   display: flex;

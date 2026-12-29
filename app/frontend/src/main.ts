@@ -152,7 +152,7 @@ import { macroForAccel, parseMacroBindings, serializeMacroBindings, type MacroBi
 import { LaunchInbox } from "./launch";
 import { receiveReload } from "./reload-flow";
 import { ClosedFiles, historyKey, parseSession, serializeSession, StartupPlan, type FileLocation, type MonitorMode } from "./session";
-import { monitorMode, monitorTitle, tailState, type TailState } from "./monitor";
+import { FollowActions, monitorMode, monitorTitle, resumeTail, tailState, trackAppend, type TailState } from "./monitor";
 import {
   addTag,
   parseTagStore,
@@ -225,8 +225,8 @@ let extBarEl: HTMLElement | null = null;
 let extBarDocId: number | null = null;
 // Tail follow (Roadmap): per-doc on/paused state + one owner-bound "back to bottom" chip.
 const followStates = new Map<number, TailState>();
-let followResumeEl: HTMLButtonElement | null = null;
-let followResumeOwner: number | null = null;
+let positioningTail: number | undefined;
+const followActions = new FollowActions(jumpToTailChange, resumeFollow);
 const tailToast = new Map<number, { pending: number; at: number }>();
 const indexing = new Set<number>();
 const pendingTail = new Set<number>();
@@ -280,6 +280,7 @@ let canFieldKey: number | undefined;
 
 const tabsEl = document.createElement("div");
 tabsEl.id = "tabs";
+tabsEl.append(followActions.root);
 const statusEl = document.createElement("div");
 statusEl.id = "status";
 
@@ -4618,13 +4619,14 @@ async function reloadDocFromDisk(
             const pinned = follow?.on && !follow.paused;
             if (monitoring === false && follow) followStates.set(docId, follow);
             list.loadBookmarkLines((bookmarkStore[path] ?? []).filter(n => n <= total));
-            list.invalidate(false);
-            list.setView(null, false, false);
-            list.clearSelection();
-            if (pinned && follow) {
-              follow.paused = false;
-              list.scrollToBottom();
-            } else list.setScrollTop(scroll);
+            if (follow) delete follow.changes;
+            preserveFollow(docId, () => {
+              list.invalidate(false);
+              list.setView(null, false, false);
+              list.clearSelection();
+              if (pinned) list.scrollToBottom();
+              else list.setScrollTop(scroll);
+            });
           }
         }
       },
@@ -4641,7 +4643,7 @@ async function reloadDocFromDisk(
     current.partialIndex = false;
     indexing.delete(docId);
     pendingTail.delete(docId);
-    invalidateDocumentTools(docId);
+    preserveFollow(docId, () => invalidateDocumentTools(docId));
     canStores.delete(docId);
     // An edit can land after accepting the new text, while the shell frees
     // the previous handle. Leave its recovery timer and shadow alone.
@@ -5058,11 +5060,15 @@ async function changeEncoding(label: string): Promise<void> {
       cancelRecovery(docId);
     } else if (list) {
       list.loadBookmarkLines((bookmarkStore[ds.path] ?? []).filter(n => n <= total));
-      list.invalidate(false);
-      list.setView(null, false, false);
-      list.clearSelection();
+      const follow = followStates.get(docId);
+      if (follow) delete follow.changes;
+      preserveFollow(docId, () => {
+        list.invalidate(false);
+        list.setView(null, false, false);
+        list.clearSelection();
+      });
     }
-    invalidateDocumentTools(docId);
+    preserveFollow(docId, () => invalidateDocumentTools(docId));
     if (docId === tabs.active()?.info.docId) {
       syncStatus(docId);
       updateInspector(docId);
@@ -5226,7 +5232,7 @@ function removeDocument(docId: number): void {
   tailToast.delete(docId);
   indexing.delete(docId);
   pendingTail.delete(docId);
-  if (followResumeOwner === docId) hideFollowResume();
+  followActions.hide(docId);
   dropLogFind(docId);
   dropEditorFind(docId);
   invalidateCan(docId);
@@ -5268,16 +5274,16 @@ function syncStatus(docId: number): void {
   // background reloads); a hidden tab may be followed but its chip stays hidden.
   if (handle) {
     status.setFollowAvailable(false);
-    hideFollowResume();
+    followActions.hide();
     return;
   }
   const st = followStates.get(docId);
   status.setFollowAvailable(true, ds.monitor, ds.canEdit);
   status.setFollow(st?.on ?? false);
   if (st?.on && st.paused) {
-    showFollowResume(docId);
+    followActions.show(docId, st);
   } else {
-    hideFollowResume();
+    followActions.hide();
     if (st?.on) lists.get(docId)?.scrollToBottom();
   }
 }
@@ -5343,39 +5349,42 @@ function onListScroll(docId: number, top: number, maxScroll: number): void {
     scheduleSession();
   }
   const st = followStates.get(docId);
-  if (!st || !st.on) return;
-  if (docId !== tabs.active()?.info.docId) return;
+  if (!st?.on || positioningTail === docId || docId !== tabs.active()?.info.docId) return;
   if (isNearBottom(top, maxScroll)) {
     if (st.paused) {
-      st.paused = false;
-      hideFollowResume();
+      resumeTail(st);
+      followActions.hide();
     }
   } else if (!st.paused) {
     st.paused = true;
-    showFollowResume(docId);
+    followActions.show(docId, st);
   }
 }
 
-function showFollowResume(docId: number): void {
-  if (!followResumeEl) {
-    followResumeEl = mkBtn("回到底部 ↓", "恢复跟随最新行", () => {
-      const owner = followResumeOwner;
-      if (owner === null) return;
-      const st = followStates.get(owner);
-      if (st) st.paused = false;
-      lists.get(owner)?.scrollToBottom();
-      hideFollowResume();
-    });
-    followResumeEl.className = "follow-resume";
-    document.body.append(followResumeEl);
-  }
-  followResumeOwner = docId;
-  followResumeEl.style.display = "";
+/** Refreshing a view or locating the first change can move it within one
+ * screen of the bottom. Only a separate scroll should resume the tail. */
+function preserveFollow(docId: number, move: () => void): void {
+  const previous = positioningTail;
+  positioningTail = docId;
+  try { move(); } finally { positioningTail = previous; }
 }
 
-function hideFollowResume(): void {
-  followResumeOwner = null;
-  if (followResumeEl) followResumeEl.style.display = "none";
+function jumpToTailChange(docId: number): void {
+  const first = followStates.get(docId)?.changes?.first;
+  if (!first || tabs.active()?.info.docId !== docId) return;
+  preserveFollow(docId, () => locateRecord(docId, first));
+  lists.get(docId)?.root.focus();
+}
+
+function resumeFollow(docId: number): void {
+  const st = followStates.get(docId);
+  if (!st?.on || tabs.active()?.info.docId !== docId) return;
+  resumeTail(st);
+  followActions.hide(docId);
+  const list = lists.get(docId);
+  list?.scrollToBottom();
+  list?.root.focus();
+  scheduleSession();
 }
 
 /** Read-only external change: extend in place, falling back to a full reload. */
@@ -5395,6 +5404,8 @@ async function handleReadonlyAppend(docId: number, path: string): Promise<void> 
     }
     if (r.size <= ds.size) return;
     const previous = ds.totalLines;
+    const st = followStates.get(docId);
+    trackAppend(st, ds, r);
     ds.size = r.size;
     ds.canEdit = r.canEdit;
     ds.revision = r.revision;
@@ -5402,16 +5413,18 @@ async function handleReadonlyAppend(docId: number, path: string): Promise<void> 
     ds.eol = r.eol;
     ds.totalLines = r.totalLines;
     indexed.set(docId, r.totalLines);
-    invalidateDocumentTools(docId);
-    list.refreshTail(previous);
-    const st = followStates.get(docId);
+    preserveFollow(docId, () => {
+      invalidateDocumentTools(docId);
+      list.refreshTail(previous);
+    });
     if (st?.on && !st.paused) list.scrollToBottom();
     if (docId === tabs.active()?.info.docId) {
+      if (st?.paused) followActions.show(docId, st);
       status.setEol(r.eol);
       status.setFollowAvailable(true, ds.monitor, ds.canEdit);
       updateInspector(docId);
     }
-    if (!r.linesAdded) return;
+    if (ds.monitor || docId !== tabs.active()?.info.docId || !r.linesAdded) return;
     const t = tailToast.get(docId) ?? { pending: 0, at: 0 };
     t.pending += r.linesAdded;
     const now = Date.now();
@@ -5426,10 +5439,10 @@ async function handleReadonlyAppend(docId: number, path: string): Promise<void> 
     const st = followStates.get(docId);
     if (st) {
       st.on = false;
-      st.paused = false;
+      resumeTail(st);
     }
     if (docId === tabs.active()?.info.docId) status.setFollow(false);
-    if (followResumeOwner === docId) hideFollowResume();
+    followActions.hide(docId);
   }
 }
 
@@ -5984,6 +5997,10 @@ function buildCommands(): Command[] {
     hint: keymapState.bindings[d.id],
     run: d.run,
   }));
+  const id = tabs.active()?.info.docId;
+  if (id !== undefined && followStates.get(id)?.changes) {
+    bound.push({ id: "tail-first-change", title: "跳到暂停后的首处更新", run: () => jumpToTailChange(id) });
+  }
   // Recent files at the top: filename as the searchable title, full path as
   // the hint. Ids use a `recent-` prefix — outside the keymap action space.
   const recents: Command[] = recentEntries

@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-29 — 监控暂停时累计新增行与字节，可定位首处更新并继续阅读
+
+**Files:** `app/frontend/src/{main,monitor,monitor.test,listview,listview-dom.test}.ts`、`app/frontend/src/styles.css`、`README.md`、`docs/features.md`。
+**Why:** 回到底部会跳过暂停期间的第一批变化。现按标签从原末行累计追加量，补写未换行的内容也能定位。点击计数或使用命令面板选中首处更新，少于一屏时也保留暂停。按 End 或回到底部恢复，轮转重置统计。控件置于日志列表所在区域，后台与监控追加不再刷出全局提示。
+**验证:** `npm --prefix app/frontend test -- src/monitor.test.ts src/session.test.ts src/statusbar.test.ts src/listview.test.ts src/navigation.test.ts src/tabs.test.ts src/virtualscroll.test.ts src/listview-dom.test.ts` 98 通过，`vitest run --maxWorkers=3 --minWorkers=1` 1008 通过，`npm --prefix app/frontend run build` 通过。Windows WebView2 隔离窗口用 UTF-8 和 UTF-16 LE 两个标签分别追加 99 行和 5 行，确认补写未换行末行的 7 字节提示、切换标签独立计数、点击和命令面板分别定位第 801 行和第 257 行、定位后保留暂停、Ctrl+End 恢复、轮转清空统计。436 像素宽时两个操作均可见。
+
 ## 2026-12-29 — 任意大小的日志可多选开启实时监控，支持暂停、轮转和返回编辑
 
 **Files:** `crates/lumelog-core/src/doc/file.rs`、`app/src-tauri/src/{commands,dto,menu}.rs`、`app/frontend/src/{monitor,monitor.test,editor,inspector-details,inspector-details.test,ipc,ipc-doc.test,keymap,keymap.test,main,reload-flow,reload-flow.test,session,statusbar,statusbar.test}.ts`、`app/frontend/src/styles.css`、`README.md`、`docs/features.md`。
