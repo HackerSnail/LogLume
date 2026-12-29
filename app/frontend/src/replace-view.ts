@@ -16,6 +16,7 @@ interface Host {
   targets?(): ReplaceTarget[];
   multiple?: boolean;
   applied?(receipt: BatchReceipt): void;
+  results?: { count: number; partial: boolean; back(): void };
   closed(): void;
   create(text: string, name: string): Promise<boolean>;
   notify(message: string): void;
@@ -30,6 +31,10 @@ const template = `
     <select name="scope" aria-label="替换范围"><option value="all">全文</option><option value="selection">选区</option></select>
     <button data-act="close" title="关闭（Esc）" aria-label="关闭">×</button>
   </header>
+  <div class="rp-origin" hidden>
+    <button data-act="back">返回查找结果</button>
+    <span></span>
+  </div>
   <section class="rp-form">
     <div class="rp-fields">
       <label>查找<textarea name="find" spellcheck="false" rows="2" placeholder="文字或正则表达式"></textarea></label>
@@ -100,7 +105,11 @@ export class ReplaceDialog {
       scope.options[1].textContent = `仅选区（${this.selected.length} 段）`;
       if (!seed || scopeInput) scope.value = "selection";
     } else scope.options[1].disabled = true;
-    if (host.targets) {
+    if (host.results) {
+      scope.replaceChildren(new Option("仅结果行", "tabs"));
+      this.el(".rp-origin").hidden = false;
+      this.action("back").onclick = () => { this.close(); host.results?.back(); };
+    } else if (host.targets) {
       scope.add(new Option("多个文档…", "tabs"));
       if (host.multiple) scope.value = "tabs";
     }
@@ -191,16 +200,19 @@ export class ReplaceDialog {
     this.pending = undefined;
     this.plan = undefined;
     this.signature = "";
+    if (this.host.results) this.scope.value = "tabs";
     const multiple = !!this.host.targets && this.scope.value === "tabs";
     const box = this.el(".rp-documents");
     this.root.classList.toggle("rp-multi", multiple);
     box.hidden = !multiple;
     if (multiple && !this.documents) {
-      this.documents = new ReplaceDocuments(box, this.host.targets!(), () => this.sync(),
+      const targets = this.host.targets!();
+      this.documents = new ReplaceDocuments(box, this.host.results ? targets.filter(t => t.lines?.length) : targets, () => this.sync(),
         item => this.showDocument(item), () => this.refreshDocuments(), previous);
     } else if (multiple) this.documents?.reset();
     else { this.documents = undefined; box.replaceChildren(); }
-    this.el(".rp-file").textContent = multiple ? "仅可编辑文档 · 排除录宏和读写中的标签" : this.host.name;
+    this.el(".rp-file").textContent = this.host.results ? "按原文行号逐行查找" :
+      multiple ? "仅可编辑文档 · 排除录宏和读写中的标签" : this.host.name;
     this.el(".rp-file").title = this.el(".rp-file").textContent ?? "";
     this.action("draft").hidden = multiple;
     this.action("invert").textContent = multiple ? "反选本篇" : "反选";
@@ -243,7 +255,20 @@ export class ReplaceDialog {
     const counts = documents?.refresh();
     this.el(".rp-documents").inert = locked || busy;
     this.el(".rp-form").inert = locked;
-    this.scope.disabled = locked;
+    this.scope.disabled = locked || !!this.host.results;
+    if (this.host.results && documents) {
+      const { count, partial } = this.host.results;
+      const selectedLines = documents.selection.reduce((n, t) => n + t.lines!.length, 0);
+      const skipped = count - documents.targets.reduce((n, t) => n + t.lines!.length, 0);
+      const parts = [`仅在 ${selectedLines.toLocaleString()} 行内重新查找全部匹配`];
+      if (skipped) parts.push(`跳过 ${skipped.toLocaleString()} 行，只读、忙碌或已过期`);
+      if (partial) parts.push("上次查找不完整，仅含已列出的结果行");
+      if (this.field("regex").checked) parts.push("替换使用 JavaScript 正则，语法和匹配结果可能不同");
+      const note = parts.join(" · ");
+      const origin = this.el(".rp-origin span");
+      if (origin.textContent !== note) origin.textContent = note;
+      this.action("back").disabled = this.creating;
+    }
     this.el(".rp-list").inert = locked;
     this.action("preview").hidden = busy;
     this.action("preview").disabled = locked || !this.area("find").value || documents?.picked.size === 0;

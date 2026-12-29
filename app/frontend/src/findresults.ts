@@ -92,6 +92,7 @@ export class FindResults {
     });
   }
 
+  get filtered(): readonly FifHit[] { return this.visible; }
   get count(): number { return this.visible.length; }
   get total(): number { return this.hits.length; }
   get position(): number { return this.selected + 1; }

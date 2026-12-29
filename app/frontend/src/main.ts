@@ -3880,6 +3880,10 @@ function openFindInFiles(initial?: string, inTabs = false): void {
       copy: text => navigator.clipboard.writeText(text),
       create: newDraft,
       reveal: revealFileMatch,
+      replace: async range => {
+        await openReplacePreview({ options: range.options }, true, range);
+        return !!replaceDialog;
+      },
     });
     directorySearch.show(initial, inTabs ? "open" : undefined);
   }).catch(reportError);
@@ -4059,10 +4063,19 @@ function replacementTargets(): import("./replace-batch").ReplaceTarget[] {
   return result;
 }
 
-async function openReplacePreview(seed?: import("./editor-find").FindPreview, multiple = false): Promise<void> {
+async function openReplacePreview(
+  seed?: import("./editor-find").FindPreview, multiple = false, range?: import("./find-lines").FoundLines,
+): Promise<void> {
   if (replaceDialog || document.querySelector("dialog[open]")) return;
+  let list = replacementTargets;
+  if (range) {
+    const { editableLines } = await import("./find-lines");
+    if (replaceDialog || document.querySelector("dialog[open]")) return;
+    list = () => editableLines(range, replacementTargets(), currentSearchTab);
+  }
   if (multiple) {
-    const targets = replacementTargets();
+    const targets = list();
+    if (range && !targets.length) return;
     if (!targets.length) { toastMsg("没有可编辑的文档，请检查只读状态、录制或文件读写进度"); return; }
     if (!targets.some(t => t.id === activeEditor()?.docId)) targets[0].activate();
   }
@@ -4086,7 +4099,8 @@ async function openReplacePreview(seed?: import("./editor-find").FindPreview, mu
     }
     replaceDialog = new ReplaceDialog({
       id, view, name: basenameOf(state.path), valid, notify: toastMsg, create: newDraft,
-      targets: replacementTargets, multiple, applied: receipt => { lastReplacement = receipt; },
+      targets: list, multiple, applied: receipt => { lastReplacement = receipt; },
+      results: range && { count: range.count, partial: range.partial, back: () => directorySearch?.show() },
       closed: () => { replaceDialog = undefined; },
     }, initial?.options, initial?.scope);
   } catch (e) { reportError(e); }

@@ -10,6 +10,8 @@ export interface ReplaceTarget {
   title: string;
   name: string;
   dirty: boolean;
+  /** When present, only these 1-based lines may be searched, independently. */
+  lines?: readonly number[];
   view: EditorView;
   current(): boolean;
   activate(): void;
@@ -61,7 +63,15 @@ export async function planBatch(
     const { doc, target } = item;
     let plan: ReplacePlan;
     try {
-      plan = await replaceJob([{ doc, from: 0, to: doc.length }], { ...options, remaining: { changes, insert } },
+      if (target.lines && !target.lines.length) throw new Error("没有可用的结果行，请重新查找");
+      let previous = 0;
+      const input = target.lines?.map(n => {
+        if (!Number.isSafeInteger(n) || n <= previous || n > doc.lines) throw new Error("结果行位置无效，请重新查找");
+        previous = n;
+        const { from, to } = doc.line(n);
+        return { doc, from, to };
+      }) ?? [{ doc, from: 0, to: doc.length }];
+      plan = await replaceJob(input, { ...options, remaining: { changes, insert } },
         signal, (sent, total) => { if (!signal.aborted) progress(target, index, sent, total); });
     } catch (e) {
       if (signal.aborted) throw e;
@@ -98,9 +108,15 @@ export function applyBatch(items: ReviewedDocument[]): BatchReceipt {
     if (!changes.length) throw new Error("请勾选需要应用的改动");
     const state = target.view.state;
     let end = 0;
+    let line = 0;
     for (const change of changes) {
       if (![change.from, change.to].every(Number.isSafeInteger) || change.from < end || change.from > change.to ||
           change.to > doc.length || typeof change.insert !== "string") throw new Error("替换位置无效，请重新预览");
+      if (target.lines) {
+        const origin = doc.lineAt(change.from);
+        while (line < target.lines.length && target.lines[line] < origin.number) line++;
+        if (target.lines[line] !== origin.number || change.to > origin.to) throw new Error("改动超出结果行，请重新预览");
+      }
       end = change.to;
     }
     const expected = state.changes(changes);

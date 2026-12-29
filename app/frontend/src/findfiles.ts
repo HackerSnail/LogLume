@@ -4,10 +4,12 @@ import { fifRun, IpcError, type FifHit, type FifRequest, type FifStats } from ".
 import { humanSize } from "./recovery";
 import { containingFolder, FindResults, formatHit } from "./findresults";
 import { inScope, scopeNames, searchTabs, type TabScope, type TabSearch } from "./findtabs";
+import { foundLines, type FoundLines } from "./find-lines";
 import "./findfiles.css";
 
 interface Host {
   tabs?: TabSearch;
+  replace?(range: FoundLines): Promise<boolean>;
   currentPath(): string;
   reveal(hit: FifHit): Promise<boolean>;
   create(text: string, name: string): Promise<boolean>;
@@ -28,6 +30,7 @@ export class FindFiles {
   private visited?: FifHit;
   private last?: FifRequest;
   private lastScope?: TabScope;
+  private partial = false;
   private description = "";
 
   constructor(private host: Host) {
@@ -106,6 +109,7 @@ export class FindFiles {
         <button data-act="path">复制路径</button>
         <button data-act="all" title="复制筛选后的全部结果，含文件名、行列和预览">复制清单</button>
         <button data-act="draft" title="把筛选后的结果清单放入新文档">新建清单</button>
+        <button data-act="replace" hidden>在结果行中替换…</button>
         <button data-act="clear">清空结果</button>
       </footer>
       <div class="ff-menu" hidden>
@@ -134,6 +138,7 @@ export class FindFiles {
         case "browse": void this.browse(); break;
         case "current": this.input("root").value = containingFolder(host.currentPath()); break;
         case "clear": this.clear(); break;
+        case "replace": void this.replaceRows(); break;
         case "prev": this.results.cycle(-1); break;
         case "next": this.results.cycle(1); break;
         case "open": void this.reveal(); break;
@@ -289,9 +294,23 @@ export class FindFiles {
     elem.classList.toggle("error", error);
   }
 
+  private changed(): boolean {
+    return !!this.last && (this.scope !== this.lastScope || JSON.stringify(this.request()) !== JSON.stringify(this.last));
+  }
+
+  private syncReplace(): void {
+    const button = this.button("replace");
+    button.hidden = !this.host.replace || !this.lastScope || this.lastScope === "monitors";
+    if (button.hidden) return;
+    const changed = this.changed();
+    button.disabled = !this.results.count || this.opening || !!this.task || changed;
+    button.title = changed ? "查找条件已改动，请重新查找" : "只在筛选后的可编辑结果行内预览替换，跳过只读或过期标签";
+  }
+
   private status(): void {
     if (this.task) return;
-    const changed = this.last && (this.scope !== this.lastScope || JSON.stringify(this.request()) !== JSON.stringify(this.last));
+    this.syncReplace();
+    const changed = this.changed();
     const status = this.get(".ff-status");
     status.textContent = (changed ? "条件已更改 · 上次结果  " : "") + (this.description || "就绪");
     status.title = this.last ? `${this.lastScope ? scopeNames[this.lastScope] : this.last.root}\n${this.last.pattern}\n${status.textContent}` : "";
@@ -299,6 +318,7 @@ export class FindFiles {
 
   private sync(): void {
     const r = this.results;
+    this.syncReplace();
     const empty = this.get(".ff-empty");
     empty.hidden = !!r.count;
     empty.textContent = r.total ? "当前筛选没有匹配的结果" :
@@ -321,6 +341,7 @@ export class FindFiles {
   private clear(): void {
     this.last = undefined;
     this.lastScope = undefined;
+    this.partial = false;
     this.visited = undefined;
     this.description = "";
     this.tell();
@@ -328,6 +349,27 @@ export class FindFiles {
     this.get("details").hidden = true;
     this.results.reset();
     this.status();
+  }
+
+  private async replaceRows(): Promise<void> {
+    if (this.opening || this.task || !this.host.replace || !this.results.count || !this.last ||
+        !this.lastScope || this.lastScope === "monitors" || this.changed()) return;
+    this.opening = true;
+    this.sync();
+    try {
+      const range = foundLines(this.results.filtered, this.last, this.partial);
+      this.hide();
+      if (!await this.host.replace(range)) {
+        this.show();
+        this.tell("没有可编辑且仍有效的结果行，请检查只读状态或重新查找", true);
+      }
+    } catch (e) {
+      this.show();
+      this.tell(message(e), true);
+    } finally {
+      this.opening = false;
+      this.sync();
+    }
   }
 
   private async share(kind: string): Promise<void> {
@@ -409,6 +451,7 @@ export class FindFiles {
     this.get("pre").textContent = stats.issues.length
       ? stats.issues.join("\n") + (stats.errors + stats.longLines > stats.issues.length ? "\n仅列出前 20 项" : "")
       : this.lastScope ? "超限文档会跳过。解码异常时请在对应标签检查编码。" : "二进制及超限文件会跳过。解码异常时可指定文件编码后重试。";
+    this.partial = stopped || stats.truncated || !!(stats.errors || stats.oversized || stats.longLines);
     const result = this.last?.maxHits === 0 ? stats.hits : this.results.total;
     const lead = stopped ? "已停止 · " : stats.truncated ? "达到上限，已截断 · " : "";
     const unit = this.lastScope ? "个文档" : "个文件";

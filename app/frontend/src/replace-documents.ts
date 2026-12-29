@@ -102,6 +102,7 @@ export class ReplaceDocuments {
       path.textContent = target.title;
       name.append(title, path);
       const count = document.createElement("span");
+      if (target.lines) count.textContent = target.lines.length.toLocaleString() + " 行";
       name.onclick = () => {
         if (plan) {
           this.active = plan;

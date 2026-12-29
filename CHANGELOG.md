@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-30 — 从跨标签查找转入替换预览，范围锁定到筛选后的有效原文行
+
+**Files:** `app/frontend/src/{find-lines,find-lines.test,findfiles,findfiles.test,findresults,main,replace-batch,replace-batch.test,replace-documents,replace-view}.ts`、`app/frontend/src/replace-view.css`、`README.md`、`docs/features.md`。
+**Why:** 从查找结果重开全文替换会误改已排除的行。新增结果行替换，保留筛选与条件，按标签和原行号去重并逐行复查全部匹配，支持换词、逐篇和逐项勾选、原文定位及整批撤销。跳过只读、忙碌和过期标签，提示结果截断、取消与正则语法差异。应用前再检查行号和范围。
+**验证:** `npm --prefix app/frontend test -- src/replace-view.test.ts src/replace-batch.test.ts src/replacetools.test.ts src/text-job.test.ts src/editor-find.test.ts src/editor.test.ts src/save-dialog.test.ts src/save-flow.test.ts src/menu-contract.test.ts src/keymap.test.ts src/findtabs.test.ts src/virtualscroll.test.ts src/editorops.test.ts src/editortools.test.ts src/findfiles.test.ts src/find-lines.test.ts` 183 通过，`vitest run --maxWorkers=3 --minWorkers=1` 1124 通过，`npm --prefix app/frontend run build` 通过。Windows WebView2 5 标签 9 行，排除监控 2 行后筛到 3 行，命名正则改 4 处，检查其他行不变、过期保护、整批撤销、返回原筛选和 436 像素宽布局。另查到上限 50,000 行时预览约 1.06 秒，替换后保留 10,008 行原词，撤销后新词为 0。
+
 ## 2026-12-30 — 批量撤销和重做最近一次多文档替换，跳过独立编辑并保留磁盘版本
 
 **Files:** `app/frontend/src/{editor,replace-effect,replace-batch,replace-batch.test,replace-documents,replace-view,keymap,main}.ts`、`app/frontend/src/replace-view.css`、`app/src-tauri/src/menu.rs`、`README.md`、`docs/features.md`。

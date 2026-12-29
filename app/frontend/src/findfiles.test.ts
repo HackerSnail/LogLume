@@ -25,7 +25,7 @@ function summary(hits = 2): FifStats {
 
 function setup(tabs?: TabSearch) {
   const host = {
-    tabs,
+    tabs, replace: vi.fn().mockResolvedValue(true),
     currentPath: () => "C:\\bench\\current.log", reveal: vi.fn().mockResolvedValue(true),
     copy: vi.fn().mockResolvedValue(undefined), create: vi.fn().mockResolvedValue(true),
   };
@@ -113,6 +113,53 @@ describe("open tab search", () => {
     expect(key("encoding").hidden).toBe(false);
     expect(key("root").required).toBe(true);
     expect(get(".ff-status").textContent).toContain("条件已更改");
+  });
+
+  it("hands only narrowed result lines and the executed flags to review", async () => {
+    const { select, run, key, input, act, click, host, until, d } = opened();
+    expect(act("replace").hidden).toBe(true);
+    select("open");
+    key("word").checked = true;
+    key("regex").checked = true;
+    key("case").checked = true;
+    await run();
+    expect(act("replace").disabled).toBe(false);
+    input("pattern", "other");
+    expect(act("replace").disabled).toBe(true);
+    input("pattern", "DTC");
+    input("narrow", "not here");
+    expect(act("replace").disabled).toBe(true);
+    input("narrow", "草稿");
+    click("replace");
+    await until(() => expect(host.replace).toHaveBeenCalledOnce());
+    expect(d.open).toBe(false);
+    expect(host.replace.mock.calls[0][0]).toEqual({
+      groups: [{ tab: expect.objectContaining({ kind: "draft" }), lines: [1] }], count: 1, partial: false,
+      options: { find: "DTC", mode: "regex", wholeWord: true, caseSensitive: true, replacement: "" },
+    });
+  });
+
+  it("marks truncated searches, keeps the filter when there are no usable lines and hides monitor replacement", async () => {
+    const { select, run, input, act, click, host, until, d, key, get } = opened();
+    select("open");
+    io.document.mockImplementationOnce(async (_, __, send) => {
+      send(part(2));
+      return { ...summary(2), files: 1, truncated: true };
+    });
+    host.replace.mockResolvedValueOnce(false);
+    await run();
+    input("narrow", "#2");
+    click("replace");
+    await until(() => expect(get(".ff-notice").textContent).toContain("没有可编辑"));
+    expect(host.replace.mock.calls[0][0]).toMatchObject({ count: 1, partial: true, groups: [{ lines: [2] }] });
+    expect(d.open).toBe(true);
+    expect(key("narrow").value).toBe("#2");
+    select("monitors");
+    await run();
+    expect(act("replace").hidden).toBe(true);
+    select("");
+    await run();
+    expect(act("replace").hidden).toBe(true);
   });
 
   it("skips stale identities when cycling and never opens them from the preview", async () => {

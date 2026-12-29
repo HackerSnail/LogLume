@@ -51,6 +51,33 @@ describe("reviewing changes across editors", () => {
     expect(anchored.map(p => p.selected)).toEqual([1, 1]);
   });
 
+  it("restricts matches to the exact result lines, keeping absolute offsets for undo and capture groups", async () => {
+    const a = target("A ignored\n🔧 A A\nA\nAB");
+    a.lines = [2, 3];
+    const items = checkedDocuments(await plan([a], { ...options, mode: "regex", find: "(A)", replacement: "<$1>" }));
+    expect(items[0].changes).toEqual([
+      { from: 13, to: 14, insert: "<A>" }, { from: 15, to: 16, insert: "<A>" }, { from: 17, to: 18, insert: "<A>" },
+    ]);
+    expect(checkedDocuments(await plan([a], { ...options, mode: "regex", find: "A\\nA" }))).toEqual([]);
+    expect(() => applyBatch([{ ...items[0], changes: [{ from: 0, to: 1, insert: "" }] }])).toThrow(/超出结果行/);
+    expect(() => applyBatch([{ ...items[0], changes: [{ from: 16, to: 17, insert: "" }] }])).toThrow(/超出结果行/);
+    const receipt = applyBatch(items);
+    expect(text(a)).toBe("A ignored\n🔧 <A> <A>\n<A>\nAB");
+    applyHistory(reviewHistory(receipt, [a], "undo"));
+    expect(text(a)).toBe("A ignored\n🔧 A A\nA\nAB");
+  });
+
+  it("refuses missing or invalid line scopes and accepts an empty source line for zero-width insertion", async () => {
+    const a = target("A\n\nA");
+    for (const lines of [[], [0], [1.5], [4], [2, 1], [3, 3]]) {
+      a.lines = lines;
+      await expect(plan([a])).rejects.toThrow(/结果行/);
+    }
+    a.lines = [2];
+    applyBatch(checkedDocuments(await plan([a], { ...options, mode: "regex", find: "^", allowEmpty: true })));
+    expect(text(a)).toBe("A\n🚗\nA");
+  });
+
   it("rejects the entire review on overflow, duplicate targets or an empty selection", async () => {
     const a = target(), b = target();
     await expect(plan([])).rejects.toThrow(/勾选/);
