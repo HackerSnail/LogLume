@@ -158,6 +158,8 @@ pub fn run() {
             logfind::log_find_page,
             logfind::log_find_close,
             commands::dbc_import,
+            dbc_browser::checks::dbc_checks,
+            dbc_browser::checks::dbc_check_text,
             dbc_browser::dbc_signals,
             dbc_browser::dbc_values,
             dbc_browser::dbc_release,

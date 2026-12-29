@@ -134,6 +134,29 @@
 .dbc-browser .dbc-raw { font-family: var(--font-mono); border-color: transparent; white-space: normal; overflow-wrap: anywhere; }
 .dbc-browser footer { border-top: 1px solid var(--border); justify-content: flex-end; }
 .dbc-browser footer small { flex: 1; overflow-wrap: anywhere; }
+.dbc-browser .dbc-legend {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin: 6px 0 11px;
+  font-size: var(--fs-12);
+}
+.dbc-browser .dbc-legend span { padding: 3px 7px; border-radius: 3px; }
+.dbc-browser :is(.dbc-legend, .dbc-overlap) .dbc-current { color: var(--dbc-key); background: var(--accent-soft); }
+.dbc-browser :is(.dbc-legend, .dbc-overlap) .dbc-related {
+  color: var(--fg);
+  background: color-mix(in srgb, var(--fg) 11%, var(--bg));
+  box-shadow: inset 0 -2px var(--muted);
+}
+.dbc-browser :is(.dbc-legend, .dbc-overlap) .dbc-both {
+  background: var(--dbc-warning);
+  color: var(--bg);
+  font-weight: 650;
+}
+.dbc-browser .dbc-issue { margin: 16px 0 8px; }
+.dbc-browser .dbc-issue strong { margin-right: 8px; }
+.dbc-browser .dbc-issue code { font: var(--fs-12)/1.4 var(--font-mono); }
+.dbc-browser .dbc-issue + .dbc-identity { gap: 6px; }
 @media (max-width: 900px) {
   .dbc-browser .dbc-facts { grid-template-columns: auto minmax(0,1fr); gap: 0 8px; }
   .dbc-browser .dbc-detail { padding: 10px 12px; }

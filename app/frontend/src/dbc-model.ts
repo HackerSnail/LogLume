@@ -27,9 +27,36 @@ export interface DbcSignal {
 export type Category = "all" | "float" | "enum" | "mux" | "overrun";
 export interface SignalQuery { message?: number; text: string; offset: number; category: Category }
 export interface Page<T> { count: number; offset: number; limit: number; rows: T[] }
-export type Entry =
+export type CheckCategory = "all" | "identity" | "layout" | "mux" | "value";
+export interface CheckQuery { text: string; category: CheckCategory; offset: number }
+type DbcField = Pick<DbcSignal, "startBit" | "length" | "littleEndian">;
+export interface DbcCheck {
+  message: number;
+  position: number | null;
+  signal: string | null;
+  line: number;
+  relatedLine: number | null;
+  relatedName: string | null;
+  code: string;
+  title: string;
+  detail: string;
+  overlap: [DbcField, DbcField] | null;
+}
+
+export function readChecks(dbcId: number, query: CheckQuery): Promise<Page<DbcCheck> & { total: number }> {
+  return call("dbc_checks", { dbcId, query });
+}
+
+export function checkText(dbcId: number, query: CheckQuery): Promise<string> {
+  return call("dbc_check_text", { dbcId, query });
+}
+
+export type Definition =
   | { type: "messages"; index: number; msg: DbcMsgSummary }
-  | { type: "signals"; signal: DbcSignal; msg: DbcMsgSummary }
+  | { type: "signals"; signal: DbcSignal; msg: DbcMsgSummary };
+export type Entry =
+  | Definition
+  | { type: "checks"; issue: DbcCheck; msg: DbcMsgSummary }
   | { type: "warnings"; warning: DbcErrorJson };
 export type Mode = Entry["type"];
 
@@ -48,7 +75,7 @@ export function messageId(m: DbcMsgSummary): string {
   return hexId(m) + (extended(m) ? " · 扩展" : " · 标准");
 }
 
-export function entryFilter(entry: Exclude<Entry, { type: "warnings" }>, value?: DbcValue): CanFilter {
+export function entryFilter(entry: Definition, value?: DbcValue): CanFilter {
   const id = busId(entry.msg);
   const filter: CanFilter = { idFrom: id, idTo: id, extended: extended(entry.msg) };
   if (entry.type === "messages") return filter;
@@ -150,6 +177,12 @@ export function entryText(row: Entry): string {
     return clipboardLine([String(w.line), reason(w), w.kind, w.context]);
   }
   const m = row.msg;
+  if (row.type === "checks") {
+    const r = row.issue;
+    return clipboardLine([String(r.line), r.title, hexId(m), extended(m) ? "扩展" : "标准", m.name,
+      r.position == null ? "" : String(r.position + 1), r.signal ?? "", String(r.relatedLine ?? ""),
+      r.relatedName ?? "", r.code, r.detail]);
+  }
   const prefix = [messageId(m), m.name, String(m.dlc), m.transmitter];
   if (row.type === "messages") return clipboardLine([...prefix, String(m.signalCount), String(m.line)]);
   const s = row.signal;

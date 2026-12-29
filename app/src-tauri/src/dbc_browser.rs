@@ -1,5 +1,7 @@
 //! Read-only DBC inspection. Addresses are declaration positions, so duplicate
 //! names or a low extended ID cannot redirect a selection to another signal.
+pub mod checks;
+
 use crate::dto::IpcError;
 use crate::state::{AppDocs, DbcCatalog};
 use lumelog_can::dbc::{ByteOrder, Database, Message, Mux, Signal, SignalSource, SignalType};
@@ -301,6 +303,7 @@ mod tests {
         DbcCatalog {
             database: Arc::new(result.database),
             lines,
+            checks: Default::default(),
         }
     }
 

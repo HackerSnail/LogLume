@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-29 — 桌面 DBC 结构检查、冲突位图和关联定义导航
+
+**Files:** `app/src-tauri/src/{state,lib,dbc_browser,dbc_browser/checks}.rs`、`app/frontend/src/{dbc-browser,dbc-browser.test,dbc-detail,dbc-model}.ts`、`dbc-browser.css`、`README.md`、`docs/features.md`。
+**Why:** 排查位冲突需要同时核对两条声明和实际占用位。桌面浏览器按需缓存已导入快照的检查结果，后台分类检索，每页 60 项。重叠位图标出双方和共同位，可跳转源行、查看准确的信号定义、返回原检查项，并跨页复制当前筛选的 TSV。明确区分无匹配、无结构问题和另有导入告警。
+**验证:** `npm --prefix app/frontend test -- src/dbc-browser.test.ts src/dbc-model.test.ts` 16 通过，`npm --prefix app/frontend run build` 通过，`vitest run --maxWorkers=3 --minWorkers=1` 789 通过。`cargo test --locked --workspace` 822 通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings` 通过。Windows WebView2 对照 CLI 核验 14 项结构问题、1 条导入告警及位 8–15。124 项冲突从第 3 页打开定义 125、返回和跨页复制正常。410–1370 px 宽度验证无横向溢出。
+
 ## 2026-12-28 — DBC 结构检查、原文冲突行与命令行验收报告
 
 **Files:** `crates/lumelog-can/src/{dbc,dbc/check,bin/lumelog-can,bin/dbc/mod}.rs`、`crates/lumelog-can/tests/dbc_check.rs`、`tests/data/{branches,structure}.dbc`、`README.md`、`docs/features.md`。

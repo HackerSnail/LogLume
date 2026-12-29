@@ -107,6 +107,8 @@ Windows 需要 10 及以上，这是 Tauri v2 与 WebView2 运行时的最低要
 
 **查 DBC 定义和告警**。从「工控工具 → DBC 浏览器与导入告警」或 `Ctrl+Shift+P` 打开。已导入时也可以点报文面板上的 DBC 文件名。双击报文查看信号，或在「信号」里跨报文搜索，例如 `0x123 rpm`。可按复用、浮点、枚举或超出声明长度分类。详情显示比例、偏移、单位、收发节点和字节位图。格内数字从原始值最低位 0 起，深色格标出 DBC 起始位。
 
+点「结构检查」检查导入快照，按重复 ID 与名称、长度与位冲突、复用条件或数值与枚举筛选。可组合搜索 `0x123 Speed overlap`。重叠位图用 **DBC 位号** 标出两个信号各自和共同占用的位。点任一行号打开对应声明，点「查看定义」可检查完整信号，再回到原检查条目。「复制检查结果」复制全部匹配页为 TSV，最多 16 MiB。检查只读，跳过的声明请另看「导入告警」。
+
 选择信号或枚举筛选报文时，会一起填入该信号在报文中的定义序号（从 1 开始）。比如 `Speed m0` 和 `Speed m1` 共用名称，选 `m1` 后，「有此信号」只保留解码出该定义的帧。「缺少信号」也会找出只解码出 `m0` 的帧。清空「定义序号」即可查所有同名分支，任一同名读数满足比较即可命中。报文详情中右击信号和导出 CSV、JSONL 遵循同一条件。改动 ID、ID 格式、报文名、信号名或重载 DBC 时会清空序号。
 
 导入时，ID 的第 29 或 30 位被置位的报文会跳过，最高位 31 仍表示扩展帧。`VAL_` 必须能通过完整 DBC ID 和信号名唯一确定目标。多处声明可合并，同一个原始值有冲突标签时保留读数并省略该值的标签。未知或有歧义的目标在「告警」里给出行号。命令行 `dbc` 默认按严格模式报告错误，`--lenient` 可查看宽容导入的统计。
@@ -403,6 +405,8 @@ The report shows microseconds and separates each channel, ID, format and frame k
 For frame-by-frame inspection, open ID statistics (「ID 统计」) after decoding a log. Each channel, ID, ID format and frame type has its own count, mean/min/max interval and clock reversal count. Open any group to inspect frames, return to restore the previous filters, or copy the summary into a spreadsheet. In the frame grid, use ↑/↓ to select a frame, Space to compare bytes with the previous visible frame in its group, and Enter to jump to the source. Channel, frame type and contiguous byte filters such as `DE AD` also apply to CSV and JSONL exports.
 
 **Browse DBC definitions** from Industrial Tools, the command palette (「DBC 浏览器与导入告警」), or the DBC filename in the frame panel. Double-click a message to inspect its signals, or search across messages with terms such as `0x123 rpm`. Filters cover multiplexing, enums, floating-point values and signals that extend beyond the declared payload. The byte layout numbers raw bits from the least significant bit at zero and marks the DBC start bit.
+
+Open 「结构检查」 for a read-only check of the imported snapshot. Filter by duplicate IDs and names, layout, multiplexing or values, or search for `0x123 Speed overlap`. The overlap diagram shows **DBC bit numbers** and highlights the bits shared by both signals. Follow either source line, or inspect the full definition and return to the same finding. 「复制检查结果」 copies all matching pages as TSV up to 16 MiB. Check 「导入告警」 separately for skipped declarations.
 
 Filtering from a signal, enum or frame detail uses the signal’s one-based position within the message. For example, when `Speed m0` and `Speed m1` share a name, selecting `m1` excludes frames carrying only `m0`. A missing-signal query includes them. Clear the position to compare across all branches. Any matching reading qualifies the frame, including for CSV and JSONL export. Editing the ID, ID format, message or signal name, or reloading the DBC clears that position.
 

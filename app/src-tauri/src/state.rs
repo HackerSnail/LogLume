@@ -17,6 +17,7 @@ pub type DocSnapshot = (u64, (u64, std::time::SystemTime), Option<(u64, std::tim
 pub struct DbcCatalog {
     pub database: Arc<Database>,
     pub lines: Vec<MessageLines>,
+    pub checks: std::sync::OnceLock<Vec<lumelog_can::dbc::check::Issue>>,
 }
 
 #[derive(Default)]
@@ -141,7 +142,7 @@ impl AppDocs {
     /// Register a freshly imported DBC database, returning its id.
     pub fn insert_dbc(&self, database: Database, lines: Vec<MessageLines>) -> u64 {
         let id = Self::next_id(&self.next_dbc_id);
-        let catalog = DbcCatalog { database: Arc::new(database), lines };
+        let catalog = DbcCatalog { database: Arc::new(database), lines, checks: Default::default() };
         self.dbc.lock().unwrap().insert(id, Arc::new(catalog));
         id
     }

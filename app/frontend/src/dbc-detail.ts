@@ -1,5 +1,5 @@
 import { formula, hexId, messageId, muxLabel, readValues, reason, signalBits, typeLabel,
-  type DbcSignal, type DbcValue, type Entry } from "./dbc-model";
+  type DbcSignal, type DbcValue, type DbcCheck, type Entry } from "./dbc-model";
 import { IpcError } from "./ipc";
 
 export function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", content = ""): HTMLElementTagNameMap[K] {
@@ -58,11 +58,47 @@ function layout(s: DbcSignal, dlc: number): HTMLElement {
   return section;
 }
 
+function overlapMap(r: DbcCheck): HTMLElement {
+  const [current, other] = r.overlap!;
+  const left = new Set(signalBits(current).filter(n => n < 512));
+  const right = new Set(signalBits(other).filter(n => n < 512));
+  const shared = [...left].filter(n => right.has(n)).sort((a, b) => a - b);
+  const used = [...left, ...right];
+  const section = el("div", "dbc-bit-layout");
+  const header = el("div", "dbc-subtitle", "重叠位图");
+  header.append(el("small", "", "格内为 DBC 位号"));
+  const legend = el("div", "dbc-legend");
+  legend.append(el("span", "dbc-current", "A · " + r.signal), el("span", "dbc-related", "B · " + r.relatedName),
+    el("span", "dbc-both", `共同占用 ${shared.length} 位`));
+  const grid = el("div", "dbc-bit-grid dbc-overlap");
+  grid.setAttribute("role", "img");
+  grid.setAttribute("aria-label", "共同占用的 DBC 位 " + shared.join("、"));
+  grid.append(el("small", "", "字节"));
+  for (let b = 7; b >= 0; b--) grid.append(el("small", "", String(b)));
+  const last = Math.floor(Math.max(...used) / 8);
+  for (let byte = Math.floor(Math.min(...used) / 8); byte <= last; byte++) {
+    grid.append(el("small", "", String(byte)));
+    for (let b = 7; b >= 0; b--) {
+      const bit = byte * 8 + b;
+      const a = left.has(bit), c = right.has(bit);
+      const cell = el("span", a && c ? "dbc-both" : a ? "dbc-current" : c ? "dbc-related" : "");
+      if (a || c) {
+        cell.textContent = String(bit);
+        cell.title = `DBC 位 ${bit} · ${a && c ? "共同占用" : a ? "A" : "B"}`;
+      }
+      grid.append(cell);
+    }
+  }
+  section.append(header, legend, grid);
+  return section;
+}
+
 export interface DetailActions {
   dbcId: number;
   jump(line: number): void;
   filter(value: DbcValue): void;
   copy(text: string): void;
+  definition(message: number, position: number): void;
 }
 
 function enumTable(s: DbcSignal, host: DetailActions): HTMLElement {
@@ -142,6 +178,29 @@ export function renderDetail(root: HTMLElement, entry: Entry, host: DetailAction
       ["信号数", m.signalCount], ["报文定义序号", entry.index + 1],
     ]));
     if (m.signalCount) root.append(el("p", "dbc-note", "双击报文，或点「查看信号」浏览这条报文的全部定义。"));
+    return;
+  }
+  if (entry.type === "checks") {
+    const r = entry.issue;
+    title.textContent = r.title;
+    top.append(link(r.line));
+    root.append(el("div", "dbc-identity", messageId(m) + " · " + m.name),
+      el("div", "dbc-note warn", r.detail));
+    const info = el("div", "dbc-issue");
+    info.append(el("strong", "", r.overlap ? `A · ${r.signal}` : r.signal ?? m.name), " ", el("code", "", r.code));
+    const links = el("div", "dbc-identity");
+    if (r.position != null) {
+      const position = r.position;
+      links.append(button(`查看定义 ${position + 1}`, "打开此信号的完整定义与位图",
+        () => host.definition(r.message, position), "dbc-link"));
+    }
+    if (r.relatedLine != null) {
+      links.append(el("span", "", (r.overlap ? "B · " : "关联定义 · ") + (r.relatedName ?? "")),
+        link(r.relatedLine));
+    }
+    root.append(info, links);
+    if (r.overlap) root.append(overlapMap(r));
+    root.append(el("p", "dbc-note", "检查基于导入时的声明。修正并保存 DBC 后，重新载入即可复查。"));
     return;
   }
   const s = entry.signal;

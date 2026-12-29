@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DbcBrowser } from "./dbc-browser";
 import { call, type DbcInfo } from "./ipc";
-import type { DbcSignal } from "./dbc-model";
+import type { DbcCheck, DbcSignal } from "./dbc-model";
 
 vi.mock("./ipc", () => ({ call: vi.fn(), IpcError: class extends Error {} }));
 const send = vi.mocked(call);
@@ -12,6 +12,11 @@ const signal: DbcSignal = {
   message: 0, position: 3, name: "State", line: 11, littleEndian: false, kind: "u", mux: "m1",
   startBit: 2, length: 5, requiredBytes: 2, factor: 1, offset: 0, minimum: "0",
   maximum: "31", unit: "", matched: null, enumCount: 2, receivers: ["TCU"],
+};
+const issue: DbcCheck = {
+  message: 0, signal: "Series", position: 3, line: 6, relatedLine: 4, relatedName: "Speed",
+  code: "overlap", title: "信号位重叠", detail: "共用 DBC 位 15",
+  overlap: [{ startBit: 15, length: 9, littleEndian: false }, { startBit: 8, length: 8, littleEndian: true }],
 };
 function page<T>(rows: T[]) { return { count: rows.length, rows, offset: 0, limit: 60 }; }
 const views: DbcBrowser[] = [];
@@ -37,6 +42,97 @@ afterEach(() => {
 });
 
 describe("DBC browser", () => {
+  it("filters structural checks, maps the shared bits, copies all matches and follows the other declaration", async () => {
+    const writeText = vi.fn(async (_text: string) => {});
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    const checks = { ...page([issue]), total: 14 };
+    send.mockResolvedValueOnce(checks).mockResolvedValueOnce(checks).mockResolvedValueOnce("行号\t问题\n6\t信号位重叠");
+    const { btn, detail, host, root } = setup();
+    btn("checks").click();
+    await vi.waitFor(() => expect(btn("checks").textContent).toBe("结构检查 14"));
+    expect(send.mock.calls[0]).toEqual(["dbc_checks", { dbcId: 0, query: { offset: 0, category: "all", text: "" } }]);
+    expect(btn("filter").hidden).toBe(true);
+    expect(root.querySelector<HTMLSelectElement>(".dbc-signal-category")!.hidden).toBe(true);
+    const category = root.querySelector<HTMLSelectElement>(".dbc-check-category")!;
+    expect(category.hidden).toBe(false);
+    const input = root.querySelector<HTMLInputElement>(".dbc-tools input")!;
+    input.value = "Speed 0x123 overlap";
+    input.dispatchEvent(new Event("input"));
+    category.value = "layout";
+    category.dispatchEvent(new Event("change"));
+    await vi.waitFor(() => expect(detail.querySelectorAll(".dbc-overlap .dbc-both")).toHaveLength(8));
+    expect(detail.querySelector(".dbc-overlap")?.getAttribute("aria-label")).toContain("8、9、10、11、12、13、14、15");
+    const request = { dbcId: 0, query: { offset: 0, category: "layout", text: input.value } };
+    expect(send.mock.calls[1]).toEqual(["dbc_checks", request]);
+    btn("copy").click();
+    expect(writeText).toHaveBeenCalledWith("6\t信号位重叠\t0x123\t扩展\tEngine\t4\tSeries\t4\tSpeed\toverlap\t共用 DBC 位 15");
+    btn("all").click();
+    await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith("行号\t问题\n6\t信号位重叠"));
+    expect(send.mock.calls[2]).toEqual(["dbc_check_text", request]);
+    detail.querySelector<HTMLButtonElement>(".dbc-identity .dbc-link:last-child")!.click();
+    expect(host.jump).toHaveBeenCalledWith(4);
+    expect(host.filter).not.toHaveBeenCalled();
+  });
+
+  it("opens the exact signal on a later page and remembers the selected finding when returning", async () => {
+    const last = { ...issue, position: 124, signal: "S124", line: 126 };
+    const checks = { ...page([issue, last]), total: 122, count: 122, offset: 120 };
+    send.mockResolvedValueOnce({ ...checks, offset: 0 }).mockResolvedValueOnce(checks)
+      .mockResolvedValueOnce({ ...page(Array.from({ length: 5 }, (_, i) => ({
+        ...signal, position: 120 + i, name: "S" + (120 + i), enumCount: 0,
+      }))), offset: 120, count: 125 }).mockResolvedValueOnce(checks);
+    const { btn, key, rows, detail, host, root } = setup();
+    btn("checks").click();
+    await vi.waitFor(() => expect(btn("next").disabled).toBe(false));
+    const pageNumber = root.querySelector<HTMLInputElement>(".dbc-page")!;
+    pageNumber.value = "3";
+    pageNumber.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+    await vi.waitFor(() => expect(rows()[0]?.getAttribute("aria-posinset")).toBe("121"));
+    key("End");
+    detail.querySelector<HTMLButtonElement>(".dbc-identity .dbc-link")!.click();
+    await vi.waitFor(() => expect(detail.querySelector("h3")?.textContent).toBe("S124"));
+    expect(send.mock.calls[2]).toEqual(["dbc_signals", { dbcId: 0, query: {
+      message: 0, offset: 120, category: "all", text: "",
+    } }]);
+    btn("checks").click();
+    await vi.waitFor(() => expect(rows()[1]?.getAttribute("aria-selected")).toBe("true"));
+    expect(rows()[1].getAttribute("aria-posinset")).toBe("122");
+    btn("inspect").click();
+    expect(host.jump).toHaveBeenCalledWith(126);
+  });
+
+  it("distinguishes a clean snapshot from no matches and leaves import warnings visible", async () => {
+    send.mockResolvedValueOnce({ ...page([]), total: 4 }).mockResolvedValueOnce({ ...page([]), total: 0 });
+    const { btn, list, detail } = setup({ ...info, errors: [{ line: 9, kind: "bad SG_", context: "bad" }] });
+    btn("checks").click();
+    await vi.waitFor(() => expect(list.textContent).toContain("没有匹配项"));
+    btn("checks").click();
+    await vi.waitFor(() => expect(list.textContent).toContain("未发现结构问题"));
+    expect(detail.textContent).toContain("另有 1 条导入告警");
+    expect(btn("all").hidden && btn("inspect").disabled).toBe(true);
+  });
+
+  it("ignores late check and clipboard responses after switching sections", async () => {
+    const writeText = vi.fn();
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    let finish!: (result: unknown) => void, copy!: (result: unknown) => void;
+    send.mockResolvedValueOnce({ ...page([issue]), total: 14 })
+      .mockImplementationOnce(() => new Promise(resolve => { copy = resolve; }))
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const { btn, detail } = setup();
+    btn("checks").click();
+    await vi.waitFor(() => expect(btn("all").hidden).toBe(false));
+    btn("all").click();
+    btn("checks").click();
+    btn("messages").click();
+    finish({ ...page([]), total: 0 });
+    copy("stale");
+    await new Promise(requestAnimationFrame);
+    expect(detail.textContent).toContain("Engine");
+    expect(btn("checks").textContent).toBe("结构检查 14");
+    expect(writeText).not.toHaveBeenCalled();
+  });
+
   it("starts on import warnings and copies the full result across pages without injecting markup", async () => {
     const writeText = vi.fn(async (_text: string) => {});
     vi.stubGlobal("navigator", { clipboard: { writeText } });
