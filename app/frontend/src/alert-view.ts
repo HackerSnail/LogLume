@@ -12,6 +12,12 @@ interface PanelHost extends AlertHost {
   focusLog(): void;
 }
 
+const ROW_HEIGHT = 26;
+
+function setText(node: HTMLElement, text: string): void {
+  if (node.textContent !== text) node.textContent = text;
+}
+
 const modes: Record<AlertRule["mode"], string> = {
   error: "错误及以上", warn: "告警及以上", fatal: "仅致命",
   literal: "关键词", regex: "正则",
@@ -111,8 +117,8 @@ export class AlertPanel {
       if (!this.patternBox.hidden) this.pattern.focus();
     };
     this.list.onclick = event => {
-      const option = (event.target as Element).closest<HTMLElement>("[data-index]");
-      if (option) this.choose(Number(option.dataset.index), true);
+      const option = (event.target as Element).closest<HTMLElement>("[data-line]");
+      if (option) this.choose(this.tracker.history.rows.findIndex(row => row.line === Number(option.dataset.line)), true);
     };
     this.root.addEventListener("keydown", event => this.key(event));
     this.refresh();
@@ -216,18 +222,19 @@ export class AlertPanel {
     this.patternBox.hidden = !isPattern(draft.mode);
     this.pattern.placeholder = draft.mode === "regex" ? "单行正则，如 ERROR|超时" : "输入关键词";
     this.starts.disabled = t.validating || !!unchanged;
-    this.starts.textContent = t.validating ? "检查中…" : !t.enabled ? "开始提醒" : unchanged ? "提醒中" : "应用并重置";
+    setText(this.starts, t.validating ? "检查中…" : !t.enabled ? "开始提醒" : unchanged ? "提醒中" : "应用并重置");
     this.starts.title = t.enabled && !unchanged ? "应用新条件并重新统计" : "按所选范围开始统计，之后持续检查更新";
     this.stops.hidden = !t.enabled && !t.validating;
     this.retry.hidden = !t.error || !t.enabled;
     for (const action of ["copy", "export", "latest"]) this.button(action).disabled = !rows.length;
-    this.button("clear").disabled = !(matched || skipped || invalid || t.scanning);
+    const largeScan = t.scanning && (t.progress?.total ?? 0) >= 1024 * 1024;
+    this.button("clear").disabled = !(matched || skipped || invalid || largeScan);
     const preview = matched > rows.length ? ` · 显示最近 ${rows.length} 条` : "";
-    const label = t.enabled ? (t.scanning ? "扫描中" : "监控中") : t.rule ? "已停止" : "未开启";
-    this.summary.textContent = !t.rule ? "首次开启请选择范围" : `${label} · 命中 ${matched.toLocaleString()} 行${preview}`;
+    const label = t.enabled ? (largeScan ? "扫描中" : "监控中") : t.rule ? "已停止" : "未开启";
+    setText(this.summary, !t.rule ? "首次开启请选择范围" : `${label} · 命中 ${matched.toLocaleString()} 行${preview}`);
     const rule = t.rule;
     this.summary.title = rule ? `${modes[rule.mode]} ${rule.pattern} · 每行取首处匹配，按行号倒序显示` : "";
-    this.progress.hidden = !t.scanning || !t.progress?.total || t.progress.total < 1024 * 1024;
+    this.progress.hidden = !largeScan;
     if (!this.progress.hidden && t.progress) {
       this.progress.max = t.progress.total;
       this.progress.value = t.progress.bytes;
@@ -241,52 +248,87 @@ export class AlertPanel {
     if (t.enabled && !unchanged && rule) warning.push(`仍按原条件提醒（${modes[rule.mode]}${rule.pattern ? " " + rule.pattern : ""}）`);
     if (t.staleTail) warning.push("停止后末行已更新，旧预览仅定位到行");
     if (t.note) warning.push(t.note);
-    this.notice.textContent = warning.join(" · ");
+    setText(this.notice, warning.join(" · "));
     if (this.shown !== rows) this.render(rows);
+  }
+
+  private option(row: AlertHit): HTMLElement {
+    const item = document.createElement("div");
+    item.setAttribute("role", "option");
+    item.dataset.line = String(row.line);
+    item.dataset.level = row.level ?? "pattern";
+    item.id = `alert-${this.tracker.docId}-${row.line}`;
+    const line = document.createElement("span");
+    line.textContent = `${row.line}:${row.column}`;
+    const level = document.createElement("b");
+    level.textContent = row.level ? labels[row.level] : "匹配";
+    const code = document.createElement("code");
+    const mark = document.createElement("mark");
+    const [from, to] = row.mark;
+    mark.textContent = row.text.slice(from, to);
+    // Keep the match visible in narrow panels, even when a 500-byte
+    // backend preview ends at the far end of a very long line.
+    const before = row.text.slice(0, from);
+    const lead = Array.from(before);
+    code.append(lead.length > 14 ? "…" + lead.slice(-14).join("") : before, mark, row.text.slice(to));
+    item.append(line, level, code);
+    item.title = `第 ${row.line} 行，第 ${row.column} 列\n${row.text}`;
+    return item;
   }
 
   private render(rows: AlertHit[]): void {
     const old = this.shown ?? [];
     const offset = this.list.scrollTop;
+    const focused = document.activeElement === this.list;
     const oldIndex = old.findIndex(r => r.line === this.selected);
-    const firstVisible = old[Math.floor(offset / 26)]?.line;
+    const firstVisible = old[Math.floor(offset / ROW_HEIGHT)]?.line;
     this.shown = rows;
-    this.list.hidden = !rows.length;
+    if (!rows.length) {
+      this.list.replaceChildren();
+      this.list.removeAttribute("aria-activedescendant");
+      this.list.hidden = true;
+      this.selected = undefined;
+      if (focused) (this.patternBox.hidden ? this.mode : this.pattern).focus();
+      return;
+    }
+    this.list.hidden = false;
     const found = rows.findIndex(r => r.line === this.selected);
-    const active = found < 0 || (oldIndex === 0 && !offset && document.activeElement !== this.list) ? 0 : found;
-    this.selected = rows[active]?.line;
+    const follow = oldIndex === 0 && !offset && !focused;
+    const active = found < 0 || follow ? 0 : found;
+    this.selected = rows[active].line;
     const width = rows.reduce((n, hit) => Math.max(n, String(hit.line).length + String(hit.column).length + 1), 5);
     this.list.style.setProperty("--alert-coordinates", width + "ch");
-    const fragment = document.createDocumentFragment();
-    this.list.removeAttribute("aria-activedescendant");
-    rows.forEach((row, index) => {
-      const item = document.createElement("div");
-      item.setAttribute("role", "option");
-      item.dataset.index = String(index);
-      item.dataset.level = row.level ?? "pattern";
-      item.id = `alert-${this.tracker.docId}-${row.line}`;
-      item.setAttribute("aria-selected", String(index === active));
-      if (index === active) this.list.setAttribute("aria-activedescendant", item.id);
-      const line = document.createElement("span");
-      line.textContent = `${row.line}:${row.column}`;
-      const level = document.createElement("b");
-      level.textContent = row.level ? labels[row.level] : "匹配";
-      const code = document.createElement("code");
-      const mark = document.createElement("mark");
-      const [from, to] = row.mark;
-      mark.textContent = row.text.slice(from, to);
-      // Keep the match visible in narrow panels, even when a 500-byte
-      // backend preview ends at the far end of a very long line.
-      const before = row.text.slice(0, from);
-      const lead = Array.from(before);
-      code.append(lead.length > 14 ? "…" + lead.slice(-14).join("") : before, mark, row.text.slice(to));
-      item.append(line, level, code);
-      item.title = `第 ${row.line} 行，第 ${row.column} 列\n${row.text}`;
-      fragment.append(item);
+
+    // Completed hits keep object identity and order. Only add new hits and
+    // replace the provisional row, leaving the rest of the list attached.
+    const keep = new Set(rows);
+    const existing = new Map<AlertHit, Element>();
+    const items = Array.from(this.list.children);
+    old.forEach((hit, i) => {
+      if (keep.has(hit)) existing.set(hit, items[i]);
+      else items[i].remove();
     });
-    this.list.replaceChildren(fragment);
+    let next = this.list.firstElementChild;
+    const added = document.createDocumentFragment();
+    rows.forEach((row, index) => {
+      let item = existing.get(row);
+      if (item) {
+        if (added.firstChild) this.list.insertBefore(added, next);
+        next = item.nextElementSibling;
+      } else {
+        item = this.option(row);
+        added.append(item);
+      }
+      const selected = String(index === active);
+      if (item.getAttribute("aria-selected") !== selected) item.setAttribute("aria-selected", selected);
+      if (index === active && this.list.getAttribute("aria-activedescendant") !== item.id) {
+        this.list.setAttribute("aria-activedescendant", item.id);
+      }
+    });
+    if (added.firstChild) this.list.append(added);
+
     const anchor = rows.findIndex(r => r.line === firstVisible);
-    if (anchor >= 0 && offset > 0) this.list.scrollTop = anchor * 26 + offset % 26;
+    if (anchor >= 0 && (offset > 0 || focused)) this.list.scrollTop = anchor * ROW_HEIGHT + offset % ROW_HEIGHT;
     else if (offset > 0 && anchor < 0) this.list.scrollTop = 0;
   }
 
@@ -326,7 +368,7 @@ export class AlertPanel {
         if (e.key.toLowerCase() !== "c") return;
         this.host.copy(alertTsv([rows[index]]));
       } else {
-        const page = Math.max(1, Math.floor(this.list.clientHeight / 26) - 1);
+        const page = Math.max(1, Math.floor(this.list.clientHeight / ROW_HEIGHT) - 1);
         switch (e.key) {
           case "Enter": this.choose(index, true); break;
           case "Home": this.choose(0, false); break;

@@ -247,7 +247,7 @@ export class AlertTracker {
       const result = await this.host.scan(request, p => {
         if (job !== this.job) return;
         this.progress = p;
-        if (p.total > 1024 * 1024) this.host.changed();
+        if (p.total >= 1024 * 1024) this.host.changed();
       }, job.signal);
       if (job !== this.job) return;
       if (!result) throw new Error("扫描中断，请重试");

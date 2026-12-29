@@ -178,3 +178,93 @@ describe("live alert locations", () => {
     expect(el.textContent).not.toContain("停止后");
   });
 });
+
+describe("preview updates while following a busy writer", () => {
+  async function active() {
+    const ui = setup();
+    ui.scope.value = "all";
+    ui.btn("start").click();
+    await vi.waitFor(() => expect(ui.list.children.length).toBe(2));
+    return ui;
+  }
+
+  it("leaves completed nodes attached and preserves focus, scroll and the selected source line", async () => {
+    const { list, scan, source, panel, jump, key } = await active();
+    const [second, first] = Array.from(list.children);
+    list.focus();
+    const mutations = new MutationObserver(() => {});
+    mutations.observe(list, { childList: true });
+    source.totalLines = 7;
+    source.revision++;
+    scan.mockResolvedValueOnce(batch(7, 4, [3, 5, 6]));
+    panel.tracker.append();
+    await Promise.resolve();
+    expect(Array.from(list.children).slice(-2)).toEqual([second, first]);
+    expect(list.children[3]).toBe(second);
+    expect(list.children[4]).toBe(first);
+    expect(list.scrollTop).toBe(3 * 26);
+    expect(document.activeElement).toBe(list);
+    expect(list.getAttribute("aria-activedescendant")).toBe(second.id);
+    expect(list.querySelectorAll('[aria-selected="true"]')).toHaveLength(1);
+    const changes = mutations.takeRecords();
+    expect(changes.flatMap(c => Array.from(c.removedNodes))).toHaveLength(0);
+    expect(changes.flatMap(c => Array.from(c.addedNodes))).toHaveLength(3);
+    mutations.disconnect();
+    key(list, "Enter");
+    expect(jump.mock.calls[0][0].line).toBe(2);
+    (first.querySelector("code") as HTMLElement).click();
+    expect(jump.mock.calls[1][0].line).toBe(1);
+  });
+
+  it("does not repeatedly announce a short scan with no new hits", async () => {
+    const { panel, el, scan, source } = await active();
+    const status = el.querySelector(".alert-summary")!;
+    const before = status.firstChild;
+    source.totalLines++;
+    source.revision++;
+    scan.mockResolvedValueOnce(batch(4, 1, []));
+    panel.tracker.append();
+    expect(status.firstChild).toBe(before);
+    await vi.waitFor(() => expect(panel.tracker.scanning).toBe(false));
+    expect(status.firstChild).toBe(before);
+    scan.mockImplementationOnce(async (_, progress) => {
+      progress({ bytes: 200, total: 1024 * 1024, requestId: 1, scanned: 0, written: 0 });
+      return batch(6, 2, [4]);
+    });
+    source.totalLines = 6;
+    source.revision++;
+    panel.tracker.append();
+    expect(status.textContent).toContain("扫描中");
+    expect(el.querySelector("progress")?.hidden).toBe(false);
+    await vi.waitFor(() => expect(status.textContent).toContain("监控中"));
+    expect(el.querySelector("progress")?.hidden).toBe(true);
+    expect(status.textContent).toContain("命中 3 行");
+  });
+
+  it("evicts only changed rows and restores the oldest completed hit when a tail disappears", async () => {
+    const { list, scan, source, panel, key, jump } = await active();
+    const first = list.children[0];
+    source.totalLines = 201;
+    source.revision++;
+    const newer = Array.from({ length: 199 }, (_, k) => k + 3);
+    scan.mockResolvedValueOnce({ ...batch(201, 199, newer), firstLine: 3 });
+    panel.tracker.append();
+    await vi.waitFor(() => expect(list.children.length).toBe(200));
+    expect(list.children[199]).toBe(first);
+    expect(list.firstElementChild?.getAttribute("data-line")).toBe("201");
+    const stable = list.children[1];
+    source.revision++;
+    scan.mockResolvedValueOnce({ ...batch(201, 1, []), firstLine: 201 });
+    panel.tracker.append();
+    await vi.waitFor(() => expect(list.firstElementChild).toBe(stable));
+    expect(list.children[198]).toBe(first);
+    expect(list.children[199].getAttribute("data-line")).toBe("1");
+    expect(list.children).toHaveLength(200);
+    key(list, "End");
+    key(list, "Enter");
+    expect(jump.mock.calls[0][0].line).toBe(1);
+    panel.tracker.clear();
+    expect(document.activeElement).toBe(panel.root.querySelector(".alert-mode"));
+    expect(list.hasAttribute("aria-activedescendant")).toBe(false);
+  });
+});

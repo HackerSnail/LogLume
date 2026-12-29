@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-29 — 实时提醒列表复用未变化行，连续写入时保持阅读位置和键盘选择
+
+**Files:** `app/frontend/src/{alert-model,alert-view,alert-view.test}.ts`。
+**Why:** 连续追加 6 条命中会让预览列表重复创建、移除各 1,200 个节点。按稳定命中对象保留已完成的行，只处理新增、过期和补写的记录。保留焦点、滚动锚点和当前原文行。短扫描不重复播报状态，大范围扫描保留进度提示。
+**验证:** `npm --prefix app/frontend test -- src/alert-model.test.ts src/alert-view.test.ts src/ipc-doc.test.ts src/monitor.test.ts src/monitor-poll.test.ts src/keymap.test.ts src/menu-contract.test.ts src/tabs.test.ts src/statusbar.test.ts src/listview-dom.test.ts src/recordview.test.ts src/navigation.test.ts` 152 通过，`vitest run --maxWorkers=3 --minWorkers=1` 1042 通过，`npm --prefix app/frontend run build` 通过。Windows WebView2 使用 MutationObserver 对比同一份 354 条初始命中样本。追加 6 条仅添加、移除各 6 个预览节点，阅读位置偏移 0 像素，状态文案更新由 12 次减至 6 次。回车定位原第 354 行，Home 后回车定位最新第 360 行，清空后补写末行预览正常。
+
 ## 2026-12-29 — 补写末行时撤回失效高亮，空日志首写和轮转保留待验证规则
 
 **Files:** `app/frontend/src/{alert-model,alert-model.test,alert-view,alert-view.test,main}.ts`、`docs/features.md`。
