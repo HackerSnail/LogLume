@@ -1,3 +1,5 @@
+pub mod edit;
+
 use super::{catalog, invalid, Page, SignalRow};
 use crate::dto::{signal_value_json, IpcError, SignalValueJson};
 use crate::state::{AppDocs, DbcCatalog};

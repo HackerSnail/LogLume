@@ -126,6 +126,8 @@ Windows 需要 10 及以上，这是 Tauri v2 与 WebView2 运行时的最低要
 
 **离线试解码**。在 DBC 浏览器选报文或信号，点「离线试算」。从已解码的数据帧进入会带入原载荷，也可以手动粘贴 `010AFF`、`01 0A FF` 或 `0x01,0x0A,0xFF`。按 0–64 个字节的实际长度计算，短帧不自动补零。选中信号会标出对应字节，悬停查看二进制值和位掩码。用名称、单位或 `#65` 搜索，按已解码、复用未激活或载荷不足筛选。双击或按 Enter 查看定义，再打开试算可继续上次输入。
 
+选中已解码信号，点「修改信号…」，输入目标物理值、十进制原始值或十六进制位模式。按 Enter 预览回读值、变化字节和受影响的复用或重叠信号。整数信号按最接近的原始值编码。超出 DBC 声明范围会提示，超出实际位宽会阻止应用。确认后点「应用到试算」。载荷框支持 Ctrl+Z 撤销、Ctrl+Y 或 Ctrl+Shift+Z 重做。
+
 可复制 HEX、无时间戳的 candump 数据帧或当前页信号表。64 位整数请看原始值，物理值按双精度计算。试算只在本机内存中进行，关闭 DBC 浏览器会清空各报文的试算输入。不会修改文件或向设备发送报文。
 
 点「结构检查」检查导入快照，按重复 ID 与名称、长度与位冲突、复用条件或数值与枚举筛选。可组合搜索 `0x123 Speed overlap`。重叠位图用 **DBC 位号** 标出两个信号各自和共同占用的位。点任一行号打开对应声明，点「查看定义」可检查完整信号，再回到原检查条目。「复制检查结果」复制全部匹配页为 TSV，最多 16 MiB。检查只读，跳过的声明请另看「导入告警」。
@@ -448,6 +450,8 @@ For frame-by-frame inspection, open ID statistics (「ID 统计」) after decodi
 Right-click a decoded frame or an ID summary row to open its DBC message. Right-click a signal in an expanded frame to select its exact declaration, even when multiplexed branches share a name. In the trace, select a physical signal and open the limit check to review its DBC source line and range. Click 「填入 DBC 限值」 to replace just the bounds, then run the check. Verify identical bounds before using them as they may be placeholders.
 
 **Try a payload offline.** Select a DBC message or signal and click 「离线试算」. Opening from a decoded data frame brings in its payload. You can also paste `010AFF`, `01 0A FF` or `0x01,0x0A,0xFF`. Decoding uses the actual 0–64 bytes. Select a signal to highlight its bytes and hover to inspect bit masks. Search by name, unit or `#65`, filter for inactive or truncated fields, and press Enter on a result to inspect the declaration. Copy the payload, an untimed candump data frame or the current page as TSV. For 64-bit integers, check the exact raw value alongside the double-precision physical value. The browser retains each payload in memory until closed. It never writes to the source or transmits on a bus.
+
+Select a decoded signal and click 「修改信号…」 to enter a physical value, a decimal raw value or a hexadecimal bit pattern. Press Enter to preview the decoded result, changed bytes and effects on overlapping or multiplexed signals. Integer signals use the nearest raw code. Exceeding a declared DBC limit produces a warning. Codes that do not fit the field are rejected. Click 「应用到试算」 to update the sample. Use Ctrl+Z to undo and Ctrl+Y or Ctrl+Shift+Z to redo in the payload box.
 
 Open 「结构检查」 for a read-only check of the imported snapshot. Filter by duplicate IDs and names, layout, multiplexing or values, or search for `0x123 Speed overlap`. The overlap diagram shows **DBC bit numbers** and highlights the bits shared by both signals. Follow either source line, or inspect the full definition and return to the same finding. 「复制检查结果」 copies all matching pages as TSV up to 16 MiB. Check 「导入告警」 separately for skipped declarations.
 

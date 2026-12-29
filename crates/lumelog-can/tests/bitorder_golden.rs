@@ -100,3 +100,21 @@ fn byte_orders_are_both_exercised() {
     assert!(orders.contains(&ByteOrder::LittleEndian), "no Intel signals in fixture");
     assert!(orders.contains(&ByteOrder::BigEndian), "no Motorola signals in fixture");
 }
+
+#[test]
+fn writes_reproduce_the_cantools_fixture_from_raw_and_physical_values() {
+    use lumelog_can::encode::{encode_signal, Input};
+    let db = parse(DBC).unwrap();
+    for g in parse_golden(JSON) {
+        let msg = db.messages.iter().find(|m| m.name == g.message).unwrap();
+        let sig = msg.signals.iter().find(|s| s.name == g.signal).unwrap();
+        let original = hex_to_vec(&g.frame_hex);
+        for input in [Input::Integer(i128::from(g.raw)), Input::Physical(g.physical)] {
+            let mut data = original.clone();
+            encode_signal(&mut data, sig, Input::Bits(0)).unwrap();
+            assert_eq!(extract_raw(&data, sig), 0);
+            encode_signal(&mut data, sig, input).unwrap();
+            assert_eq!(data, original, "{}.{}", g.message, g.signal);
+        }
+    }
+}

@@ -1,7 +1,8 @@
 import { el, errorMessage } from "./dbc-detail";
 import { formula, messageId, signalBits, typeLabel, type Catalog, type DbcSignal } from "./dbc-model";
 import { candumpText, hexByte, parsePayload, payloadText, readTrial, trialCells, trialTsv,
-  type Sample, type TrialPage, type TrialQuery } from "./dbc-trial-model";
+  TrialHistory, type Sample, type TrialPage, type TrialQuery } from "./dbc-trial-model";
+import { TrialEditor } from "./dbc-trial-edit";
 import { floatBits } from "./canseries";
 import "./dbc-trial.css";
 
@@ -27,6 +28,8 @@ const template = `
   <div class="dt-bar">
     <label for="trial-input">载荷 HEX</label>
     <small class="dt-origin"></small>
+    <button data-act="undo" title="撤销上次载荷修改（载荷框内 Ctrl+Z）">撤销</button>
+    <button data-act="redo" title="重新应用已撤销的载荷修改（载荷框内 Ctrl+Y）">重做</button>
     <button data-act="reset">恢复原帧</button>
     <button data-act="zero" title="按声明长度生成全零载荷">全零</button>
     <button data-act="pad" title="保留已有字节，在末尾补零至报文声明长度">补齐</button>
@@ -57,8 +60,10 @@ const template = `
   <div class="dt-empty"></div>
 </div>
 <div class="dt-selected"></div>
+<div class="dt-editor" hidden></div>
 <footer>
   <small role="status"></small>
+  <button data-act="edit" title="通过物理值、原始值或十六进制位模式更新试算副本">修改信号…</button>
   <button data-act="rows" title="按当前筛选复制本页信号和载荷为 TSV">复制本页</button>
   <button data-act="definition" class="dbc-primary">查看定义</button>
 </footer>`;
@@ -66,6 +71,8 @@ const template = `
 export class TrialDialog {
   private root = el("dialog", "dbc-browser dbc-trial");
   private input: HTMLTextAreaElement;
+  private editor: TrialEditor;
+  private history: TrialHistory;
   private search: HTMLInputElement;
   private category: HTMLSelectElement;
   private scroller: HTMLElement;
@@ -83,8 +90,8 @@ export class TrialDialog {
     this.root.setAttribute("aria-labelledby", "trial-heading");
     this.root.innerHTML = template;
     this.input = this.get("textarea");
-    this.search = this.get("input");
-    this.category = this.get("select");
+    this.search = this.get(".dbc-tools input");
+    this.category = this.get(".dbc-tools select");
     this.scroller = this.get(".dt-scroller");
     this.get(".dbc-name").textContent = [this.msg.name, messageId(this.msg), host.catalog.name].join(" · ");
     this.get(".dt-origin").textContent = (sample
@@ -93,6 +100,19 @@ export class TrialDialog {
     const original = sample ? payloadText(parsePayload(sample.dataHex)) : "";
     const zero = () => payloadText(Array<number>(Math.min(this.msg.dlc, 64)).fill(0));
     this.input.value = drafts.get(message) ?? (sample ? original : zero());
+    this.history = new TrialHistory(this.input.value);
+    this.button("undo").onclick = () => this.replace(this.history.step(false));
+    this.button("redo").onclick = () => this.replace(this.history.step(true));
+    this.editor = new TrialEditor(this.get(".dt-editor"), {
+      dbcId: host.catalog.info.dbcId,
+      current: () => !this.closed && host.current(),
+      apply: data => this.replace(payloadText(data)),
+      cancel: () => this.button("edit").focus({ preventScroll: true }),
+    });
+    this.button("edit").onclick = () => {
+      const row = this.page?.rows[this.selected];
+      if (row && host.current()) this.editor.open(row, this.data);
+    };
     this.button("reset").hidden = !sample;
     this.button("reset").onclick = () => this.replace(original);
     this.button("zero").disabled = this.msg.dlc > 64;
@@ -108,24 +128,45 @@ export class TrialDialog {
     this.button("prev").onclick = () => this.flip(-1);
     this.button("next").onclick = () => this.flip(1);
     this.button("close").onclick = () => this.close();
-    this.input.oninput = () => this.refresh(this.offset, true);
+    this.input.oninput = () => {
+      this.history.record(this.input.value, true);
+      this.refresh(this.offset, true);
+    };
+    this.input.onblur = () => this.history.finish();
     this.input.onkeydown = e => {
-      if (e.key !== "Enter" || e.isComposing || e.shiftKey) return;
+      if (e.isComposing || e.altKey) return;
+      if (e.ctrlKey || e.metaKey) {
+        const key = e.key.toLowerCase();
+        if (key === "z" || (key === "y" && !e.shiftKey)) {
+          e.preventDefault();
+          this.button(key === "y" || e.shiftKey ? "redo" : "undo").click();
+        }
+        return;
+      }
+      if (e.key !== "Enter" || e.shiftKey) return;
       e.preventDefault();
       this.refresh(this.offset);
     };
     this.search.oninput = () => this.refresh(0, true);
     this.category.onchange = () => this.refresh(0);
     this.scroller.onkeydown = e => this.key(e);
-    this.root.oncancel = e => { e.preventDefault(); this.close(); };
+    this.root.oncancel = e => {
+      e.preventDefault();
+      if (this.editor.close()) this.button("edit").focus();
+      else this.close();
+    };
     this.root.onclose = () => this.close();
     this.root.onkeydown = e => e.stopPropagation();
     document.body.append(this.root);
     if (this.root.showModal) this.root.showModal();
     else this.root.open = true;
     if (typeof ResizeObserver === "function") {
-      this.resize = new ResizeObserver(() => this.reveal());
+      this.resize = new ResizeObserver(() => {
+        this.reveal();
+        this.editor.reveal();
+      });
       this.resize.observe(this.scroller);
+      this.resize.observe(this.root);
     }
     this.input.focus({ preventScroll: true });
     this.input.select();
@@ -147,6 +188,7 @@ export class TrialDialog {
     if (this.closed) return;
     this.closed = true;
     this.resize?.disconnect();
+    this.editor.close();
     ++this.version;
     clearTimeout(this.timer);
     this.root.close?.();
@@ -155,6 +197,7 @@ export class TrialDialog {
   }
 
   private replace(text: string) {
+    this.history.record(text);
     this.input.value = text;
     this.refresh(this.offset);
     this.input.focus();
@@ -163,6 +206,9 @@ export class TrialDialog {
 
   private refresh(offset: number, wait = false) {
     const ticket = ++this.version;
+    this.editor.close();
+    this.button("undo").disabled = !this.history.canUndo;
+    this.button("redo").disabled = !this.history.canRedo;
     clearTimeout(this.timer);
     this.offset = offset;
     this.selected = -1;
@@ -174,7 +220,7 @@ export class TrialDialog {
     this.scroller.setAttribute("aria-busy", "false");
     this.get(".dt-bytes").replaceChildren();
     this.tell("选中信号可查看对应字节，双击或按 Enter 查看定义");
-    for (const key of ["copy", "frame", "pad", "rows", "definition", "prev", "next"]) this.button(key).disabled = true;
+    for (const key of ["copy", "frame", "pad", "edit", "rows", "definition", "prev", "next"]) this.button(key).disabled = true;
     const stats = this.get(".dt-stats");
     stats.classList.remove("warn");
     try {
@@ -263,7 +309,11 @@ export class TrialDialog {
     item.setAttribute("aria-selected", "true");
     this.scroller.setAttribute("aria-activedescendant", item.id);
     this.button("definition").disabled = false;
+    this.editor.close();
     const { signal: s, value: v, issue } = row;
+    const edit = this.button("edit");
+    edit.disabled = !v;
+    edit.title = issue ?? "通过物理值、原始值或十六进制位模式更新试算副本";
     const bits = floatBits(v ?? undefined);
     const line = this.get(".dt-selected");
     const parts = [s.littleEndian ? "Intel" : "Motorola", typeLabel(s), `起始位 ${s.startBit} · ${s.length} 位`, formula(s), bits, issue];

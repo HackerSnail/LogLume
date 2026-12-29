@@ -79,3 +79,25 @@
   .dbc-trial .dbc-tools input { flex-basis: 100%; }
   .dbc-trial .dbc-tools select { margin-right: auto; }
 }
+
+.dbc-trial .dt-editor {
+  margin: 0 16px 10px;
+  padding: 9px 11px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+}
+.dbc-trial .dt-editor input { flex: 1 1 180px; font-family: var(--font-mono); }
+.dbc-trial .dt-preview {
+  margin-top: 6px;
+  font-size: var(--fs-12);
+  overflow-wrap: anywhere;
+  max-height: 132px;
+  overflow: auto;
+  user-select: text;
+}
+.dbc-trial .dt-changed { font-family: var(--font-mono); color: var(--dbc-key); }
+@media (max-width: 690px) {
+  .dbc-trial .dt-editor { margin: 0 9px 7px; }
+  .dbc-trial .dt-editor input { flex-basis: 135px; }
+}

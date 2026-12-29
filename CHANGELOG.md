@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-29 — 离线试算支持按信号改值，预览回读、字节和复用变化并撤销重做
+
+**Files:** `crates/lumelog-can/src/{encode,lib}.rs`、`crates/lumelog-can/tests/bitorder_golden.rs`、`app/src-tauri/src/{dbc_browser/trial,dbc_browser/trial/edit,lib}.rs`、`app/frontend/src/{dbc-trial,dbc-trial-edit,dbc-trial-model,dbc-trial.test}.ts`、`dbc-trial.css`、`README.md`、`docs/features.md`。
+**Why:** 试验某个物理量或复用分支时，手工计算符号、比例和跨字节位序容易改错邻位。新增单信号内存编码与回读，按物理值、原始值或位模式预览，列出量化、声明范围和关联信号变化。应用前核对当前输入和定义，未激活、短帧、位宽溢出禁止写入。保留本次试算内 50 步历史。
+**验证:** `cargo test --locked -p lumelog-can --lib --test bitorder_golden` 42+4 通过，覆盖 512 个起始位、64 种位宽、两种位序与 cantools 样本回写。`cargo test --locked -p lumelog-app --lib dbc_browser::` 13 通过。`npm --prefix app/frontend test -- src/dbc-trial.test.ts src/can-limits.test.ts src/can-trace.test.ts src/can-trace-data.test.ts src/can-trace-export.test.ts src/canpanel.test.ts src/parser-export.test.ts src/menu-contract.test.ts src/dbc-model.test.ts src/dbc-browser.test.ts` 104 通过，`vitest run --maxWorkers=3 --minWorkers=1` 913 通过，`npm --prefix app/frontend run build` 通过。`cargo test --locked --workspace` 887 通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings` 通过。Windows WebView2 验证 8.12 rpm 回读 8、修改输入或行后失效、切换复用分支、撤销和重做、320 像素宽预览。BLF 第 4 帧核对 u64 最大值、枚举 Top、0x7FC00001 NaN、Motorola -12.5 并恢复原帧。
+
 ## 2026-12-29 — DBC 浏览器新增离线载荷试算和未解码原因，支持从文本报文及 BLF 带入原帧
 
 **Files:** `crates/lumelog-can/src/decode.rs`、`app/src-tauri/src/{dbc_browser,dbc_browser/trial,dto,lib}.rs`、`app/frontend/src/{main,dbc-browser,dbc-trial,dbc-trial-model,dbc-trial.test}.ts`、`dbc-trial.css`、`README.md`、`docs/features.md`。

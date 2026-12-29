@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { call } from "./ipc";
 import { TrialDialog } from "./dbc-trial";
-import { candumpText, parsePayload, payloadText, trialTsv, type TrialPage, type TrialRow } from "./dbc-trial-model";
+import { candumpText, parsePayload, payloadText, TrialHistory, trialInput, trialTsv, type TrialPage, type TrialRow } from "./dbc-trial-model";
 import type { DbcSignal } from "./dbc-model";
 
 vi.mock("./ipc", () => ({ call: vi.fn(), IpcError: class extends Error {} }));
@@ -23,6 +23,40 @@ const page = (offset = 60): TrialPage => ({
 });
 
 describe("manual DBC payloads", () => {
+  it("retains exact raw integers, signed bit patterns, IEEE payloads and negative zero in the edit form", () => {
+    const r = row(0);
+    r.signal = { ...r.signal, kind: "i", length: 12 };
+    r.value!.raw = -2;
+    expect(trialInput(r, "bits")).toBe("0xFFE");
+    expect(trialInput(r, "raw")).toBe("-2");
+    r.signal.length = 64;
+    Object.assign(r.value!, { rawExact: "18446744073709551615", physical: -0 });
+    expect(trialInput(r, "raw")).toBe("18446744073709551615");
+    expect(trialInput(r, "bits")).toBe("0xFFFFFFFFFFFFFFFF");
+    expect(trialInput(r, "physical")).toBe("-0");
+    r.value!.rawFloat = "NaN";
+    expect(trialInput(r, "raw")).toBe("NaN");
+  });
+
+  it("groups a typing session, caps undo history and drops the redo branch after a replacement", () => {
+    const h = new TrialHistory("");
+    h.record("1", true);
+    h.record("10", true);
+    h.finish();
+    h.record("20", true);
+    h.record("30");
+    expect(h.step(false)).toBe("20");
+    expect(h.step(false)).toBe("10");
+    expect(h.step(false)).toBe("");
+    expect(h.canUndo).toBe(false);
+    expect(h.step(true)).toBe("10");
+    h.record("00");
+    expect(h.canRedo).toBe(false);
+    for (let i = 0; i < 60; i++) h.record(String(i));
+    for (let i = 1; i <= 50; i++) expect(h.step(false)).toBe(String(59 - i));
+    expect(h.canUndo).toBe(false);
+  });
+
   it("recognises whole HEX bytes without joining half-bytes or silently truncating long input", () => {
     expect(parsePayload("   ")).toEqual([]);
     expect(parsePayload("0x0f,  11.22:0xAb \n00FF")).toEqual([15, 17, 34, 171, 0, 255]);
@@ -115,6 +149,89 @@ describe("DBC trial dialog", () => {
     expect(cells[3].textContent).toBe("18446744073709551615");
     expect(cells[4].title).toContain("双精度");
     expect(cells[6].textContent).toBe("（空文本）");
+  });
+
+  it("reviews changed bytes, implicit changes and precision warnings before applying, with undo and redo", async () => {
+    const change = { data: [1, 250], value: { raw: 2, physical: 2, unit: "V", enumText: "OK" }, bits: "0x2",
+      affected: 1, examples: ["#3 Other（值变化）"], warnings: ["受量化影响"] };
+    send.mockResolvedValueOnce(page()).mockResolvedValueOnce(change).mockResolvedValue(page());
+    const { dlg, input, btn } = open();
+    await vi.waitFor(() => expect(btn("edit").disabled).toBe(false));
+    const target = dlg.querySelector<HTMLInputElement>(".dt-editor input")!;
+    const apply = dlg.querySelector<HTMLButtonElement>("[data-edit=apply]")!;
+    btn("edit").click();
+    expect(target.value).toBe("7");
+    target.value = "2.4";
+    target.dispatchEvent(new Event("input"));
+    expect(apply.disabled).toBe(true);
+    target.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+    await vi.waitFor(() => expect(apply.disabled).toBe(false));
+    expect(send.mock.calls[1]).toEqual(["dbc_preview_edit", { dbcId: 0, edit: {
+      message: 0, position: 61, mode: "physical", data: [1, 255], text: "2.4",
+    } }]);
+    expect(input.value).toBe("01 FF");
+    const report = dlg.querySelector(".dt-preview")!.textContent!;
+    for (const label of ["FF → FA", "2 V", "受量化影响", "#3 Other", "OK"]) expect(report).toContain(label);
+    apply.click();
+    expect(input.value).toBe("01 FA");
+    btn("undo").click();
+    expect(input.value).toBe("01 FF");
+    btn("redo").click();
+    expect(input.value).toBe("01 FA");
+    expect(btn("redo").disabled).toBe(true);
+  });
+
+  it("shares the payload history with keyboard undo and redo and preserves IME shortcuts", () => {
+    send.mockResolvedValue(page());
+    const { input, btn, type } = open();
+    const shortcut = (key: string, other: KeyboardEventInit = {}) =>
+      !input.dispatchEvent(new KeyboardEvent("keydown", { key, ctrlKey: true, cancelable: true, ...other }));
+    type("01");
+    type("0100");
+    btn("pad").click();
+    expect(shortcut("z", { isComposing: true })).toBe(false);
+    expect(shortcut("z", { altKey: true })).toBe(false);
+    expect(input.value).toBe("01 00 00");
+    expect(shortcut("z")).toBe(true);
+    expect(input.value).toBe("0100");
+    expect(shortcut("z", { ctrlKey: false, metaKey: true })).toBe(true);
+    expect(input.value).toBe("01 FF");
+    expect(shortcut("Z", { shiftKey: true })).toBe(true);
+    expect(input.value).toBe("0100");
+    expect(shortcut("y")).toBe(true);
+    expect(input.value).toBe("01 00 00");
+    expect(btn("redo").disabled).toBe(true);
+    expect(shortcut("a")).toBe(false);
+  });
+
+  it("does not apply stale previews after editing, switching rows or leaving the editor", async () => {
+    let complete!: (p: unknown) => void;
+    const change = { data: [2, 255], value: { raw: 1, physical: 1, unit: "" }, bits: "0x1",
+      affected: 0, examples: [], warnings: [] };
+    send.mockResolvedValueOnce(page()).mockImplementationOnce(() => new Promise(done => { complete = done; }))
+      .mockResolvedValueOnce(change);
+    const { dlg, input, btn } = open();
+    await vi.waitFor(() => expect(btn("edit").disabled).toBe(false));
+    btn("edit").click();
+    const field = dlg.querySelector<HTMLInputElement>(".dt-editor input")!;
+    const apply = dlg.querySelector<HTMLButtonElement>("[data-edit=apply]")!;
+    const preview = dlg.querySelector<HTMLButtonElement>("[data-edit=preview]")!;
+    preview.click();
+    field.value = "1";
+    field.dispatchEvent(new Event("input"));
+    complete(change);
+    await new Promise(requestAnimationFrame);
+    expect(apply.disabled).toBe(true);
+    preview.click();
+    await vi.waitFor(() => expect(apply.disabled).toBe(false));
+    dlg.querySelector<HTMLTableRowElement>("tbody tr")!.click();
+    expect(dlg.querySelector<HTMLElement>(".dt-editor")!.hidden).toBe(true);
+    apply.click();
+    expect(input.value).toBe("01 FF");
+    btn("edit").click();
+    dlg.dispatchEvent(new Event("cancel", { cancelable: true }));
+    expect(dlg.isConnected).toBe(true);
+    expect(dlg.querySelector<HTMLElement>(".dt-editor")!.hidden).toBe(true);
   });
 
   it("discards late rows and stale copy actions, validates input and coalesces rapid changes", async () => {

@@ -71,3 +71,71 @@ export function trialTsv(msg: DbcMsgSummary, data: number[], rows: TrialRow[]): 
       msg.name, messageId(msg), bytes]);
   })].join("\r\n");
 }
+
+export type InputMode = "raw" | "bits" | "physical";
+export interface TrialEdit {
+  message: number;
+  position: number;
+  data: number[];
+  mode: InputMode;
+  text: string;
+}
+export interface TrialPreview {
+  data: number[];
+  value: SignalValueJson;
+  bits: string;
+  affected: number;
+  examples: string[];
+  warnings: string[];
+}
+
+export function previewEdit(dbcId: number, edit: TrialEdit): Promise<TrialPreview> {
+  return call("dbc_preview_edit", { dbcId, edit });
+}
+
+export function trialInput(row: TrialRow, mode: InputMode): string {
+  const { value: v, signal: s } = row;
+  if (!v) return "";
+  if (mode === "bits") {
+    const bits = BigInt.asUintN(s.length, BigInt(v.rawExact ?? v.raw));
+    return "0x" + bits.toString(16).toUpperCase().padStart(Math.ceil(s.length / 4), "0");
+  }
+  if (mode === "physical") return v.physical === null ? "" : Object.is(v.physical, -0) ? "-0" : String(v.physical);
+  return v.rawFloat ?? v.rawExact ?? String(v.raw);
+}
+
+/** Group continuous typing and keep programmatic replacements reversible.
+ * Bound both the number of snapshots and the size of malformed pasted text. */
+export class TrialHistory {
+  private past: string[] = [];
+  private future: string[] = [];
+  private typing = false;
+  constructor(private current: string) {}
+
+  get canUndo() { return this.past.length > 0; }
+  get canRedo() { return this.future.length > 0; }
+  finish() { this.typing = false; }
+
+  record(value: string, typing = false) {
+    if (value === this.current) return;
+    if ((!typing || !this.typing) && this.current.length <= 1024) {
+      this.past.push(this.current);
+      if (this.past.length > 50) this.past.shift();
+    }
+    this.future = [];
+    this.current = value;
+    this.typing = typing;
+  }
+
+  step(redo: boolean) {
+    this.finish();
+    const from = redo ? this.future : this.past;
+    const to = redo ? this.past : this.future;
+    const next = from.pop();
+    if (next !== undefined) {
+      if (this.current.length <= 1024) to.push(this.current);
+      this.current = next;
+    }
+    return this.current;
+  }
+}
