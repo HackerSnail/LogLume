@@ -77,7 +77,7 @@ export class AlertHistory {
   }
 }
 
-function reason(error: unknown): string {
+export function alertError(error: unknown): string {
   if (error && typeof error === "object" && "zh" in error) return String(error.zh);
   return error instanceof Error ? error.message : String(error);
 }
@@ -132,7 +132,7 @@ export class AlertTracker {
       if (this.pending !== pending) return;
       // A malformed replacement rule leaves the old session running.
       this.pending = undefined;
-      this.validationError = reason(error);
+      this.validationError = alertError(error);
       this.host.changed();
     }
   }
@@ -262,7 +262,7 @@ export class AlertTracker {
       } else this.history.apply(result, end);
       this.revision = request.revision;
     } catch (error) {
-      if (job === this.job) this.error = reason(error);
+      if (job === this.job) this.error = alertError(error);
     } finally {
       if (job === this.job) {
         this.job = undefined;

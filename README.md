@@ -30,7 +30,7 @@ VS Code 功能全，但启动和内存开销大，打开 GB 级日志容易把�
 ### 功能亮点
 
 * **实时监控** 在工控工具选择“打开并监控日志…”可同时跟随多个文件，包括空文件和小日志。上滚暂停后，点击新增行数或“末行已更新”可跳到首处变化。按 End 或点击“回到底部”继续跟随。写入程序保持打开时也能更新，轮转期间遇到文件缺失或暂不可读会自动重试。现有文件可在标签右键选择“监控当前日志尾部”。结束监控时，未超过 200 MiB 的文件会从磁盘重新载入编辑器。
-* **日志实时提醒** 从工控工具或监控状态栏打开，按关键词、正则或错误级别跟踪新增内容。可先检查末尾 1,000 行或全文。标签上显示命中行数，点击最近 200 条预览中的一条可暂停跟随并定位原文，支持复制和导出 TSV。
+* **日志实时提醒** 从工控工具或监控状态栏打开，按关键词、正则或错误级别跟踪新增内容。可先检查末尾 1,000 行或全文。标签上显示命中行数，点击最近 200 条预览中的一条可暂停跟随并定位原文，支持复制和导出 TSV。点“预设…”可将常用条件保存在本机，或直接选用通信超时、CAN 总线离线和复位示例。
 * **超大日志**支持超过 4 GiB 的文件。超过 200 MiB 自动进入只读，后台分组建立行索引，边读边显示。虚拟列表只取当前窗口，遇到异常长的记录会标明仅预览行首。滚动条或 `End` 可到达最后一行，滚轮仍按原行高移动。
 * **回到刚才的位置**。`Ctrl+Alt+←` 后退，`Ctrl+Alt+→` 前进，`Ctrl+Shift+Backspace` 回到上次编辑位置。右键「位置导航 → 跳转历史」可按文件名、行列号筛选。编辑器和只读日志共用本窗口的历史。
 * **标记重要行**。在编辑器或只读日志中，单击行号旁的书签栏或按 `Ctrl+F2` 切换书签。用 `F2` 和 `Shift+F2` 循环跳转。只看查询结果时，跳过被隐藏的书签。每个文件最多 2,000 个，未保存编辑中的书签随文件保存。
@@ -388,7 +388,7 @@ The full feature list is in [docs/features.md](docs/features.md), design notes i
 ### Highlights
 
 * **Live log monitoring** opens one or more files in a read-only tail view, including small and empty logs. Choose “打开并监控日志…” from the industrial tools menu, or right-click an existing tab to start monitoring. Scroll up to pause. Click the new line count to jump to the first change, including an unfinished final line. Press End or click “回到底部” to resume. Monitoring checks for growth even while a writer keeps the file open and retries automatically during rotation or temporary access failures. Ending monitoring reopens files up to 200 MiB in the editor.
-* **Live log alerts** track keywords, regular expressions or severity levels independently per tab. Start with new lines, the last 1,000 records or the whole file. Click a match to pause scrolling and jump to the source, or copy and export the latest 200 matches as TSV.
+* **Live log alerts** track keywords, regular expressions or severity levels independently per tab. Start with new lines, the last 1,000 records or the whole file. Click a match to pause scrolling and jump to the source, or copy and export the latest 200 matches as TSV. Choose “预设…” to save frequently used conditions locally or try the timeout, CAN bus-off and reset examples.
 * **Huge logs** can exceed 4 GiB. Files above 200 MiB open read-only with a compact background index and a virtualized view. Unusually long records are marked when the viewer shows only a prefix. The scrollbar and `End` reach the final row even beyond browser layout limits.
 * **Find and edit text.** In an editable tab, press `Ctrl+F`, paste multiline text or limit the search to your selections. Use `Enter` or `F3` to move forward, hold `Shift` to go back, or enter a match number. Select up to 5,000 matches for simultaneous edits. Expand the arrow to replace one match or carry the search and scope into review with `Ctrl+H`. Press `Enter` to start searching large documents. You can stop the search at any time.
 * **Browse and extract matches.** In the editor find bar, press `Alt+Enter` for the results list. Navigate with the arrow keys, check rows with Space and extend with Shift. Copy, create a draft or export the exact matches, their source lines once each, or TSV with line and column numbers. Toolbar actions use checked hits or all hits when none are checked. You can also bookmark the matching lines.

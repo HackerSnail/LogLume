@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-29 — 本机保存和复用日志提醒预设，内置超时、总线离线和复位示例
+
+**Files:** `app/frontend/src/{alert-model,alert-view,alert-view.test,alert-presets,alert-presets.test,alert-preset-dialog}.ts`、`app/frontend/src/alert-preset-dialog.css`、`README.md`、`docs/features.md`。
+**Why:** 不同工位往往共用同一组检索条件。预设窗口可仅填入或应用并重置，支持校验后保存、重命名、确认更新和删除。只在主动保存时持久化命名规则与起始范围。重名、无效正则、存储已变化或容量不足均保留已有数据，损坏的本机预设不影响使用内置示例。
+**验证:** `npm --prefix app/frontend test -- src/alert-presets.test.ts src/alert-model.test.ts src/alert-view.test.ts src/ipc-doc.test.ts src/monitor.test.ts src/monitor-poll.test.ts src/keymap.test.ts src/menu-contract.test.ts src/tabs.test.ts src/statusbar.test.ts src/listview-dom.test.ts src/recordview.test.ts src/navigation.test.ts` 161 通过，`vitest run --maxWorkers=3 --minWorkers=1` 1051 通过，`npm --prefix app/frontend run build` 通过。Windows WebView2 对同一预设跨 UTF-8、UTF-16 LE 标签分别命中 2 和 3 行。实测内置示例、仅填入不重置、无效正则、重名、取消与确认更新、48 字更名、重载页面后应用、删除后继续监控，以及更改存储后拒绝旧窗口删除。436 像素窗口内 2,280 字条件预览可滚动且无整窗横向溢出。
+
 ## 2026-12-29 — 实时提醒列表复用未变化行，连续写入时保持阅读位置和键盘选择
 
 **Files:** `app/frontend/src/{alert-model,alert-view,alert-view.test}.ts`。

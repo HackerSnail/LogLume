@@ -1,6 +1,8 @@
 import { AlertTracker, alertTsv, isPattern, sameRule, type AlertHost, type AlertScope } from "./alert-model";
 import type { AlertHit, AlertRule } from "./ipc";
 import type { RecordPoint } from "./recordindex";
+import { modes, scopes, type AlertSettings } from "./alert-presets";
+import { AlertPresetDialog } from "./alert-preset-dialog";
 import { labels } from "./issuemodel";
 import "./alert-view.css";
 
@@ -18,11 +20,6 @@ function setText(node: HTMLElement, text: string): void {
   if (node.textContent !== text) node.textContent = text;
 }
 
-const modes: Record<AlertRule["mode"], string> = {
-  error: "错误及以上", warn: "告警及以上", fatal: "仅致命",
-  literal: "关键词", regex: "正则",
-};
-
 function pointOf(hit: AlertHit): RecordPoint {
   return { column: hit.column, length: hit.length, expected: hit.text.slice(hit.mark[0], hit.mark[1]) };
 }
@@ -33,6 +30,7 @@ export class AlertPanel {
   private active = true;
   private expanded = true;
   private selected?: number;
+  private presets?: AlertPresetDialog;
   private shown?: AlertHit[];
   private located?: { history: AlertTracker["history"]; line: number; point: RecordPoint; provisional: boolean };
   private readonly mode: HTMLSelectElement;
@@ -62,10 +60,8 @@ export class AlertPanel {
           <button data-action="word" aria-pressed="false" title="全词匹配">全词</button>
         </div>
         <select class="alert-scope" aria-label="开始范围" title="启动时检查的范围，之后持续检查新增行">
-          <option value="new">仅新增</option>
-          <option value="recent">含末尾 1,000 行</option>
-          <option value="all">含已有全文</option>
         </select>
+        <button data-action="presets" title="在本机保存或使用提醒条件">预设…</button>
         <button data-action="start" class="alert-primary">开始提醒</button>
         <button data-action="stop" hidden>停止</button>
         <button data-action="close" aria-label="收起实时提醒" title="收起面板，继续监控 (Esc)">×</button>
@@ -100,6 +96,8 @@ export class AlertPanel {
       option.textContent = label;
       this.mode.append(option);
     }
+    for (const [value, label] of Object.entries(scopes)) this.scope.append(new Option(label, value));
+    this.button("presets", () => this.openPresets());
     this.sensitive = this.button("case", () => this.toggle(this.sensitive));
     this.word = this.button("word", () => this.toggle(this.word));
     this.starts = this.button("start", () => this.start());
@@ -149,6 +147,31 @@ export class AlertPanel {
     };
   }
 
+  private openPresets(): void {
+    if (this.presets || !this.active || this.root.hidden || document.querySelector("dialog[open]")) return;
+    this.presets = new AlertPresetDialog(
+      { rule: this.rule(), scope: this.scope.value as AlertScope }, this.tracker.enabled, {
+        validate: rule => this.host.validate(rule),
+        load: (preset, start) => {
+          this.fill(preset);
+          if (start) void this.tracker.start(preset.rule, preset.scope);
+          else (this.patternBox.hidden ? this.mode : this.pattern).focus();
+        },
+        closed: () => { this.presets = undefined; },
+      },
+    );
+    this.presets.open();
+  }
+
+  private fill({ rule, scope }: AlertSettings): void {
+    this.mode.value = rule.mode;
+    this.pattern.value = rule.pattern;
+    this.scope.value = scope;
+    this.sensitive.setAttribute("aria-pressed", String(rule.caseSensitive));
+    this.word.setAttribute("aria-pressed", String(rule.word));
+    this.edit();
+  }
+
   private edit(): void {
     this.tracker.validationError = "";
     this.refresh();
@@ -159,6 +182,7 @@ export class AlertPanel {
   }
 
   activate(active: boolean): void {
+    if (!active) this.presets?.close();
     this.active = active;
     this.root.hidden = !this.expanded || !active;
     if (!this.root.hidden) this.refresh();
@@ -181,6 +205,7 @@ export class AlertPanel {
   }
 
   hide(): void {
+    this.presets?.close();
     this.expanded = false;
     this.root.hidden = true;
     this.host.changed();
@@ -208,6 +233,7 @@ export class AlertPanel {
   }
 
   destroy(): void {
+    this.presets?.close();
     this.clearLocation();
     this.tracker.destroy();
     this.root.remove();
@@ -225,6 +251,7 @@ export class AlertPanel {
     setText(this.starts, t.validating ? "检查中…" : !t.enabled ? "开始提醒" : unchanged ? "提醒中" : "应用并重置");
     this.starts.title = t.enabled && !unchanged ? "应用新条件并重新统计" : "按所选范围开始统计，之后持续检查更新";
     this.stops.hidden = !t.enabled && !t.validating;
+    this.button("presets").disabled = t.validating;
     this.retry.hidden = !t.error || !t.enabled;
     for (const action of ["copy", "export", "latest"]) this.button(action).disabled = !rows.length;
     const largeScan = t.scanning && (t.progress?.total ?? 0) >= 1024 * 1024;

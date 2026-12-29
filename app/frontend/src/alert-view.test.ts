@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AlertPanel } from "./alert-view";
+import { ALERT_PRESET_KEY, AlertPresets } from "./alert-presets";
 import type { AlertHost } from "./alert-model";
 import type { AlertBatch, AlertHit } from "./ipc";
 
@@ -33,7 +34,7 @@ function setup() {
   return { source, scan, validate, clearPoint, panel, el, btn, scope, mode, pattern, list, copy, jump, focusLog, send, key };
 }
 
-afterEach(() => { document.body.textContent = ""; });
+afterEach(() => { document.body.textContent = ""; localStorage.clear(); });
 
 describe("live log alerts", () => {
   it("starts from a selection, matches with the chosen flags, escapes previews and locates the exact row", async () => {
@@ -266,5 +267,110 @@ describe("preview updates while following a busy writer", () => {
     panel.tracker.clear();
     expect(document.activeElement).toBe(panel.root.querySelector(".alert-mode"));
     expect(list.hasAttribute("aria-activedescendant")).toBe(false);
+  });
+});
+
+describe("preset dialog", () => {
+  const button = (name: string) => document.querySelector<HTMLButtonElement>(`[data-preset="${name}"]`)!;
+  const dialog = () => document.querySelector<HTMLDialogElement>("dialog.alert-presets")!;
+  const name = () => dialog().querySelector<HTMLInputElement>(".ap-name")!;
+  const book = () => new AlertPresets(localStorage);
+
+  it("saves the current controls, fills another log without resetting it and starts explicitly", async () => {
+    const first = setup(), second = setup();
+    first.panel.show("ECU <img>");
+    first.scope.value = "recent";
+    first.btn("case").click();
+    first.btn("word").click();
+    first.btn("presets").click();
+    expect(dialog().open).toBe(true);
+    expect(dialog().querySelector("img")).toBeNull();
+    name().value = "设备 A";
+    button("add").click();
+    await vi.waitFor(() => expect(book().user.length).toBe(1));
+    expect(first.scan).not.toHaveBeenCalled();
+    button("close").click();
+    second.btn("start").click();
+    await vi.waitFor(() => expect(second.panel.tracker.enabled).toBe(true));
+    second.btn("presets").click();
+    expect(button("apply").textContent).toBe("应用并重置");
+    button("fill").click();
+    expect(second.pattern.value).toBe("ECU <img>");
+    expect(second.scope.value).toBe("recent");
+    expect(second.btn("word").getAttribute("aria-pressed")).toBe("true");
+    expect(second.btn("case").getAttribute("aria-pressed")).toBe("true");
+    expect(second.panel.tracker.rule?.mode).toBe("error");
+    expect(second.el.textContent).toContain("仍按原条件");
+    second.btn("presets").click();
+    button("apply").click();
+    await vi.waitFor(() => expect(second.panel.tracker.history.matched).toBe(2));
+    expect(second.panel.tracker.rule).toEqual(book().user[0].rule);
+    expect(second.scan.mock.calls[0][0].first).toBeNull();
+    expect(dialog()).toBeNull();
+  });
+
+  it("requires confirmation for edits, cancels on escape and leaves running alerts alone", async () => {
+    const existing = book().add("我的", { rule: { mode: "warn", pattern: "", word: false, caseSensitive: false }, scope: "all" });
+    const { btn, panel } = setup();
+    btn("start").click();
+    await vi.waitFor(() => expect(panel.tracker.enabled).toBe(true));
+    btn("presets").click();
+    button("update").click();
+    expect(document.activeElement).toBe(button("cancel"));
+    expect(button("apply").disabled).toBe(true);
+    dialog().dispatchEvent(new Event("cancel", { cancelable: true }));
+    expect(book().get(existing.id)).toEqual(existing);
+    button("rename").click();
+    dialog().querySelector<HTMLInputElement>("#ap-rename")!.value = "台架";
+    button("confirm").click();
+    expect(book().get(existing.id)?.name).toBe("台架");
+    button("update").click();
+    button("confirm").click();
+    await vi.waitFor(() => expect(book().get(existing.id)).toBeUndefined());
+    expect(book().user[0].rule.mode).toBe("error");
+    button("remove").click();
+    button("cancel").click();
+    expect(book().user).toHaveLength(1);
+    button("remove").click();
+    button("confirm").click();
+    expect(book().user).toHaveLength(0);
+    expect(panel.tracker.enabled).toBe(true);
+    panel.activate(false);
+    expect(dialog()).toBeNull();
+  });
+
+  it("rejects invalid drafts and cancels pending saves when the panel closes", async () => {
+    const { panel, validate, btn } = setup();
+    validate.mockRejectedValueOnce({ zh: "请修正条件" });
+    btn("presets").click();
+    name().value = "新条件";
+    button("add").click();
+    await vi.waitFor(() => expect(dialog().textContent).toContain("请修正条件"));
+    expect(name().value).toBe("新条件");
+    let finish!: () => void;
+    validate.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+    button("add").click();
+    expect(button("add").disabled).toBe(true);
+    panel.destroy();
+    finish();
+    await Promise.resolve();
+    expect(dialog()).toBeNull();
+    expect(localStorage.getItem(ALERT_PRESET_KEY)).toBeNull();
+  });
+
+  it("preserves damaged user storage while allowing built-in examples to be filled", () => {
+    localStorage.setItem(ALERT_PRESET_KEY, "broken");
+    const { btn, pattern, mode, scope } = setup();
+    btn("presets").click();
+    expect(button("add").disabled).toBe(true);
+    expect(dialog().textContent).toContain("仅可使用内置");
+    const list = dialog().querySelector("select")!;
+    list.value = "sample-bus";
+    list.dispatchEvent(new Event("change"));
+    button("fill").click();
+    expect(mode.value).toBe("regex");
+    expect(pattern.value).toContain("总线离线");
+    expect(scope.value).toBe("recent");
+    expect(localStorage.getItem(ALERT_PRESET_KEY)).toBe("broken");
   });
 });
