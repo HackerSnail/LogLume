@@ -22,7 +22,8 @@ const commitFiles = vi.fn<(root: string, id: string) => Promise<{ path: string; 
 const diffFile = vi.fn<(root: string, file: string, against: string) => Promise<GitDiffPreview>>();
 const init = vi.fn<(path: string) => Promise<void>>();
 const ask = vi.fn<(msg: string, opts?: unknown) => Promise<boolean>>();
-const mergeState = vi.fn<(root: string) => Promise<boolean>>();
+let mergeInfo: { subject: string; incoming: string[] } | undefined;
+let draftKey = "main";
 const remoteStatus = vi.fn<(root: string) => Promise<GitRemoteStatus>>();
 const branches = vi.fn<(root: string) => Promise<GitBranchInfo[]>>();
 const checkoutBranch = vi.fn<(root: string, name: string, force?: boolean) => Promise<string>>();
@@ -38,7 +39,7 @@ const resolveConflict = vi.fn<(root: string, path: string, side: string, confirm
 const fetchRemote = vi.fn<(root: string) => Promise<string>>();
 const pullRemote = vi.fn<(root: string) => Promise<{ status: string; message: string }>>();
 const pushRemote = vi.fn<(root: string, setUpstream?: boolean) => Promise<string>>();
-const mergeCommit = vi.fn<(root: string, msg: string) => Promise<string>>();
+const mergeCommit = vi.fn<(root: string, msg: string, revision: string) => Promise<string>>();
 const mergeAbort = vi.fn<(root: string) => Promise<void>>();
 const branchCreate = vi.fn<
   (root: string, name: string, startPoint?: string, checkout?: boolean) => Promise<string>
@@ -64,6 +65,7 @@ vi.mock("./ipc", () => ({
     const rows = await status(r);
     return {
       total: rows.length, rows, revision: "index", all_revision: "snapshot",
+      merge: mergeInfo, draft_key: draftKey,
       staged: rows.filter(c => c.staged).length,
       untracked: rows.filter(c => c.kind === "untracked").length,
       conflicts: rows.filter(c => c.kind === "conflicted").length,
@@ -74,7 +76,6 @@ vi.mock("./ipc", () => ({
   gitCommitFiles: (r: string, i: string) => commitFiles(r, i),
   gitDiffFile: (r: string, f: string, a: string) => diffFile(r, f, a),
   gitInit: (p: string) => init(p),
-  gitMergeState: (r: string) => mergeState(r),
   gitRemoteStatus: (r: string) => remoteStatus(r),
   gitBranches: (r: string) => branches(r),
   gitCheckoutBranch: (r: string, n: string, f?: boolean) => checkoutBranch(r, n, f),
@@ -90,7 +91,7 @@ vi.mock("./ipc", () => ({
   gitFetch: (r: string) => fetchRemote(r),
   gitPull: (r: string) => pullRemote(r),
   gitPush: (r: string, u?: boolean) => pushRemote(r, u),
-  gitMergeCommit: (r: string, m: string) => mergeCommit(r, m),
+  gitMergeCommit: (...args: Parameters<typeof mergeCommit>) => mergeCommit(...args),
   gitMergeAbort: (r: string) => mergeAbort(r),
   gitBranchCreate: (r: string, n: string, s?: string, c?: boolean) => branchCreate(r, n, s, c),
   gitRemotes: (r: string) => remotes(r),
@@ -177,7 +178,8 @@ beforeEach(() => {
   localStorage.clear();
   document.body.textContent = "";
   ask.mockResolvedValue(true);
-  mergeState.mockResolvedValue(false);
+  mergeInfo = undefined;
+  draftKey = "main";
   remoteStatus.mockResolvedValue({
     has_remote: true,
     remote: "origin",
@@ -893,11 +895,93 @@ describe("Git panel parity", () => {
     expect(resolveConflict).not.toHaveBeenCalled();
   });
 
+  it("keeps independent commit and merge drafts including deliberately cleared text", async () => {
+    probe.mockResolvedValue(repoInfo());
+    status.mockResolvedValue([change("item", "modified", true)]);
+    log.mockResolvedValue([]);
+    draftKey = "branch-a";
+    const { box, error } = mount();
+    await settle();
+    const ta = () => box.querySelector<HTMLTextAreaElement>(".git-commit-input")!;
+    const type = (text: string) => {
+      ta().value = text;
+      ta().dispatchEvent(new Event("input"));
+    };
+    const refresh = async (key: string) => {
+      draftKey = key;
+      box.querySelector<HTMLButtonElement>('[aria-label="刷新状态"]')!.click();
+      await settle();
+    };
+    type("a draft");
+    await refresh("branch-b");
+    expect(ta().value).toBe("");
+    type("b draft");
+    await refresh("branch-a");
+    expect(ta().value).toBe("a draft");
+    mergeInfo = { subject: "Merge topic", incoming: ["a12345678", "abcd12345"] };
+    await refresh("both");
+    expect(ta().value).toBe("Merge topic");
+    expect(box.querySelector(".git-merge-source")!.textContent).toContain("a1234567 等 2 个提交");
+    expect(box.querySelector(".git-merge-hint")!.textContent).toContain("暂存区（1 项）");
+    type("");
+    await refresh("both");
+    expect(ta().value).toBe("");
+    type("合并\n\n保留说明");
+    await refresh("another");
+    expect(ta().value).toBe("Merge topic");
+    await refresh("both");
+    expect(ta().value).toBe("合并\n\n保留说明");
+    ta().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, isComposing: true }));
+    expect(mergeCommit).not.toHaveBeenCalled();
+    mergeCommit.mockRejectedValueOnce(new FakeIpcError("changed", "git_changed"));
+    const submit = () => ta().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true }));
+    submit();
+    await settle();
+    expect(error).toHaveBeenCalledOnce();
+    expect(ta().value).toBe("合并\n\n保留说明");
+    submit();
+    await settle();
+    expect(mergeCommit).toHaveBeenLastCalledWith("/repo/", "合并\n\n保留说明", "index");
+    expect(ta().value).toBe("Merge topic");
+    mergeInfo = undefined;
+    await refresh("branch-b");
+    expect(ta().value).toBe("b draft");
+  });
+
+  it("does not abort a replaced merge panel or lose the draft on cancellation", async () => {
+    probe.mockResolvedValue(repoInfo());
+    status.mockResolvedValue([change("item", "conflicted")]);
+    log.mockResolvedValue([]);
+    draftKey = "abort-test";
+    mergeInfo = { subject: "Merge topic", incoming: ["abcd12345"] };
+    const { box } = mount();
+    await settle();
+    const msg = box.querySelector<HTMLTextAreaElement>(".git-commit-input")!;
+    msg.value = "custom";
+    msg.dispatchEvent(new Event("input"));
+    const abort = box.querySelector<HTMLButtonElement>(".git-merge-bar .git-btn:last-child")!;
+    ask.mockResolvedValueOnce(false);
+    abort.click();
+    await settle();
+    expect(msg.value).toBe("custom");
+    expect(msg.readOnly).toBe(false);
+    expect(ask.mock.calls[0][0]).toContain("已跟踪文件");
+    let answer!: (ok: boolean) => void;
+    ask.mockImplementationOnce(() => new Promise(resolve => { answer = resolve; }));
+    abort.click();
+    expect(msg.readOnly).toBe(true);
+    box.remove();
+    answer(true);
+    await settle();
+    expect(mergeAbort).not.toHaveBeenCalled();
+  });
+
   it("switches the commit form for a merge in progress", async () => {
     probe.mockResolvedValue(repoInfo());
     status.mockResolvedValue([change("a.log", "conflicted")]);
     log.mockResolvedValue([commit("abcdef0123456", "first")]);
-    mergeState.mockResolvedValue(true);
+    mergeInfo = { subject: "Merge local/other", incoming: ["123456789abcdef"] };
+    draftKey = "merge-local";
     mergeCommit.mockResolvedValue("merge01");
 
     const { box, toast } = mount();
@@ -922,7 +1006,7 @@ describe("Git panel parity", () => {
     expect(submit?.disabled).toBe(false);
     submit?.click();
     await settle();
-    expect(mergeCommit).toHaveBeenCalledWith("/repo/", "Merge origin/main");
+    expect(mergeCommit).toHaveBeenCalledWith("/repo/", "Merge local/other", "index");
     expect(toast).toHaveBeenCalledWith("已提交合并 merge01");
   });
 

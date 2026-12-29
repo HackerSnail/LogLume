@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-29 — 按分支和合并来源保留提交草稿，提交前复核合并父提交及暂存内容
+
+**Files:** `app/frontend/src/{gitpanel,gitpanel.test,ipc}.ts`、`styles.css`、`app/src-tauri/src/{commands,gitinfo,gitinfo/changes,gitinfo/merge}.rs`、`README.md`、`docs/features.md`。
+**Why:** 解决一次冲突就会刷新并丢失合并说明，本地合并还会默认写成 Merge remote。按仓库、分支、分离 HEAD 或合并父提交组合保留会话草稿，复用 Git 提供的标题并显示来源和暂存数量。合并提交转到后台，保留多个来源的顺序，写入前复核索引和来源，避免把旧索引写回磁盘。
+**验证:** `cargo test --locked -p lumelog-app --lib gitinfo::` 55 通过。`npm --prefix app/frontend test -- src/gitpanel.test.ts src/inspector-git.test.ts src/ipc.test.ts src/menu-contract.test.ts` 73 通过，`vitest run --maxWorkers=3 --minWorkers=1` 887 通过，`npm --prefix app/frontend run build` 通过。`cargo test --locked --workspace` 865 通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings` 通过。Windows WebView2 临时仓库刷新、切换文件并连续解决 7 处冲突后中文多行草稿保持一致。另行暂存后旧提交被拒绝，刷新后通过 Ctrl+Enter 提交。Git 核对两个父提交、索引树及多行说明一致，保留磁盘后续修改和未跟踪文件。
+
 ## 2026-12-29 — 从 Git 预览打开冲突位置，核对未保存编辑并暂存手工合并结果
 
 **Files:** `app/frontend/src/{main,gitpanel,gitpanel.test,ipc}.ts`、`styles.css`、`app/src-tauri/src/{commands,lib,gitinfo,gitinfo/paths,gitinfo/paths/conflicts,gitinfo/paths/markers,gitinfo/conflict_tests}.rs`、`README.md`、`docs/features.md`。

@@ -28,7 +28,6 @@ import {
   gitLog,
   gitMergeAbort,
   gitMergeCommit,
-  gitMergeState,
   gitProbe,
   gitPull,
   gitPush,
@@ -181,7 +180,7 @@ export function remoteUrlError(url: string): string | null {
 /** Fold state (true = collapsed) survives refresh and tab switches, like
  *  NoteLume's `nl-git-fold.<key>` localStorage entries. */
 const fold = { changes: readFold("changes"), graph: readFold("graph") };
-/** Commit drafts keyed by repo root; cleared only on a successful commit. */
+/** Session-only drafts for a branch, detached commit or set of merge parents. */
 const drafts = new Map<string, string>();
 let token = 0;
 
@@ -363,13 +362,11 @@ export function mountGitPanel(box: HTMLElement, path: string, hooks: GitPanelHoo
     const root = info.root ?? path;
     let changes: GitChanges;
     let commits: GitCommit[];
-    let merging: boolean;
     let rs: GitRemoteStatus;
     try {
-      [changes, commits, merging, rs] = await Promise.all([
+      [changes, commits, rs] = await Promise.all([
         gitStatus(root),
         gitLog(root, 30),
-        gitMergeState(root),
         gitRemoteStatus(root),
       ]);
     } catch (err) {
@@ -382,7 +379,7 @@ export function mountGitPanel(box: HTMLElement, path: string, hooks: GitPanelHoo
     remote = rs;
     lastCommits = commits;
     buildHead(info, changes.total);
-    renderBody(root, info, changes, commits, merging);
+    renderBody(root, info, changes, commits);
     syncCommit?.();
   }
 
@@ -669,16 +666,12 @@ export function mountGitPanel(box: HTMLElement, path: string, hooks: GitPanelHoo
     info: GitInfo,
     changes: GitChanges,
     commits: GitCommit[],
-    merging: boolean,
   ): void {
-    const conflicts = changes.conflicts;
     const body = el("div", "git-body");
     if (info.relative_path) body.append(currentFile(root, info, info.relative_path));
-    // NoteLume swaps the commit form for a merge bar while MERGE_HEAD exists,
-    // so a resolved merge is committed with its second parent intact.
-    body.append(
-      merging ? buildMergeBar(root, conflicts) : buildCommitBox(root, info, changes),
-    );
+    body.append(changes.merge
+      ? buildMergeBar(root, changes, changes.merge)
+      : buildCommitBox(root, info, changes));
     body.append(buildChanges(root, changes));
     body.append(buildGraph(root, commits, info.branch ?? ""));
     body.append(buildSync(root, changes.total));
@@ -765,7 +758,7 @@ export function mountGitPanel(box: HTMLElement, path: string, hooks: GitPanelHoo
     msg.rows = 1;
     msg.placeholder = "提交信息";
     msg.setAttribute("aria-label", "提交信息");
-    msg.value = drafts.get(root) ?? "";
+    msg.value = drafts.get(changes.draft_key) ?? "";
 
     const submit = el("button", "git-btn git-btn-primary git-commit-btn");
     const label = el("span");
@@ -798,8 +791,8 @@ export function mountGitPanel(box: HTMLElement, path: string, hooks: GitPanelHoo
     scope.onchange = sync;
 
     msg.addEventListener("input", () => {
-      if (msg.value) drafts.set(root, msg.value);
-      else drafts.delete(root);
+      if (msg.value) drafts.set(changes.draft_key, msg.value);
+      else drafts.delete(changes.draft_key);
       sync();
     });
 
@@ -826,7 +819,7 @@ export function mountGitPanel(box: HTMLElement, path: string, hooks: GitPanelHoo
         }
         const revision = selection === "staged" ? changes.revision : changes.all_revision;
         const hash = await gitCommitChanges(root, message, selection, revision, name || undefined, email || undefined);
-        if (drafts.get(root) === msg.value) drafts.delete(root);
+        if (drafts.get(changes.draft_key) === msg.value) drafts.delete(changes.draft_key);
         hooks.toast(`已提交 ${hash}`);
         await load();
       } catch (err) {
@@ -875,7 +868,9 @@ export function mountGitPanel(box: HTMLElement, path: string, hooks: GitPanelHoo
   }
 
   // ---- merge bar ----------------------------------------------------------
-  function buildMergeBar(root: string, conflicts: number): HTMLElement {
+  function buildMergeBar(root: string, changes: GitChanges, merge: NonNullable<GitChanges["merge"]>): HTMLElement {
+    const { conflicts, draft_key: key } = changes;
+    const omitted = changes.total > changes.rows.length;
     const sec = el("div", "git-sec git-merge-bar");
     const head = el("div", "git-merge-head");
     const title = el("span", "git-merge-title");
@@ -884,15 +879,21 @@ export function mountGitPanel(box: HTMLElement, path: string, hooks: GitPanelHoo
         ? `合并进行中 · ${conflicts} 处冲突待解决`
         : "合并进行中 · 冲突已全部解决";
     const hint = el("span", "git-merge-hint");
-    hint.textContent =
-      conflicts > 0 ? "点击文件对比两侧，或手工合并后保存并标记为已解决" : "可以提交合并";
-    head.append(title, hint);
+    hint.textContent = omitted ? "有未列出的路径，请在 Git 客户端核对后提交"
+      : conflicts > 0 ? "点击文件对比两侧，或手工合并后保存并标记为已解决"
+      : `仅提交暂存区（${changes.staged} 项），未暂存的修改保留在磁盘`;
+    const sources = el("span", "git-merge-source");
+    sources.textContent = `合并来源 ${merge.incoming[0]?.slice(0, 8) ?? ""}` +
+      (merge.incoming.length > 1 ? ` 等 ${merge.incoming.length} 个提交` : "");
+    sources.title = merge.incoming.join("\n");
+    head.append(title, sources, hint);
 
     const row = el("div", "git-commit-row");
     const msg = el("textarea", "git-commit-input");
     msg.rows = 1;
     msg.setAttribute("aria-label", "合并提交信息");
-    msg.value = `Merge ${remote?.upstream ?? remote?.remote ?? "remote"}`;
+    msg.value = drafts.get(key) ?? merge.subject;
+    msg.placeholder = "合并提交信息";
     const submit = el("button", "git-btn git-btn-primary");
     submit.append(icon("i-check"));
     const submitLabel = el("span");
@@ -907,37 +908,56 @@ export function mountGitPanel(box: HTMLElement, path: string, hooks: GitPanelHoo
     abort.title = "中止合并并回到合并前的 HEAD";
 
     const sync = (): void => {
-      submit.disabled = busy || conflicts > 0 || msg.value.trim() === "";
+      submit.disabled = busy || omitted || conflicts > 0 || msg.value.trim() === "";
       abort.disabled = busy;
       msg.readOnly = busy;
       msg.style.height = "auto";
       msg.style.height = `${Math.min(msg.scrollHeight + 2, 120)}px`;
     };
     syncCommit = sync;
-    msg.addEventListener("input", sync);
+    msg.addEventListener("input", () => {
+      if (msg.value === merge.subject) drafts.delete(key);
+      else drafts.set(key, msg.value);
+      sync();
+    });
 
-    const commit = async (): Promise<void> => {
-      if (submit.disabled) return;
+    const finish = async (cancel: boolean): Promise<void> => {
+      if (busy || stale() || !sec.isConnected || (!cancel && submit.disabled)) return;
       const message = msg.value.trim();
-      if (!message) return;
-      await runAction(async () => `已提交合并 ${await gitMergeCommit(root, message)}`, "已提交合并");
+      if (!cancel && !message) return;
+      busy = true;
+      sync();
+      try {
+        if (cancel) {
+          const go = await ask(
+            "中止合并会硬重置到 HEAD，丢弃暂存内容、手工解决结果和已跟踪文件上的其他修改。确定中止？",
+            { title: "中止合并", kind: "warning", okLabel: "中止合并", cancelLabel: "取消" },
+          );
+          if (!go || stale() || !sec.isConnected) return;
+          await gitMergeAbort(root);
+          hooks.toast("已中止合并");
+        } else {
+          const id = await gitMergeCommit(root, message, changes.revision);
+          hooks.toast(`已提交合并 ${id}`);
+        }
+        if (drafts.get(key) === msg.value) drafts.delete(key);
+        await load();
+      } catch (err) {
+        hooks.error(err);
+        if (errCode(err) === "git_changed") await load();
+      } finally {
+        busy = false;
+        syncCommit?.();
+      }
     };
     msg.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+      if (!e.isComposing && e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
         e.preventDefault();
-        void commit();
+        void finish(false);
       }
     });
-    submit.addEventListener("click", () => void commit());
-    const abortMerge = async (): Promise<void> => {
-      if (busy) return;
-      const go = await ask(
-        "中止合并会丢弃本次合并引入的改动，回到合并前的 HEAD。确定中止？",
-        { title: "中止合并", kind: "warning", okLabel: "中止合并", cancelLabel: "取消" },
-      );
-      if (go) void runAction(() => gitMergeAbort(root), "已中止合并");
-    };
-    abort.addEventListener("click", () => void abortMerge());
+    submit.addEventListener("click", () => void finish(false));
+    abort.addEventListener("click", () => void finish(true));
     sec.addEventListener("contextmenu", (e) => {
       if ((e.target as Element | null)?.closest("textarea, input")) return;
       e.preventDefault();
@@ -945,13 +965,13 @@ export function mountGitPanel(box: HTMLElement, path: string, hooks: GitPanelHoo
       const rows: CtxRow[] = [
         {
           label: "提交合并",
-          disabled: conflicts > 0 || msg.value.trim() === "",
-          run: () => void commit(),
+          disabled: submit.disabled,
+          run: () => void finish(false),
         },
         "sep",
         { label: "复制合并提示", run: () => copy(title.textContent ?? "", "提示") },
         "sep",
-        { label: "中止合并", danger: true, run: () => void abortMerge() },
+        { label: "中止合并", disabled: abort.disabled, danger: true, run: () => void finish(true) },
       ];
       showContextMenu(e.clientX, e.clientY, rows, "合并");
     });

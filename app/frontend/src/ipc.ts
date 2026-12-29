@@ -1922,6 +1922,8 @@ export interface GitChanges {
   untracked: number;
   revision: string;
   all_revision: string;
+  draft_key: string;
+  merge?: { subject: string; incoming: string[] };
   rows: GitFileChange[];
 }
 
@@ -2172,9 +2174,9 @@ export function gitMergeState(root: string): Promise<boolean> {
   return call<boolean>("git_merge_state", { root });
 }
 
-/** Commit a resolved merge (HEAD + MERGE_HEAD parents). */
-export function gitMergeCommit(root: string, message: string): Promise<string> {
-  return call<string>("git_merge_commit", { root, message });
+/** Commit the reviewed index and the parents in MERGE_HEAD order. */
+export function gitMergeCommit(root: string, message: string, revision: string): Promise<string> {
+  return call<string>("git_merge_commit", { root, message, revision });
 }
 
 /** Abort a conflicted merge (hard reset to HEAD; UI confirms). */

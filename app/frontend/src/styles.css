@@ -2451,8 +2451,16 @@ html[data-tauri-platform="mac"] .win-btns {
   color: color-mix(in srgb, #d53f8c 60%, var(--fg));
   font-weight: 600;
 }
+.git-merge-source,
 .git-merge-hint {
   color: var(--muted);
+}
+.git-merge-source {
+  overflow-wrap: anywhere;
+}
+.git-merge-hint {
+  flex-basis: 100%;
+  text-wrap: pretty;
 }
 .git-merge-bar .git-commit-row {
   flex-wrap: wrap;

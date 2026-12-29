@@ -401,6 +401,8 @@ pub struct GitCommitFile {
 }
 
 mod changes;
+mod merge;
+pub use merge::git_merge_commit;
 #[cfg(test)]
 mod path_tests;
 #[cfg(test)]
@@ -1095,7 +1097,7 @@ pub struct GitPullResult {
 }
 
 fn clear_merge_state(repo: &Repository) {
-    for f in ["MERGE_HEAD", "MERGE_MSG", "MERGE_MODE"] {
+    for f in ["MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "AUTO_MERGE"] {
         let _ = std::fs::remove_file(repo.path().join(f));
     }
 }
@@ -1412,70 +1414,6 @@ pub fn git_revert_commit(root: &Path, id: &str) -> Result<String, String> {
 pub fn git_merge_state(root: &Path) -> Result<bool, String> {
     let repo = open_repo(root)?;
     Ok(repo.state() == RepositoryState::Merge)
-}
-
-/// Finish a conflicted merge: index → tree, commit with HEAD + MERGE_HEAD as
-/// parents. Refuses while any conflict stage remains.
-pub fn git_merge_commit(root: &Path, message: &str) -> Result<String, String> {
-    let repo = open_repo(root)?;
-    if repo.state() != RepositoryState::Merge {
-        return Err("[git]当前不在合并状态，没有可提交的合并".to_string());
-    }
-    let message = message.trim();
-    if message.is_empty() {
-        return Err("[git]提交信息不能为空".to_string());
-    }
-    let mut index = repo
-        .index()
-        .map_err(|e| format!("[git]读取索引失败：{e}"))?;
-    if index.has_conflicts() {
-        return Err(format!(
-            "[git_conflict]仍有 {} 处冲突未解决，不能提交合并",
-            collect_conflicts(&index).len()
-        ));
-    }
-    let tree_oid = index
-        .write_tree()
-        .map_err(|e| format!("[git]写入合并树失败：{e}"))?;
-    index.write().map_err(|e| format!("[git]写索引失败：{e}"))?;
-    let tree = repo
-        .find_tree(tree_oid)
-        .map_err(|e| format!("[git]读取合并树失败：{e}"))?;
-    let head_commit = repo
-        .head()
-        .map_err(|e| format!("[git]读取 HEAD 失败：{e}"))?
-        .peel_to_commit()
-        .map_err(|e| format!("[git]读取 HEAD 失败：{e}"))?;
-    let merge_head = std::fs::read_to_string(repo.path().join("MERGE_HEAD"))
-        .map_err(|_| "[git]缺少 MERGE_HEAD，合并状态已丢失".to_string())?;
-    let merge_oid = git2::Oid::from_str(merge_head.trim())
-        .map_err(|e| format!("[git]MERGE_HEAD 无效：{e}"))?;
-    let merge_commit = repo
-        .find_commit(merge_oid)
-        .map_err(|e| format!("[git]读取被合并提交失败：{e}"))?;
-    let (name, email) = resolve_identity(
-        None,
-        repo_config_identity(&repo).map(|i| (i.name, i.email)),
-    )
-    .map_err(|e| format!("[git_identity]{e}"))?;
-    let sig = Signature::now(&name, &email).map_err(|e| format!("[git]身份无效：{e}"))?;
-    let oid = repo
-        .commit(
-            Some("HEAD"),
-            &sig,
-            &sig,
-            message,
-            &tree,
-            &[&head_commit, &merge_commit],
-        )
-        .map_err(|e| format!("[git]提交合并失败：{e}"))?;
-    clear_merge_state(&repo);
-    Ok(repo
-        .find_commit(oid)
-        .ok()
-        .and_then(|c| c.as_object().short_id().ok())
-        .and_then(|b| b.as_str().map(String::from))
-        .unwrap_or_else(|| oid.to_string()))
 }
 
 /// Abort a merge: hard-reset to HEAD and drop the merge state files.
@@ -2076,13 +2014,18 @@ mod tests {
         // Second merge → commit refuses while unresolved, then resolves via
         // "theirs" (用远端) and commits with two parents.
         merge(&repo);
-        let err = git_merge_commit(dir, "merge side").unwrap_err();
+        let conflicted = git_status(dir).unwrap();
+        let err = git_merge_commit(dir, "merge side", &conflicted.revision).unwrap_err();
         assert!(err.starts_with("[git_conflict]"), "err was: {err}");
         let plan = git_conflict_plan(dir, "a.log", "theirs").unwrap();
         git_resolve_conflict(dir, "a.log", "theirs", true, &plan.revision).unwrap();
         assert_eq!(read_text(&file), "side\n");
         assert!(git_conflicts(dir).unwrap().is_empty());
-        let hash = git_merge_commit(dir, "merge side").unwrap();
+        let resolved = git_status(dir).unwrap();
+        assert_eq!(resolved.draft_key, conflicted.draft_key);
+        assert_eq!(resolved.merge.as_ref().unwrap().incoming.len(), 1);
+        assert!(git_merge_commit(dir, "stale", &conflicted.revision).unwrap_err().starts_with("[git_changed]"));
+        let hash = git_merge_commit(dir, "merge side", &resolved.revision).unwrap();
         assert!(!hash.is_empty());
         assert!(!git_merge_state(dir).unwrap());
         assert_eq!(git_log(dir, 10).unwrap()[0].parents.len(), 2);

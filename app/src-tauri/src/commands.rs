@@ -3008,8 +3008,12 @@ pub async fn git_merge_state(root: String) -> Result<bool, IpcError> {
 
 /// Commit a resolved merge (HEAD + MERGE_HEAD parents).
 #[tauri::command]
-pub fn git_merge_commit(root: String, message: String) -> Result<String, IpcError> {
-    crate::gitinfo::git_merge_commit(Path::new(&root), &message).map_err(git_err)
+pub async fn git_merge_commit(
+    root: String,
+    message: String,
+    revision: String,
+) -> Result<String, IpcError> {
+    git_file_task(move || crate::gitinfo::git_merge_commit(Path::new(&root), &message, &revision)).await
 }
 
 /// Abort a conflicted merge (hard reset to HEAD) — UI-confirmed.

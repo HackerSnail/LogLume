@@ -23,6 +23,15 @@ pub struct GitChanges {
     pub rows: Vec<GitFileStatus>,
     pub revision: String,
     pub all_revision: String,
+    pub draft_key: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub merge: Option<super::merge::GitMergeInfo>,
+}
+
+pub(super) struct Snapshot {
+    pub revision: String,
+    pub draft_key: String,
+    pub sources: Vec<git2::Oid>,
 }
 
 fn kind(s: Status, staged: bool) -> Option<&'static str> {
@@ -51,34 +60,50 @@ fn kind(s: Status, staged: bool) -> Option<&'static str> {
 // Compare the index entries that would actually be committed. Ignore stat
 // cache updates and include the HEAD reference for branch switches.
 pub(super) fn revision(repo: &git2::Repository, index: &git2::Index) -> Result<String, String> {
+    Ok(snapshot(repo, index)?.revision)
+}
+
+pub(super) fn snapshot(repo: &git2::Repository, index: &git2::Index) -> Result<Snapshot, String> {
     let mut stamp = DefaultHasher::new();
+    let sources = super::merge::sources(repo)?;
+    repo.path().hash(&mut stamp);
     std::mem::discriminant(&repo.state()).hash(&mut stamp);
-    if repo.state() == git2::RepositoryState::Merge {
-        git2::Oid::hash_file(git2::ObjectType::Blob, repo.path().join("MERGE_HEAD"))
-            .map_err(|e| format!("[git]读取合并来源失败：{e}"))?
-            .hash(&mut stamp);
-    }
+    sources.hash(&mut stamp);
     let head = repo.find_reference("HEAD").map_err(|e| e.to_string())?;
     head.symbolic_target_bytes().hash(&mut stamp);
-    match repo.head() {
-        Ok(h) => h.target().hash(&mut stamp),
-        Err(e) if e.code() == git2::ErrorCode::UnbornBranch => (),
+    let head_oid = match repo.head() {
+        Ok(h) => h.target(),
+        Err(e) if e.code() == git2::ErrorCode::UnbornBranch => None,
         Err(e) => return Err(e.to_string()),
+    };
+    // Ordinary drafts follow the branch. A detached checkout or a merge
+    // belongs to specific parent commits, even when the branch name matches.
+    if !sources.is_empty() || head.symbolic_target_bytes().is_none() {
+        head_oid.hash(&mut stamp);
     }
+    let draft_key = format!("{:016x}", stamp.finish());
+    head_oid.hash(&mut stamp);
     for entry in index.iter() {
         entry.path.hash(&mut stamp);
         entry.mode.hash(&mut stamp);
         entry.id.hash(&mut stamp);
         (entry.flags & 0x3000).hash(&mut stamp);
     }
-    Ok(format!("{:016x}", stamp.finish()))
+    Ok(Snapshot {
+        revision: format!("{:016x}", stamp.finish()),
+        draft_key,
+        sources,
+    })
 }
 
 pub fn git_status(root: &Path) -> Result<GitChanges, String> {
     let repo = open_repo(root)?;
     let stages = repo.index().map_err(|e| e.to_string())?;
+    let snapshot = snapshot(&repo, &stages)?;
     let mut out = GitChanges {
-        revision: revision(&repo, &stages)?,
+        revision: snapshot.revision,
+        draft_key: snapshot.draft_key,
+        merge: super::merge::describe(&repo, &snapshot.sources),
         ..GitChanges::default()
     };
     let mut opts = git2::StatusOptions::new();
