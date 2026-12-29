@@ -300,7 +300,103 @@ fn missing_inputs_are_errors_unless_wait_is_requested_and_unavailable_inputs_nev
     assert_eq!(events.len(), 2);
     assert_eq!(events[0]["event"], "waiting");
     assert_eq!(events[1]["waiting"], true);
+    assert!(events[1]["next_line"].is_null());
     assert!(run(tmp.path(), &["--wait", "--idle-ms", "80"], 1).is_empty());
+}
+
+#[test]
+fn explicit_start_is_applied_on_first_read_even_after_waiting() {
+    let tmp = tempfile::tempdir().unwrap();
+    for (id, start) in [["--tail", "1"], ["--from-line", "3"], ["--tail", "0"]]
+        .iter()
+        .enumerate()
+    {
+        let path = tmp.path().join(format!("delayed-{id}.log"));
+        let mut live = Live::open(
+            &path,
+            &["--wait", start[0], start[1], "--check", "--max", "1"],
+        );
+        live.event("waiting");
+        let prepared = tmp.path().join("incoming.log");
+        fs::write(&prepared, b"ERROR old\nERROR second\nERROR current").unwrap();
+        fs::rename(prepared, &path).unwrap();
+        assert_eq!(live.event("ready")["first_line"], 3);
+        OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(b"\r\n")
+            .unwrap();
+        let hit = live.event("match");
+        assert_eq!(hit["line"], 3);
+        assert_eq!(hit["text"], "ERROR current");
+        let totals = live.finish("max", 3);
+        assert_eq!(totals["scanned"], 1);
+        assert_eq!(totals["next_line"], 4);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn tail_skips_historical_errors_when_an_existing_file_is_temporarily_locked() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("locked.log");
+    fs::write(&path, "ERROR earlier\nOK\nOK\n").unwrap();
+    let guard = OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&path)
+        .unwrap();
+    let mut live = Live::open(&path, &["--wait", "--tail", "1", "--check", "--max", "1"]);
+    live.event("waiting");
+    drop(guard);
+    assert_eq!(live.event("ready")["first_line"], 3);
+    OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap()
+        .write_all(b"ERROR new\n")
+        .unwrap();
+    assert_eq!(live.event("match")["line"], 4);
+    assert_eq!(live.finish("max", 3)["scanned"], 2);
+}
+
+#[test]
+fn from_line_round_trips_an_unprocessed_range_and_resets_after_rotation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("resume.log");
+    fs::write(&path, "OK\nERROR old\nOK\nERROR future\n").unwrap();
+    let out = run(&path, &["--once", "--max", "1"], 0);
+    assert_eq!(out[2]["next_line"], 3);
+    let next = out[2]["next_line"].to_string();
+    let out = run(&path, &["--once", "--from-line", &next], 0);
+    assert_eq!(out[0]["first_line"], 3);
+    assert_eq!(out[1]["line"], 4);
+    assert_eq!(out[2]["scanned"], 2);
+    assert_eq!(out[2]["next_line"], 5);
+    assert_eq!(out[2]["pending"], false);
+    let mut live = Live::open(&path, &["--from-line", "6", "--max", "2"]);
+    assert_eq!(live.event("ready")["first_line"], 6);
+    OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap()
+        .write_all(b"ERROR ignored\nERROR actual\n")
+        .unwrap();
+    assert_eq!(live.event("match")["line"], 6);
+    fs::rename(&path, tmp.path().join("archived")).unwrap();
+    live.event("waiting");
+    let new = tmp.path().join("replacement");
+    fs::write(&new, b"ERROR replacement\n").unwrap();
+    fs::rename(new, &path).unwrap();
+    let rotation = live.event("rotation");
+    assert_eq!(rotation["first_line"], 1);
+    assert_eq!(live.event("match")["line"], 1);
+    let totals = live.finish("max", 0);
+    assert_eq!(totals["generation"], 2);
+    assert_eq!(totals["next_line"], 2);
+    assert_eq!(totals["scanned"], 2);
 }
 
 #[test]
@@ -322,6 +418,11 @@ fn invalid_options_fail_before_opening_the_source() {
         &["--pattern", "a", "--pattern", "b"],
         &["--max", "0"],
         &["--tail", "-1"],
+        &["--from-line", "0"],
+        &["--from-line", "all"],
+        &["--from-line", "1", "--tail", "2"],
+        &["--from-line", "1", "--all"],
+        &["--from-line", "1", "--from-line", "1"],
         &["--all", "--tail", "1"],
         &["--interval-ms", "1"],
         &["--interval-ms", "60001"],

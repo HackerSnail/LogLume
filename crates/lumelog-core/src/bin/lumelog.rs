@@ -11,7 +11,7 @@
 //! lumelog diff   --file PATH --against PATH [--head N] [--out PATH] [--check]
 //! lumelog fields --file PATH [--input auto|jsonl|logfmt|text|regex] [--pattern RE] [--field KEY]... [--out PATH]
 //! lumelog issues --file PATH [--min-level warn|error|fatal] [--group message|exact|fold] [--top N]
-//! lumelog watch  --file PATH [--tail N | --all] [--pattern STR | --min-level warn|error|fatal]
+//! lumelog watch  --file PATH [--tail N | --from-line N | --all] [--pattern STR | --min-level warn|error|fatal]
 //! lumelog table  --file PATH [--where 2:ge:10] [--sort 2] [--head N] [--out PATH]
 //! lumelog save   --file PATH [--encoding LABEL] [--eol LF|CRLF] [--out PATH]   (new text on stdin)
 //! ```
@@ -77,9 +77,10 @@ const USAGE: &str = "usage: lumelog <open|search|filter|diff|fields|issues|watch
               JSONL groups by frequency and final counts. Default top 50, --top 0 for counts only.\n\
               Message ignores leading timestamps. Fold also merges varying sequence, request and timing fields.\n\
        watch  [--encoding LABEL] [--pattern STR [--regex] [--ignore-case] [--word] | --min-level warn|error|fatal]\n\
-              [--tail N | --all] [--max N] [--check] [--once | --wait] [--interval-ms N] [--idle-ms N] [--timeout-ms N]\n\
+              [--tail N | --from-line N | --all] [--max N] [--check] [--once | --wait] [--interval-ms N] [--idle-ms N] [--timeout-ms N]\n\
               Follow new complete lines, default level error. JSONL ready, match, rotation and status events.\n\
               --once scans existing records including an unfinished last line. --wait also retries an absent input.\n\
+              --from-line is inclusive (1-based). Explicit ranges apply on first read. A rotation starts at line 1.\n\
               --interval-ms defaults to 500. --max stops at N matches. --check exits 3 if matches were found.\n\
        table  [--encoding LABEL] [--delimiter auto|comma|tab|semicolon|pipe|CHAR] [--skip N] [--no-header]\n\
               [--where COLUMN:OP:VALUE]... [--ignore-case] [--sort COLUMN [--desc] [--text-sort]]\n\

@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-30 — 监控脚本解锁后遵守显式起点，支持按原始行号分批检查
+
+**Files:** `crates/lumelog-core/src/bin/{lumelog,lumelog/watch}.rs`、`crates/lumelog-core/tests/cli_watch.rs`、`docs/log-watch.md`、`README.md`。
+**Why:** `--wait --tail N` 遇到文件被独占或尚未创建会在首次可读时从第一行开始，导致旧故障误报。区分默认范围与显式指定的范围。增加 `--from-line N`、汇总 `next_line`，支持固定存档分批检查。旧路径轮转后仍从首行检查，未指定范围的等待行为保持不变。补充中英文说明和提醒提取英文入口。
+**验证:** `cargo test --locked -p lumelog-core --test cli_watch tail_skips_historical_errors` 修复前第 1 行与预期第 3 行不符，修复后 `cargo test --locked -p lumelog-core --test cli_watch` 17 通过。`cargo test --locked --workspace` 979 通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings` 通过。`cargo build --locked --release -p lumelog-core --bin lumelog` 通过，Windows 独占锁释放后只查第 3 行且退出码 0。UTF-8 BOM、UTF-16 和 GBK 各 7074 行，按每批 509 条命中分 5 次执行，各还原 2358 条命中且顺序准确。
+
 ## 2026-12-30 — 从实时提醒勾选命中，提取完整原文和前后文并批量添加书签
 
 **Files:** `app/frontend/src/{alert-model,alert-model.test,alert-view,alert-view.test,bookmark-list,bookmark-model,bookmark-view,bookmark-view.test,bookmarks-store,bookmarks-store.test,ipc,main,marked-preview}.ts`、`bookmark-view.css`、`app/src-tauri/src/{monitor_alert,selection}.rs`、`crates/lumelog-core/Cargo.toml`、`crates/lumelog-core/src/doc/{mod,file,source,selection,selection/locate}.rs`、`README.md`、`docs/features.md`。

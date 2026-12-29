@@ -20,6 +20,7 @@ pub(super) const OPTIONS: &[&str] = &[
     "word",
     "min-level",
     "tail",
+    "from-line",
     "all",
     "once",
     "wait",
@@ -30,11 +31,19 @@ pub(super) const OPTIONS: &[&str] = &[
     "check",
 ];
 
+#[derive(Clone, Copy)]
+enum Start {
+    Default,
+    All,
+    Tail(u64),
+    FromLine(u64),
+}
+
 struct Options<'a> {
     path: &'a Path,
     encoding: Option<EncodingLabel>,
     rule: AlertRule,
-    tail: Option<u64>,
+    start: Start,
     once: bool,
     wait: bool,
     interval: Duration,
@@ -87,10 +96,17 @@ impl<'a> Options<'a> {
                 "--once cannot be combined with waiting or polling options",
             ));
         }
-        if args.has("tail") && args.has("all") {
-            return Err(usage("choose either --tail or --all"));
-        }
-        let tail = number(args, "tail", 0)?.or_else(|| (!once && !args.has("all")).then_some(0));
+        let start = match (
+            args.has("all"),
+            number(args, "tail", 0)?,
+            number(args, "from-line", 1)?,
+        ) {
+            (false, None, None) => Start::Default,
+            (true, None, None) => Start::All,
+            (false, Some(n), None) => Start::Tail(n),
+            (false, None, Some(n)) => Start::FromLine(n),
+            _ => return Err(usage("choose one of --tail, --from-line or --all")),
+        };
         let rule = if let Some(pattern) = args.get("pattern") {
             if args.has("min-level") {
                 return Err(usage("choose either --pattern or --min-level"));
@@ -124,7 +140,7 @@ impl<'a> Options<'a> {
             path,
             encoding,
             rule,
-            tail,
+            start,
             once,
             interval: Duration::from_millis(ms),
             idle: number(args, "idle-ms", 1)?.map(Duration::from_millis),
@@ -148,14 +164,6 @@ impl<'a> Options<'a> {
     }
 }
 
-fn records(doc: &DocFile) -> u64 {
-    if doc.size() <= doc.bom_len() as u64 {
-        0
-    } else {
-        doc.record_count() as u64
-    }
-}
-
 #[derive(Default)]
 struct Totals {
     scanned: u64,
@@ -171,17 +179,21 @@ struct Source {
 }
 
 impl Source {
-    fn open(options: &Options<'_>, generation: u64, existing: bool) -> Result<Self, CoreError> {
+    fn open(options: &Options<'_>, generation: u64, waited: bool) -> Result<Self, CoreError> {
         let doc = options.open()?;
-        let next = if existing {
-            match options.tail {
-                None => 1,
-                // Completing a pre-existing tail counts as new input.
-                Some(0) if !options.once => doc.line_count() as u64,
-                Some(n) => records(&doc).saturating_sub(n) + 1,
-            }
-        } else {
+        // Wait for the first readable snapshot before applying a requested
+        // range. A subsequent rotation always starts a new sequence.
+        let next = if generation > 1 {
             1
+        } else {
+            match options.start {
+                Start::Default if !options.once && !waited => doc.line_count() as u64,
+                Start::Default | Start::All => 1,
+                // Completing a pre-existing tail counts as new input.
+                Start::Tail(0) if !options.once => doc.line_count() as u64,
+                Start::Tail(n) => (doc.record_count() as u64).saturating_sub(n) + 1,
+                Start::FromLine(line) => line,
+            }
         };
         Ok(Self {
             doc,
@@ -192,7 +204,7 @@ impl Source {
 
     fn end(&self, once: bool) -> u64 {
         if once {
-            records(&self.doc)
+            self.doc.record_count() as u64
         } else {
             self.doc.line_count() as u64 - 1
         }
@@ -219,7 +231,7 @@ impl Watch {
 
     fn poll(&mut self, options: &Options<'_>) -> Result<Update, CoreError> {
         let Some(source) = self.source.as_mut() else {
-            self.source = Some(Source::open(options, 1, !self.waiting)?);
+            self.source = Some(Source::open(options, 1, self.waiting)?);
             return Ok(Update::Opened("ready"));
         };
         if !source.doc.tail_probe()?.changed()? && !self.waiting {
@@ -250,7 +262,7 @@ impl Watch {
             "{}",
             json!({
                 "event":event,"generation":src.generation,"encoding":src.doc.encoding().as_str(),
-                "first_line":src.next,"records":records(&src.doc),"size":src.doc.size(),
+                "first_line":src.next,"records":src.doc.record_count(),"size":src.doc.size(),
             })
         )?;
         out.flush()
@@ -353,7 +365,7 @@ impl Watch {
         let pending = self
             .source
             .as_ref()
-            .is_some_and(|s| s.next <= records(&s.doc));
+            .is_some_and(|s| s.next <= s.doc.record_count() as u64);
         let incomplete =
             reason == "timeout" && self.source.as_ref().is_some_and(|s| s.next <= s.end(false));
         writeln!(
@@ -361,6 +373,7 @@ impl Watch {
             "{}",
             json!({
                 "event":"summary","reason":reason,"generation":self.generation(),
+                "next_line":self.source.as_ref().map(|s| s.next),
                 "scanned":self.total.scanned,"matched":self.total.matched,
                 "skipped":self.total.skipped,"invalid":self.total.invalid,
                 "pending":pending,"waiting":self.waiting,"incomplete":incomplete
