@@ -1,4 +1,4 @@
-import type { AlertBatch, AlertHit, AlertRequest, AlertRule, QueryProgress } from "./ipc";
+import type { AlertBatch, AlertHit, AlertRequest, AlertRule, AlertProgress } from "./ipc";
 import { labels } from "./issuemodel";
 
 export const ALERT_LIMIT = 200;
@@ -12,7 +12,7 @@ interface PendingRule {
 export interface AlertHost {
   source(): AlertSource | undefined;
   validate(rule: AlertRule): Promise<void>;
-  scan(request: AlertRequest, progress: (p: QueryProgress) => void, signal: AbortSignal): Promise<AlertBatch | null>;
+  scan(request: AlertRequest, progress: (p: AlertProgress) => void, signal: AbortSignal): Promise<AlertBatch | null>;
   changed(): void;
 }
 
@@ -95,7 +95,7 @@ export class AlertTracker {
   validationError = "";
   error = "";
   note = "";
-  progress?: QueryProgress;
+  progress?: AlertProgress;
   private job?: AbortController;
   private queued = false;
   private closed = false;
@@ -246,8 +246,9 @@ export class AlertTracker {
     try {
       const result = await this.host.scan(request, p => {
         if (job !== this.job) return;
+        const waited = this.progress?.waiting;
         this.progress = p;
-        if (p.total >= 1024 * 1024) this.host.changed();
+        if (waited || p.waiting || p.total >= 1024 * 1024) this.host.changed();
       }, job.signal);
       if (job !== this.job) return;
       if (!result) throw new Error("扫描中断，请重试");

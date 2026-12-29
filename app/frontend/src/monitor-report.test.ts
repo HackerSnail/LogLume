@@ -48,6 +48,13 @@ describe("monitor summary", () => {
     expect(rows[0].changeOrigin).toBe(changes);
   });
 
+  it("separates waiting scans from active work when filtering", () => {
+    const rows = [row(1, { alerts: { ...alerts()!, scanning: true, waiting: true } }),
+      row(2, { alerts: { ...alerts()!, scanning: true } }), row(3)];
+    expect(monitorRows(rows, "排队中", "all", "tabs")).toEqual([rows[0]]);
+    expect(monitorRows(rows, "扫描中", "all", "tabs")).toEqual([rows[1]]);
+  });
+
   it("keeps rule values, backend diagnostics and source text out of the copied summary", () => {
     const r = row(1, { path: "@report\tdata.log", error: "bad regex 机密", alerts: alerts(hit(1)) });
     const table = summaryTsv([r]).split("\r\n");

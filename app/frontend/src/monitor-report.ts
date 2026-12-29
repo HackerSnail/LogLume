@@ -26,6 +26,7 @@ export interface MonitorEntry {
     skipped: number;
     invalid: boolean;
     scanning: boolean;
+    waiting?: boolean;
   };
   error?: string;
   restoring?: boolean;
@@ -66,7 +67,8 @@ export function monitorRows(entries: MonitorRow[], query: string, filter: Monito
   const terms = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
   const shown = entries.filter(row => {
     if (terms.length) {
-      const text = [row.path, row.encoding, row.condition, row.latest?.text, row.state, row.delta, row.problemText]
+      const text = [row.path, row.encoding, row.condition, row.latest?.text, row.state, row.delta, row.problemText,
+        row.alerts?.waiting ? "排队中" : row.alerts?.scanning ? "扫描中" : ""]
         .join(" ").toLowerCase();
       if (!terms.every(term => text.includes(term))) return false;
     }

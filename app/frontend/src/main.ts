@@ -5586,7 +5586,8 @@ function monitoredLogs(): MonitorEntry[] {
       encoding: ds.encoding, lines: indexed.get(id) ?? ds.totalLines, size: ds.size, modified: ds.mtime,
       indexing: indexing.has(id), incomplete: ds.partialIndex,
       alerts: t?.enabled && t.rule && h ? {
-        rule: t.rule, matched: h.matched, rows: h.rows, skipped: h.skipped, invalid: h.invalid, scanning: t.scanning,
+        rule: t.rule, matched: h.matched, rows: h.rows, skipped: h.skipped, invalid: h.invalid,
+        scanning: t.scanning, waiting: t.progress?.waiting,
       } : undefined,
       error: t?.error || panel?.bindingError || t?.validationError,
       restoring: t?.validating || (!!ds.alertPreset && !panel),

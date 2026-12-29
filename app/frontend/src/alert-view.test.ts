@@ -260,6 +260,29 @@ describe("preview updates while following a busy writer", () => {
     expect(status.textContent).toContain("命中 3 行");
   });
 
+  it("shows a waiting job immediately and clears the indicator when a short scan starts or stops", async () => {
+    const { panel, el, btn, scope, scan } = setup();
+    scope.value = "all";
+    let release!: (value: AlertBatch | null) => void;
+    scan.mockReset().mockImplementationOnce(() => new Promise(done => { release = done; }));
+    btn("start").click();
+    await vi.waitFor(() => expect(scan).toHaveBeenCalledOnce());
+    const [, progress, signal] = scan.mock.calls[0];
+    const tick = { requestId: 1, bytes: 0, written: 0, scanned: 0, total: 123 };
+    progress({ ...tick, waiting: true });
+    expect(panel.tracker.progress?.waiting).toBe(true);
+    expect(el.querySelector(".alert-summary")?.textContent).toContain("排队中");
+    expect(el.querySelector("progress")?.hidden).toBe(true);
+    progress({ ...tick, waiting: false });
+    expect(el.querySelector(".alert-summary")?.textContent).toContain("监控中");
+    btn("stop").click();
+    expect(signal.aborted).toBe(true);
+    progress({ ...tick, waiting: true });
+    release(null);
+    await Promise.resolve();
+    expect(el.querySelector(".alert-summary")?.textContent).toContain("已停止");
+  });
+
   it("evicts only changed rows and restores the oldest completed hit when a tail disappears", async () => {
     const { list, scan, source, panel, key, jump } = await active();
     const first = list.children[0];

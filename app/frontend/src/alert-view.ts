@@ -321,10 +321,11 @@ export class AlertPanel {
     }
     this.retry.hidden = !t.error || !t.enabled;
     for (const action of ["copy", "export", "latest"]) this.button(action).disabled = !rows.length;
-    const largeScan = t.scanning && (t.progress?.total ?? 0) >= 1024 * 1024;
+    const waiting = t.scanning && t.progress?.waiting;
+    const largeScan = t.scanning && !waiting && (t.progress?.total ?? 0) >= 1024 * 1024;
     this.button("clear").disabled = !(matched || skipped || invalid || largeScan);
     const preview = matched > rows.length ? ` · 显示最近 ${rows.length} 条` : "";
-    const label = t.enabled ? (largeScan ? "扫描中" : "监控中") : t.rule ? "已停止" : "未开启";
+    const label = t.enabled ? (waiting ? "排队中" : largeScan ? "扫描中" : "监控中") : t.rule ? "已停止" : "未开启";
     setText(this.summary, !t.rule ? "首次开启请选择范围" : `${label} · 命中 ${matched.toLocaleString()} 行${preview}`);
     const rule = t.rule;
     this.summary.title = rule ? `${modes[rule.mode]} ${rule.pattern} · 每行取首处匹配，按行号倒序显示` : "";

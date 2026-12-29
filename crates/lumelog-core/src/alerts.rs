@@ -96,6 +96,12 @@ impl AlertScan {
         })
     }
 
+    /// Indexed byte span, excluding the BOM. Scheduling uses the actual
+    /// suffix length, not the size of the underlying log.
+    pub fn span_bytes(&self) -> u64 {
+        self.end - self.start
+    }
+
     /// Return only verified rows from an inclusive range. A streaming
     /// consumer can advance by stats.scanned after publishing each batch
     /// and use line_count() - 1 as the last complete line of a live log.
@@ -147,7 +153,7 @@ impl AlertScan {
         mut progress: impl FnMut(u64, u64, AlertStats) -> bool,
     ) -> Result<Option<AlertStats>, CoreError> {
         let label = self.source.encoding();
-        let total = self.end - self.start;
+        let total = self.span_bytes();
         let mut stats = AlertStats {
             last_line: self.last,
             ..AlertStats::default()

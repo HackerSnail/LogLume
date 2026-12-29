@@ -2764,6 +2764,7 @@ dependencies = [
  "tauri-plugin-dialog",
  "tauri-plugin-single-instance",
  "tempfile",
+ "tokio",
  "toml 0.8.2",
  "toml_edit 0.20.2",
  "wasm-encoder",

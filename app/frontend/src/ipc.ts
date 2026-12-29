@@ -1955,7 +1955,9 @@ export function monitorAlertValidate(rule: AlertRule): Promise<void> {
   return call("monitor_alert_validate", { rule });
 }
 
-export function monitorAlertScan(request: AlertRequest, progress: (p: QueryProgress) => void,
+export interface AlertProgress extends QueryProgress { waiting?: boolean }
+
+export function monitorAlertScan(request: AlertRequest, progress: (p: AlertProgress) => void,
   signal: AbortSignal): Promise<AlertBatch | null> {
   return runWithProgress("monitor_alert_scan", { request }, progress, signal);
 }

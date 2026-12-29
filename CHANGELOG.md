@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-30 — 多日志提醒按读取量分开排队，为小批量实时追加保留处理能力
+
+**Files:** `Cargo.lock`、`app/src-tauri/{Cargo.toml,src/monitor_alert.rs}`、`crates/lumelog-core/src/alerts.rs`、`app/frontend/src/{ipc,main,alert-model,alert-view,alert-view.test,monitor-report,monitor-report.test,monitor-overview}.ts`、`docs/features.md`。
+**Why:** 批量恢复全文提醒时，避免大文件同时占用大量工作线程与内存。先获取已索引前缀，再按实际后缀大小分流。长扫描并发 2 份，短任务另有 4 个名额，排队时可取消，保持原始统计范围和先到先服务。界面区分排队和扫描状态。复用现有 Tokio 锁定版本。
+**验证:** `cargo test --locked -p lumelog-app --lib monitor_alert::` 7 通过，包括原始 1,000 行范围、追加 1,200 行、取消和顺序检查。`npm --prefix app/frontend test -- src/source-positions.test.ts src/listview.test.ts src/virtualscroll.test.ts src/monitor-report.test.ts src/monitor-overview.test.ts src/alert-presets.test.ts src/alert-model.test.ts src/alert-view.test.ts src/ipc-doc.test.ts src/monitor.test.ts src/monitor-poll.test.ts src/keymap.test.ts src/menu-contract.test.ts src/tabs.test.ts src/statusbar.test.ts src/listview-dom.test.ts src/recordview.test.ts src/navigation.test.ts src/session.test.ts` 223 通过，`vitest run --maxWorkers=3 --minWorkers=1` 1082 通过，`npm --prefix app/frontend run build` 通过。`cargo test --locked --workspace` 971 通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings` 通过。Windows WebView2 实测同时打开 8 份各 14,256,014 字节和 1 份小日志。观察到 2 份扫描、4 份排队，小日志追加约 212 毫秒后显示。停止 1 份、关闭 1 份并向排队日志追加 1,200 行，总计 1,208 次命中，0 异常。
+
 ## 2026-12-30 — 监控总览可按筛选范围勾选并批量暂停或恢复跟随
 
 **Files:** `app/frontend/src/{monitor-batch,monitor-overview,monitor-overview.test,main}.ts`、`monitor-batch.css`、`README.md`、`docs/features.md`。

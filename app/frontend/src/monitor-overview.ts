@@ -235,7 +235,7 @@ export class MonitorOverview {
       set(rule.children[0], row.condition);
       set(rule.children[1], coord(row) || (row.alerts ? "暂无命中" : row.encoding));
       set(count.children[0], row.alerts ? row.hits.toLocaleString() : "—");
-      set(count.children[1], row.alerts?.scanning ? "扫描中" : time.slice(11));
+      set(count.children[1], row.alerts?.waiting ? "排队中" : row.alerts?.scanning ? "扫描中" : time.slice(11));
       el.classList.toggle("mo-warning", !!row.problemText);
       el.classList.toggle("mo-delta", !!row.changes);
       el.classList.toggle("mo-hits", !!row.hits);
