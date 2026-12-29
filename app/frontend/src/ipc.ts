@@ -1946,9 +1946,14 @@ export function gitCommitFiles(root: string, id: string): Promise<GitCommitFile[
   return call<GitCommitFile[]>("git_commit_files", { root, id });
 }
 
-/** Unified diff for one repo-relative file; `against` = "HEAD" or a commit id. */
-export function gitDiffFile(root: string, file: string, against: string): Promise<string> {
-  return call<string>("git_diff_file", { root, file, against });
+export interface GitDiffPreview {
+  patch: string;
+  notice: string | null;
+}
+
+/** Bounded diff for one repo-relative file against HEAD or a commit's first parent. */
+export function gitDiffFile(root: string, file: string, against: string): Promise<GitDiffPreview> {
+  return call<GitDiffPreview>("git_diff_file", { root, file, against });
 }
 
 /** `git init` in the directory containing `path` (UI confirms first). */

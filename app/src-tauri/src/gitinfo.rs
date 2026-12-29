@@ -425,91 +425,8 @@ pub fn git_log(root: &Path, limit: usize) -> Result<Vec<GitCommitInfo>, String> 
     Ok(out)
 }
 
-/// One file's unified diff. `against="HEAD"` compares the worktree (untracked
-/// included) with HEAD; a commit id compares that commit with its first parent.
-pub fn git_diff_file(root: &Path, rel: &str, against: &str) -> Result<String, String> {
-    let repo = Repository::discover(root).map_err(|e| format!("未找到 Git 仓库：{e}"))?;
-    let workdir = repo
-        .workdir()
-        .ok_or_else(|| "仓库没有工作区".to_string())?
-        .to_path_buf();
-
-    // New/untracked file: git2's tree→workdir diff omits untracked entries,
-    // so synthesize "vs empty tree" from the bytes on disk.
-    if (against.eq_ignore_ascii_case("head") || against.is_empty())
-        && !head_has_path(&repo, rel)
-    {
-        let abs = workdir.join(rel);
-        let bytes = std::fs::read(&abs).map_err(|e| format!("读取失败：{e}"))?;
-        return Ok(synthesize_added_patch(rel, &bytes));
-    }
-
-    let mut opts = git2::DiffOptions::new();
-    opts.pathspec(rel)
-        .include_untracked(true)
-        .recurse_untracked_dirs(true);
-    let diff = if against.eq_ignore_ascii_case("head") || against.is_empty() {
-        let head_tree = repo
-            .head()
-            .ok()
-            .and_then(|h| h.peel_to_tree().ok());
-        repo.diff_tree_to_workdir_with_index(head_tree.as_ref(), Some(&mut opts))
-            .map_err(|e| e.to_string())?
-    } else {
-        let oid = git2::Oid::from_str(against).map_err(|e| e.to_string())?;
-        let commit = repo.find_commit(oid).map_err(|e| e.to_string())?;
-        let tree = commit.tree().map_err(|e| e.to_string())?;
-        let parent_tree = commit.parents().next().and_then(|p| p.tree().ok());
-        repo.diff_tree_to_tree(parent_tree.as_ref(), Some(&tree), Some(&mut opts))
-            .map_err(|e| e.to_string())?
-    };
-    Ok(render_patch(&diff))
-}
-
-fn head_has_path(repo: &Repository, path: &str) -> bool {
-    match repo.head().ok().and_then(|h| h.peel_to_tree().ok()) {
-        Some(tree) => tree.get_path(Path::new(path)).is_ok(),
-        None => false,
-    }
-}
-
-fn render_patch(diff: &git2::Diff) -> String {
-    let mut buf = String::new();
-    let _ = diff.print(git2::DiffFormat::Patch, |_delta, _hunk, line| {
-        use git2::DiffLineType::*;
-        let content = std::str::from_utf8(line.content()).unwrap_or("");
-        match line.origin_value() {
-            Context | Addition | Deletion | ContextEOFNL | AddEOFNL | DeleteEOFNL => {
-                buf.push(line.origin());
-                buf.push_str(content);
-            }
-            _ => buf.push_str(content),
-        }
-        true
-    });
-    buf
-}
-
-fn synthesize_added_patch(path: &str, bytes: &[u8]) -> String {
-    let text = String::from_utf8_lossy(bytes);
-    let mut out = String::new();
-    out.push_str(&format!("diff --git a/{p} b/{p}\n", p = path));
-    out.push_str("--- /dev/null\n");
-    out.push_str(&format!("+++ b/{p}\n", p = path));
-    let lines: Vec<&str> = text.split('\n').collect();
-    let n = if lines.last() == Some(&"") {
-        lines.len() - 1
-    } else {
-        lines.len()
-    };
-    out.push_str(&format!("@@ -0,0 +1,{n} @@\n"));
-    for l in lines.iter().take(n) {
-        out.push('+');
-        out.push_str(l);
-        out.push('\n');
-    }
-    out
-}
+mod preview;
+pub use preview::{git_diff_file, GitDiffPreview};
 
 /// Files touched by a commit (vs its first parent), for the detail preview.
 pub fn git_commit_files(root: &Path, id: &str) -> Result<Vec<GitCommitFile>, String> {
@@ -517,7 +434,11 @@ pub fn git_commit_files(root: &Path, id: &str) -> Result<Vec<GitCommitFile>, Str
     let oid = git2::Oid::from_str(id).map_err(|e| e.to_string())?;
     let commit = repo.find_commit(oid).map_err(|e| e.to_string())?;
     let tree = commit.tree().map_err(|e| e.to_string())?;
-    let parent_tree = commit.parents().next().and_then(|p| p.tree().ok());
+    let parent_tree = if commit.parent_count() > 0 {
+        Some(commit.parent(0).and_then(|p| p.tree()).map_err(|e| e.to_string())?)
+    } else {
+        None
+    };
     let diff = repo
         .diff_tree_to_tree(parent_tree.as_ref(), Some(&tree), None)
         .map_err(|e| e.to_string())?;
@@ -1874,7 +1795,7 @@ mod tests {
         assert_eq!(st[0].kind, "modified");
         assert!(!st[0].staged);
         let diff = git_diff_file(dir, "a.log", "HEAD").unwrap();
-        assert!(diff.contains("+two"), "diff was: {diff}");
+        assert!(diff.patch.contains("+two"), "diff was: {diff:?}");
 
         // Commit-all again; a no-change commit is rejected.
         git_stage_all_and_commit(dir, "第二提交", Some("测试者"), Some("t@t")).unwrap();

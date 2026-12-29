@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   GitBranchInfo,
   GitCommit,
+  GitDiffPreview,
   GitFileChange,
   GitInfo,
   GitRemoteStatus,
@@ -16,7 +17,7 @@ const status = vi.fn<(root: string) => Promise<GitFileChange[]>>();
 const log = vi.fn<(root: string, limit: number) => Promise<GitCommit[]>>();
 const commitAll = vi.fn<(root: string, msg: string, name?: string, email?: string) => Promise<string>>();
 const commitFiles = vi.fn<(root: string, id: string) => Promise<{ path: string; kind: string }[]>>();
-const diffFile = vi.fn<(root: string, file: string, against: string) => Promise<string>>();
+const diffFile = vi.fn<(root: string, file: string, against: string) => Promise<GitDiffPreview>>();
 const init = vi.fn<(path: string) => Promise<void>>();
 const ask = vi.fn<(msg: string, opts?: unknown) => Promise<boolean>>();
 const mergeState = vi.fn<(root: string) => Promise<boolean>>();
@@ -213,7 +214,7 @@ describe("Git panel parity", () => {
     probe.mockResolvedValue(repoInfo());
     status.mockResolvedValue([change("a.log", "modified"), change("b.log", "untracked", true), change("c.log", "conflicted")]);
     log.mockResolvedValue([commit("abcdef0123456", "first"), commit("0123456789abc", "second", ["abcdef0123456"])]);
-    diffFile.mockResolvedValue("--- a/a.log\n+++ b/a.log\n@@ -1 +1 @@\n-old\n+new");
+    diffFile.mockResolvedValue({ patch: "--- a/a.log\n+++ b/a.log\n@@ -1 +1 @@\n-old\n+new", notice: null });
 
     const { box } = mount();
     await settle();
@@ -254,6 +255,73 @@ describe("Git panel parity", () => {
     const keys = [...diff.querySelectorAll(".git-detail-k")].map((n) => n.textContent);
     expect(keys).toEqual(["提交", "摘要", "作者", "时间", "变更文件"]);
     expect(diff.querySelectorAll(".git-commit-file")).toHaveLength(1);
+  });
+
+  it("previews the selected commit and returns to its file page using cached details", async () => {
+    probe.mockResolvedValue(repoInfo());
+    status.mockResolvedValue([]);
+    const id = "abcdef0123456789012345678901234567890123";
+    log.mockResolvedValue([commit(id, "historical")]);
+    commitFiles.mockResolvedValue(Array.from({ length: 61 }, (_, i) => ({ path: "file" + i, kind: "D" })));
+    diffFile.mockResolvedValue({ patch: "diff --git file60\n@@ -1 +1 @@\n---text\n+++text\n", notice: "已截断" });
+    const { box } = mount();
+    await settle();
+    box.querySelector<HTMLElement>(".git-commit")!.click();
+    await settle();
+    expect(box.querySelectorAll(".git-commit-file")).toHaveLength(60);
+    box.querySelector<HTMLButtonElement>(".git-commit-files .git-btn:last-child")!.click();
+    const file = box.querySelector<HTMLButtonElement>(".git-commit-file")!;
+    file.click();
+    await settle();
+    expect(diffFile).toHaveBeenCalledWith("/repo/", "file60", id);
+    expect(box.querySelector(".git-diff-del")!.textContent).toBe("---text");
+    expect(box.querySelector(".git-diff-add")!.textContent).toBe("+++text");
+    expect(box.querySelector(".git-preview-notice")!.textContent).toBe("已截断");
+    box.querySelector<HTMLButtonElement>(".git-preview-tools button")!.click();
+    expect(document.activeElement).toBe(file);
+    expect(box.querySelectorAll(".git-commit-file")).toHaveLength(1);
+    expect(commitFiles).toHaveBeenCalledTimes(1);
+  });
+
+  it("cannot reopen a dismissed preview or overwrite a more recent selection", async () => {
+    probe.mockResolvedValue(repoInfo());
+    status.mockResolvedValue([change("a", "modified"), change("b", "untracked")]);
+    log.mockResolvedValue([]);
+    let first!: (d: GitDiffPreview) => void, second!: (d: GitDiffPreview) => void;
+    diffFile.mockImplementationOnce(() => new Promise(resolve => { first = resolve; }))
+      .mockImplementationOnce(() => new Promise(resolve => { second = resolve; }));
+    const { box, error } = mount();
+    await settle();
+    const [a, b] = box.querySelectorAll<HTMLElement>(".git-item");
+    a.click();
+    b.click();
+    first({ patch: "stale", notice: null });
+    await settle();
+    expect(box.querySelector(".git-diff-title")!.textContent).toContain("b");
+    expect(box.textContent).not.toContain("stale");
+    box.querySelector<HTMLButtonElement>(".git-diff-close")!.click();
+    second({ patch: "outdated", notice: null });
+    await settle();
+    expect(box.querySelector<HTMLElement>(".git-diff")!.hidden).toBe(true);
+    expect(box.textContent).not.toContain("outdated");
+    expect(error).not.toHaveBeenCalled();
+  });
+
+  it("offers retry and explains omitted files without claiming no changes", async () => {
+    probe.mockResolvedValue(repoInfo());
+    status.mockResolvedValue([change("big.log", "untracked")]);
+    log.mockResolvedValue([]);
+    diffFile.mockRejectedValueOnce(new Error("读取错误")).mockResolvedValueOnce({ patch: "", notice: "超过 4 MiB" });
+    const { box } = mount();
+    await settle();
+    box.querySelector<HTMLElement>(".git-item")!.click();
+    await settle();
+    expect(box.textContent).toContain("读取错误");
+    box.querySelector<HTMLButtonElement>(".git-preview-tools button")!.click();
+    await settle();
+    expect(box.textContent).toContain("超过 4 MiB");
+    expect(box.textContent).not.toContain("无差异");
+    expect(box.querySelector(".git-preview-tools button")).toBeNull();
   });
 
   it("right-click a change row: one shared menu, danger discard still confirms", async () => {

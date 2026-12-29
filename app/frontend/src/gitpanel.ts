@@ -282,6 +282,7 @@ export function mountGitPanel(box: HTMLElement, path: string, hooks: GitPanelHoo
   void load();
 
   async function load(): Promise<void> {
+    closeDiff();
     let info: GitInfo;
     try {
       info = await gitProbe(path);
@@ -1428,6 +1429,12 @@ export function mountGitPanel(box: HTMLElement, path: string, hooks: GitPanelHoo
   function buildDiffBox(): HTMLElement {
     const wrap = el("div", "git-diff");
     wrap.hidden = true;
+    wrap.addEventListener("keydown", e => {
+      if (e.key === "Escape" && !e.isComposing) {
+        e.stopPropagation();
+        closeDiff();
+      }
+    });
     const head = el("div", "git-diff-head");
     diffTitle = el("span", "git-diff-title");
     const close = el("button", "git-diff-close");
@@ -1455,17 +1462,31 @@ export function mountGitPanel(box: HTMLElement, path: string, hooks: GitPanelHoo
     diffTitle.title = title;
     diffContent.textContent = "";
     diffContent.append(node);
+    diffBox.scrollIntoView?.({ block: "start" });
     return seq;
+  }
+
+  /** The loading row can fit at the bottom while all of the real content
+   * ends up below the fold. Follow it only while its header is still visible. */
+  function revealPreview(): void {
+    const pane = diffBox?.closest(".insp-body");
+    if (!pane || !diffBox) return;
+    const top = diffBox.getBoundingClientRect().top;
+    const viewport = pane.getBoundingClientRect();
+    if (top >= viewport.top - 1 && top < viewport.bottom) diffBox.scrollIntoView({ block: "start" });
   }
 
   /** `+` add / `-` delete / `@@` hunk / file header / context, one div per line. */
   function paintDiff(text: string): HTMLElement {
     if (!text.trim()) return emptyInline("无差异");
     const pre = el("pre", "git-diff-pre");
-    for (const ln of text.split("\n")) {
+    pre.tabIndex = 0;
+    pre.setAttribute("aria-label", "差异预览");
+    let inHunk = false;
+    for (const ln of text.replace(/\n$/, "").split("\n")) {
       let cls = "git-diff-ctx";
-      if (ln.startsWith("+++") || ln.startsWith("---")) cls = "git-diff-file";
-      else if (ln.startsWith("@@")) cls = "git-diff-hunk";
+      if (ln.startsWith("@@")) { cls = "git-diff-hunk"; inHunk = true; }
+      else if (!inHunk) cls = "git-diff-file";
       else if (ln.startsWith("+")) cls = "git-diff-add";
       else if (ln.startsWith("-")) cls = "git-diff-del";
       const d = el("div", cls);
@@ -1480,13 +1501,39 @@ export function mountGitPanel(box: HTMLElement, path: string, hooks: GitPanelHoo
     file: string,
     against: string,
     title: string,
+    back?: () => void,
   ): Promise<void> {
+    const preview = el("div", "git-preview");
+    const tools = el("div", "git-preview-tools");
+    const content = el("div");
+    const action = (label: string, run: () => void): void => {
+      const button = el("button", "git-btn");
+      button.textContent = label;
+      button.onclick = run;
+      tools.append(button);
+    };
+    if (back) action("‹ 返回提交", back);
+    content.append(emptyInline("读取差异中…"));
+    preview.append(tools, content);
+    const seq = openDiff(title, preview);
+    const active = () => seq === diffSeq && !stale() && preview.isConnected;
     try {
       const diff = await gitDiffFile(root, file, against);
-      if (stale()) return;
-      openDiff(title, paintDiff(diff));
+      if (!active()) return;
+      content.replaceChildren();
+      if (diff.notice) {
+        const note = el("div", "git-preview-notice");
+        note.textContent = diff.notice;
+        content.append(note);
+      }
+      if (diff.patch) action("复制预览", () => copy(diff.patch, "差异预览"));
+      if (diff.patch || !diff.notice) content.append(paintDiff(diff.patch));
     } catch (err) {
-      hooks.error(err);
+      if (!active()) return;
+      content.replaceChildren(emptyInline("读取差异失败，" + errText(err)));
+      action("重试", () => void showDiff(root, file, against, title, back));
+    } finally {
+      if (active()) revealPreview();
     }
   }
 
@@ -1509,30 +1556,58 @@ export function mountGitPanel(box: HTMLElement, path: string, hooks: GitPanelHoo
       metaRow("时间", fmtTime(c.time)),
     );
     const seq = openDiff(`提交 ${c.id_short}`, detail);
+    const fileList = el("div", "git-detail-row");
+    const label = el("span", "git-detail-k");
+    label.textContent = "变更文件";
+    const values = el("span", "git-detail-v git-commit-files");
+    values.append(emptyInline("读取中…"));
+    fileList.append(label, values);
+    detail.append(fileList);
+    const active = () => !stale() && seq === diffSeq && detail.isConnected;
     let files: GitCommitFile[];
     try {
       files = await gitCommitFiles(root, c.id);
-    } catch {
-      return; // NoteLume silently omits the file list when it can't be read.
+    } catch (err) {
+      if (active()) {
+        values.replaceChildren(emptyInline("读取失败，" + errText(err)));
+        revealPreview();
+      }
+      return;
     }
-    if (stale() || seq !== diffSeq || !diffBox?.isConnected || diffBox.hidden) return;
-    if (!files || files.length === 0) return;
-
-    const values = el("span", "git-detail-v git-commit-files");
-    for (const f of files) {
-      const row = el("div", "git-item git-commit-file");
-      row.title = f.path;
-      const badge = el("span", `git-badge git-badge-${f.kind.toLowerCase()}`);
-      badge.textContent = f.kind;
-      const pathEl = el("span", "git-path");
-      pathEl.textContent = f.path;
-      row.append(badge, pathEl);
-      values.append(row);
-    }
-    const row = el("div", "git-detail-row");
-    const k = el("span", "git-detail-k");
-    k.textContent = "变更文件";
-    row.append(k, values);
-    detail.append(row);
+    if (!active()) return;
+    const pageSize = 60;
+    const renderPage = (offset: number): void => {
+      values.replaceChildren();
+      if (!files.length) values.append(emptyInline("本次提交没有文件变更"));
+      if (files.length > pageSize) {
+        const nav = el("div", "git-preview-tools");
+        const move = (label: string, next: number) => {
+          const b = el("button", "git-btn");
+          b.textContent = label;
+          b.disabled = next < 0 || next >= files.length;
+          b.onclick = () => renderPage(next);
+          return b;
+        };
+        nav.append(move("上一页", offset - pageSize),
+          `${offset / pageSize + 1} / ${Math.ceil(files.length / pageSize)}`, move("下一页", offset + pageSize));
+        values.append(nav);
+      }
+      for (const f of files.slice(offset, offset + pageSize)) {
+        const row = el("button", "git-item git-commit-file");
+        row.title = "查看本次提交的差异 · " + f.path;
+        const badge = el("span", `git-badge git-badge-${f.kind.toLowerCase()}`);
+        badge.textContent = f.kind;
+        const pathEl = el("span", "git-path");
+        pathEl.textContent = f.path;
+        row.append(badge, pathEl);
+        row.onclick = () => void showDiff(root, f.path, c.id, c.id_short + " · " + f.path, () => {
+          openDiff("提交 " + c.id_short, detail);
+          row.focus();
+        });
+        values.append(row);
+      }
+    };
+    renderPage(0);
+    revealPreview();
   }
 }

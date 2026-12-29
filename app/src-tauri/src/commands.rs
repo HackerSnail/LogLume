@@ -2708,21 +2708,29 @@ pub fn git_log(
 
 /// Files touched by one commit (vs its first parent).
 #[tauri::command]
-pub fn git_commit_files(
+pub async fn git_commit_files(
     root: String,
     id: String,
 ) -> Result<Vec<crate::gitinfo::GitCommitFile>, IpcError> {
-    crate::gitinfo::git_commit_files(Path::new(&root), &id).map_err(git_err)
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::gitinfo::git_commit_files(Path::new(&root), &id).map_err(git_err)
+    })
+    .await
+    .map_err(|_| git_err("提交文件列表读取未完成".into()))?
 }
 
-/// Unified diff for one repo-relative file; `against` = "HEAD" or a commit id.
+/// Bounded preview of a worktree or historical change, off the UI thread.
 #[tauri::command]
-pub fn git_diff_file(
+pub async fn git_diff_file(
     root: String,
     file: String,
     against: String,
-) -> Result<String, IpcError> {
-    crate::gitinfo::git_diff_file(Path::new(&root), &file, &against).map_err(git_err)
+) -> Result<crate::gitinfo::GitDiffPreview, IpcError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::gitinfo::git_diff_file(Path::new(&root), &file, &against).map_err(git_err)
+    })
+    .await
+    .map_err(|_| git_err("差异预览任务未完成".into()))?
 }
 
 /// `git init` in the directory containing `path` (user-confirmed in the UI).

@@ -57,6 +57,7 @@ VS Code 功能全，但启动和内存开销大，打开 GB 级日志容易把�
 * **检索与导出**：行过滤与高亮、时序筛选、目录级「在文件中查找」、替换预览、筛选片段导出、CSV / TSV 分隔表格视图。
 * **编辑体验**：CodeMirror 6 语法高亮（数十种语言）、正则查找替换、行操作与格式化、书签、宏录制与自定义快捷键、命令面板（`Ctrl+Shift+P`）。
 * **Git 与扩展能力**：Git 状态 / 提交 / 分支 / 远端 / 冲突面板、QuickJS 逐行脚本、WASM 解析插件。
+  在右侧「文档信息 → Git」点变更文件可预览相对 HEAD 的差异。点提交再点文件，可核对这次提交与第一父提交的差异，返回时保留文件列表页码。「复制预览」只复制预览中的补丁文本。二进制内容及超过 4 MiB 的版本会跳过，预览最多 4,000 行或 512 KiB，遇到超过 32 KiB 的行时提前停止。
 * **文档查看与恢复**：xlsx / docx / pdf 查看、崩溃恢复、外部修改监听、会话恢复、`.log` 文件关联与单实例启动。
 * **AI 助手（可选）**：默认关闭，要在设置里显式启用并填写自有接口与 Key 才会联网。Key 明文保存在本机 `config.toml`，不随仓库分发。
   解释选中行、归纳错误和总结查询时，先在本机准备样例，再打开可编辑的发送预览。可核对目标主机、模型、系统指令和附带的历史，删改正文或取消。普通对话仍按 Enter 直接发送。文件片段最多 200 行，本轮含提示和补充要求最多 40000 个 UTF-16 码元。
@@ -356,6 +357,7 @@ The full feature list is in [docs/features.md](docs/features.md), design notes i
 * **Search and export**: line filtering and highlighting, time-range filtering, directory-level Find in Files, replace preview, filtered-snippet export, and CSV / TSV delimited table views.
 * **Editing**: CodeMirror 6 highlighting for dozens of languages, regex find & replace, line operations and formatters, bookmarks, macro recording with custom shortcuts, and a command palette (`Ctrl+Shift+P`).
 * **Git and extensions**: Git status / commit / branch / remote / conflict panels, QuickJS per-line scripts, and WASM parser plugins.
+  Click a changed file in the Git inspector to preview its diff against HEAD. Select a commit and a file to compare it with the first parent, then return to the same file page. Copy Preview copies the displayed patch text. The preview skips binary content and versions over 4 MiB. It stops at 4,000 lines, 512 KiB or a line over 32 KiB.
 * **Viewers and recovery**: xlsx / docx / pdf viewing, crash recovery, external-change monitoring, session restore, `.log` file association and single-instance launch.
 * **Optional AI assistant**: off by default. It reaches the network only after you enable it in settings and supply your own endpoint and key. The key is stored in plain text in the local `config.toml` and is never shipped with the repo.
   Selection, error and query actions prepare a sample locally. Review the host, model, system prompt and included history, edit the message or cancel before sending. Ordinary chat still sends on Enter. File excerpts are limited to 200 lines and each new scenario request to 40,000 UTF-16 code units including instructions and notes.

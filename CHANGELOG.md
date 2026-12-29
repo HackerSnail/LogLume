@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-29 — 限制 Git 大日志预览开销，并直接查看历史提交中的单文件差异
+
+**Files:** `app/src-tauri/src/{commands,gitinfo,gitinfo/preview}.rs`、`app/frontend/src/{ipc,gitpanel,gitpanel.test}.ts`、`styles.css`、`README.md`、`docs/features.md`。
+**Why:** 预览未跟踪日志会整份读入内存，历史文件列表没有查看入口，较早的异步响应还能覆盖最近的选择。改为后台按单一路径和精确提交取差异，限制版本和预览大小，明确提示二进制、长行、截断或编码问题。历史文件分页，支持查看、返回与复制，异步完成时展示正文。窄栏内同步按钮换行。
+**验证:** `cargo test --locked -p lumelog-app --lib gitinfo::preview` 5 通过，`cargo test --locked --workspace` 827 通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings` 通过。`npm --prefix app/frontend test -- src/gitpanel.test.ts` 17 通过，`vitest run --maxWorkers=3 --minWorkers=1` 792 通过，`npm --prefix app/frontend run build` 通过。Windows WebView2 实测 5 GiB 未跟踪文件、5000 行截断、二进制、中文括号文件名与历史返回。检查模拟剪贴板内容，190–440 px 五档侧栏均无整体横向溢出。
+
 ## 2026-12-29 — 桌面 DBC 结构检查、冲突位图和关联定义导航
 
 **Files:** `app/src-tauri/src/{state,lib,dbc_browser,dbc_browser/checks}.rs`、`app/frontend/src/{dbc-browser,dbc-browser.test,dbc-detail,dbc-model}.ts`、`dbc-browser.css`、`README.md`、`docs/features.md`。

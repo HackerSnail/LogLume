@@ -2088,8 +2088,35 @@ html[data-tauri-platform="mac"] .win-btns {
   min-width: 0;
 }
 .git-commit-file {
-  cursor: default;
-  padding: 0;
+  width: 100%;
+  min-width: 0;
+  padding: 0 2px;
+  color: var(--fg);
+  background: none;
+  text-align: left;
+  font-size: 12px;
+}
+.git-commit-file .git-badge-a { background: #248454; }
+.git-commit-file .git-badge-d { background: #bb4545; }
+.git-commit-file .git-badge-m { background: #a56d19; }
+.git-preview-tools:not(:empty) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.git-preview-notice {
+  padding: 6px 8px;
+  color: var(--fg);
+  font-size: 12px;
+  line-height: 1.5;
+  background: color-mix(in srgb, var(--accent) 9%, transparent);
+}
+.git-panel .git-list[hidden] {
+  display: none;
 }
 .git-empty {
   padding: 6px 4px;
@@ -2270,13 +2297,14 @@ html[data-tauri-platform="mac"] .win-btns {
 }
 .git-sync-line {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 5px 8px;
   min-width: 0;
   padding: 2px 4px;
 }
 .git-sync-target {
-  flex: 1 1 auto;
+  flex: 1 1 72px;
   min-width: 0;
   overflow: hidden;
   color: var(--fg);
@@ -2295,7 +2323,9 @@ html[data-tauri-platform="mac"] .win-btns {
   color: var(--accent);
 }
 .git-sync-state {
-  flex: none;
+  min-width: 0;
+  max-width: 100%;
+  flex-wrap: wrap;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -2320,13 +2350,20 @@ html[data-tauri-platform="mac"] .win-btns {
   font-weight: 600;
 }
 .git-sync-actions {
-  flex: none;
-  display: inline-flex;
+  flex: 1 1 100%;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 4px;
 }
+.git-sync-actions:has(:nth-child(4)) {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
 .git-sync-btn {
+  justify-content: center;
+  min-width: 0;
   height: 20px;
-  padding: 1px 6px;
+  padding: 1px 4px;
   font-size: 11px;
 }
 .fif-box {
