@@ -1857,6 +1857,11 @@ export function docReload(
   return call<DocInfo>("doc_reload", { docId, onProgress: ch, encoding: encoding ?? null });
 }
 
+/** Discard the saved baseline only after the complete reload was accepted. */
+export function docReloadFinish(docId: number, revision: number, applied: boolean): Promise<void> {
+  return call("doc_reload_finish", { docId, revision, applied });
+}
+
 /** Current watcher health (degradation can appear when a new dir fails). */
 export function watchStatus(): Promise<WatchStatus> {
   return call<WatchStatus>("watch_status", {});

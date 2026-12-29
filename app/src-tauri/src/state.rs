@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use lumelog_can::dbc::{Database, MessageLines};
 use lumelog_core::doc::{DocFile, ReadSnapshot};
+use lumelog_core::encoding::EncodingLabel;
 
 /// Cheap checks run under the document lock. Finish the optional content
 /// comparison outside it, then discard a result superseded by a save or reload.
@@ -28,9 +29,22 @@ pub struct DbcCatalog {
     pub checks: std::sync::OnceLock<Vec<lumelog_can::dbc::check::Issue>>,
 }
 
+struct Registered {
+    live: Arc<Mutex<DocFile>>,
+    // A replacement is provisional until its last IPC chunk reaches the
+    // editor. Closing the tab drops both handles, even if the page vanishes.
+    reload: Option<Reload>,
+}
+
+struct Reload {
+    revision: u64,
+    encoding: EncodingLabel,
+    previous: Box<DocFile>,
+}
+
 #[derive(Default)]
 pub struct AppDocs {
-    docs: Mutex<HashMap<u64, Arc<Mutex<DocFile>>>>,
+    docs: Mutex<HashMap<u64, Registered>>,
     next_doc_id: AtomicU64,
     cancels: Mutex<HashMap<u64, Arc<AtomicBool>>>,
     next_req_id: AtomicU64,
@@ -51,12 +65,12 @@ impl AppDocs {
         self.docs
             .lock()
             .unwrap()
-            .insert(id, Arc::new(Mutex::new(doc)));
+            .insert(id, Registered { live: Arc::new(Mutex::new(doc)), reload: None });
         id
     }
 
     pub fn get(&self, id: u64) -> Option<Arc<Mutex<DocFile>>> {
-        self.docs.lock().unwrap().get(&id).cloned()
+        self.docs.lock().unwrap().get(&id).map(|entry| entry.live.clone())
     }
 
     pub fn ids(&self) -> Vec<u64> {
@@ -67,7 +81,8 @@ impl AppDocs {
     /// away here, so the `DocFile` (file handle + line index + LRU cache) is
     /// released — repeated open/close no longer leaks documents.
     pub fn remove(&self, id: u64) -> bool {
-        self.docs.lock().unwrap().remove(&id).is_some()
+        let removed = self.docs.lock().unwrap().remove(&id);
+        removed.is_some()
     }
 
     /// The watch registry maps OS notifications back to the exact path we
@@ -81,7 +96,7 @@ impl AppDocs {
             .lock()
             .unwrap()
             .iter()
-            .map(|(id, arc)| (*id, arc.clone()))
+            .map(|(id, entry)| (*id, entry.live.clone()))
             .collect();
         docs.into_iter()
             .filter_map(|(id, arc)| {
@@ -105,21 +120,54 @@ impl AppDocs {
             .collect()
     }
 
-    /// Replace a document's `DocFile` in place, keeping its id and `Arc` so any
-    /// in-flight reader (`DocLines`/export) immediately sees the fresh file.
-    /// Refuse stale reloads if a concurrent save or retarget won the race.
-    pub fn replace(&self, id: u64, expected_revision: u64, doc: DocFile) -> bool {
-        match self.get(id) {
-            Some(arc) => {
-                let mut current = arc.lock().unwrap_or_else(|p| p.into_inner());
-                if current.revision() != expected_revision {
-                    return false;
-                }
-                *current = doc;
-                true
-            }
-            None => false,
+    /// Existing readers keep the same Arc. Check the original encoding too:
+    /// reinterpreting bytes can change the index without a new disk revision.
+    pub fn begin_reload(&self, id: u64, expected: (u64, EncodingLabel), doc: DocFile) -> bool {
+        let Some(arc) = self.get(id) else { return false };
+        let mut current = arc.lock().unwrap_or_else(|p| p.into_inner());
+        if (current.revision(), current.encoding()) != expected {
+            return false;
         }
+        // All document lookups release the registry before taking a doc lock.
+        // Recheck membership here in case the tab closed while we were waiting.
+        let mut map = self.docs.lock().unwrap();
+        let Some(entry) = map.get_mut(&id) else { return false };
+        if entry.reload.is_some() {
+            return false;
+        }
+        entry.reload = Some(Reload {
+            revision: doc.revision(),
+            encoding: doc.encoding(),
+            previous: Box::new(std::mem::replace(&mut *current, doc)),
+        });
+        true
+    }
+
+    /// An interrupted transfer or a new edit keeps the original save baseline.
+    /// A stale/disconnected page must never roll back a newer save or reload.
+    pub fn finish_reload(&self, id: u64, revision: u64, applied: bool) -> bool {
+        let Some(arc) = self.get(id) else { return false };
+        let mut current = arc.lock().unwrap_or_else(|p| p.into_inner());
+        let pending = self.docs.lock().unwrap().get_mut(&id)
+            .and_then(|entry| entry.reload.take_if(|r| r.revision == revision));
+        let Some(pending) = pending else { return false };
+        if current.revision() != revision || current.encoding() != pending.encoding {
+            return false;
+        }
+        if !applied {
+            *current = *pending.previous;
+        }
+        true
+    }
+
+    /// Model an already accepted reload in tests of dependent tools.
+    #[cfg(test)]
+    pub fn replace(&self, id: u64, expected_revision: u64, doc: DocFile) -> bool {
+        let Some(arc) = self.get(id) else { return false };
+        let encoding = arc.lock().unwrap().encoding();
+        let revision = doc.revision();
+        self.begin_reload(id, (expected_revision, encoding), doc)
+            && self.finish_reload(id, revision, true)
     }
 
     /// Begin a search: mint a request id and its (shared) cancel flag.

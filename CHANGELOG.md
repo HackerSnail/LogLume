@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-29 — 重载被新输入或分块错误打断时恢复原文档版本，保留磁盘冲突检查
+
+**Files:** `app/src-tauri/src/{state,commands,lib}.rs`、`app/frontend/src/{main,ipc,reload-flow,reload-flow.test}.ts`、`docs/features.md`。
+**Why:** 重载时后台先切换了版本，前端因新输入放弃安装后，使用原版本发起分析和对比磁盘一直报失效。现在按版本保留上一份文件句柄、索引及编码，完整交付才释放，失败时回退，拒绝过期确认和覆盖后续保存。切换编码期间合并新通知，确认返回前新增编辑的恢复计时器继续有效。
+**验证:** `cargo test --locked -p lumelog-app --lib reload` 17 通过。`npm --prefix app/frontend test -- src/reload-flow.test.ts src/document-events.test.ts src/ipc-doc.test.ts src/compare.test.ts src/save-flow.test.ts src/recovery.test.ts src/editor.test.ts src/tabs.test.ts` 124 通过，`vitest run --maxWorkers=3 --minWorkers=1` 996 通过，`npm --prefix app/frontend run build` 通过。`cargo test --locked --workspace` 931 通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings` 通过。Windows WebView2 隔离窗口延迟重载响应后输入，修复前对比一直报版本变化，修复后正确显示两行差异，保存提示外部冲突且取消后原文件未变。模拟 20,037 行文件第二块失败时保留旧内容，下一次外改可重载。延迟确认期间新输入写入独立恢复副本，不覆盖既有同名副本。保存、撤销、再保存的字节一致。
+
 ## 2026-12-29 — 按启动目录解析文件路径，排队接收单实例转交并在刷新后补读
 
 **Files:** `app/src-tauri/src/{launch,lib}.rs`、`app/frontend/src/{launch,launch.test,ipc,main}.ts`、`docs/features.md`、`docs/specs/2026-10-31-file-assoc-design.md`。

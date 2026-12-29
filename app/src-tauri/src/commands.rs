@@ -325,12 +325,12 @@ fn reload_doc(state: &AppDocs, doc_id: u64, encoding: Option<EncodingLabel>) -> 
     let arc = state
         .get(doc_id)
         .ok_or_else(|| IpcError::new("unknown_doc", format!("no document {doc_id}")))?;
-    let (path, revision) = {
+    let (path, expected) = {
         let d = arc.lock().unwrap_or_else(|p| p.into_inner());
         if d.is_draft() {
             return Err(IpcError::new("invalid_argument", "未命名文档还没有磁盘文件"));
         }
-        (d.path().to_path_buf(), d.revision())
+        (d.path().to_path_buf(), (d.revision(), d.encoding()))
     };
     lumelog_core::doc::validate_open_path(&path, SIZE_LIMIT)
         .map_err(IpcError::from_open_reject)?;
@@ -339,7 +339,7 @@ fn reload_doc(state: &AppDocs, doc_id: u64, encoding: Option<EncodingLabel>) -> 
         None => DocFile::open(&path, SIZE_LIMIT),
     }.map_err(IpcError::from_core)?;
     let info = document_info(doc_id, &doc);
-    if !state.replace(doc_id, revision, doc) {
+    if !state.begin_reload(doc_id, expected, doc) {
         return Err(IpcError::new("io", "重新加载期间文档已保存或关闭，已保留新版本"));
     }
     Ok(info)
@@ -366,6 +366,21 @@ pub async fn doc_reload(
         error: None,
     });
     Ok(info)
+}
+
+/// Commit only after the editor has accepted all chunks. On cancellation,
+/// restore the old document in memory without touching either disk version.
+#[tauri::command]
+pub async fn doc_reload_finish(
+    app: AppHandle, doc_id: u64, revision: u64, applied: bool,
+) -> Result<(), IpcError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if app.state::<AppDocs>().finish_reload(doc_id, revision, applied) {
+            Ok(())
+        } else {
+            Err(IpcError::new("io", "文档已关闭或已更新，重载结果已失效"))
+        }
+    }).await.map_err(|e| IpcError::new("io", format!("完成重新加载失败：{e}")))?
 }
 
 /// Tail poll (Roadmap): extend the line index in place when the file only grew,
@@ -1537,6 +1552,7 @@ mod reload_tests {
         }
 
         let info = reload_doc(&state, id, None).unwrap();
+        assert!(state.finish_reload(id, info.revision, true));
         assert_eq!(info.total_lines, Some(5));
         let text = {
             let arc = state.get(id).unwrap();
@@ -1687,7 +1703,80 @@ mod reload_tests {
         assert_eq!(mounted_document(&state, &alias, &[id]).unwrap().doc_id, id);
         assert!(mounted_document(&state, &original, &[]).is_none());
         let info = reload_doc(&state, id, Some(EncodingLabel::Gbk)).unwrap();
+        assert!(state.finish_reload(id, info.revision, true));
         assert_eq!(info.encoding, "GBK");
+    }
+
+    #[test]
+    fn editing_during_reload_restores_analysis_and_keeps_the_conflict_guard() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("reload.txt");
+        std::fs::write(&path, "before\r\n").unwrap();
+        let docs = AppDocs::default();
+        let doc = DocFile::open_with_encoding(&path, 4096, EncodingLabel::Gbk).unwrap();
+        let before = doc.revision();
+        let id = docs.insert(doc);
+        let arc = docs.get(id).unwrap();
+        std::fs::write(&path, "来自磁盘\n").unwrap();
+        let next = reload_doc(&docs, id, Some(EncodingLabel::Utf8)).unwrap();
+        assert_eq!(arc.lock().unwrap().revision(), next.revision);
+        assert!(docs.finish_reload(id, next.revision, false));
+        assert_eq!(arc.lock().unwrap().revision(), before);
+        assert_eq!(arc.lock().unwrap().encoding(), EncodingLabel::Gbk);
+        let input = LineInput { revision: before, encoding: "GBK".into(), text: Some("new edit".into()) };
+        let _source = DocLines::capture(arc.clone(), Some(input), None).unwrap();
+        let opts = SaveOptions {
+            path: Some(path.clone()), encoding: EncodingLabel::Gbk, eol: EolStyle::Crlf,
+            overwrite_policy: OverwritePolicy::SafetyConfirm,
+        };
+        let conflict = save_document(id, &mut arc.lock().unwrap(), "new edit", &opts, Some(before), None).unwrap_err();
+        assert_eq!(conflict.code, "conflict");
+        assert!(conflict.confirmation.is_some());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "来自磁盘\n");
+    }
+
+    #[test]
+    fn finishing_reload_requires_the_matching_live_revision() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let docs = AppDocs::default();
+        let id = docs.insert(DocFile::open(file.path(), 4096).unwrap());
+        let first = reload_doc(&docs, id, None).unwrap();
+        assert!(reload_doc(&docs, id, None).is_err());
+        assert!(!docs.finish_reload(id, first.revision + 1, false));
+        assert!(docs.finish_reload(id, first.revision, true));
+        let next = reload_doc(&docs, id, None).unwrap();
+        assert!(!docs.finish_reload(id, first.revision, false));
+        assert!(docs.finish_reload(id, next.revision, false));
+        assert_eq!(docs.get(id).unwrap().lock().unwrap().revision(), first.revision);
+        assert!(!docs.finish_reload(id, next.revision, true));
+        let closed = reload_doc(&docs, id, None).unwrap();
+        assert!(docs.remove(id));
+        assert!(!docs.finish_reload(id, closed.revision, false));
+        assert!(docs.ids().is_empty());
+    }
+
+    #[test]
+    fn a_newer_save_or_recode_wins_over_a_late_reload_cancellation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("reload.txt");
+        std::fs::write(&path, "before").unwrap();
+        let docs = AppDocs::default();
+        let id = docs.insert(DocFile::open(&path, 4096).unwrap());
+        let arc = docs.get(id).unwrap();
+        let next = reload_doc(&docs, id, None).unwrap();
+        let opts = SaveOptions {
+            path: None, encoding: EncodingLabel::Utf8, eol: EolStyle::Lf,
+            overwrite_policy: OverwritePolicy::SafetyConfirm,
+        };
+        let saved = save_document(id, &mut arc.lock().unwrap(), "saved", &opts, Some(next.revision), None).unwrap();
+        assert!(!docs.finish_reload(id, next.revision, false));
+        assert_eq!(arc.lock().unwrap().revision(), saved.info.revision);
+        assert_eq!(std::fs::read(&path).unwrap(), b"saved");
+        let next = reload_doc(&docs, id, Some(EncodingLabel::Utf8)).unwrap();
+        arc.lock().unwrap().set_encoding(EncodingLabel::Gbk).unwrap();
+        assert!(!docs.finish_reload(id, next.revision, false));
+        assert_eq!(arc.lock().unwrap().encoding(), EncodingLabel::Gbk);
+        assert!(!docs.begin_reload(id, (next.revision, EncodingLabel::Utf8), DocFile::open(&path, 4096).unwrap()));
     }
 
     #[test]

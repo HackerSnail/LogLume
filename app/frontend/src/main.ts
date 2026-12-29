@@ -38,7 +38,6 @@ import {
   recoveryEnabled,
   recoverySetEnabled,
   watchSubscribe,
-  docReload,
   watchStatus,
   keymapGet,
   keymapSet,
@@ -151,6 +150,7 @@ import { BOOKMARK_LIMIT_MESSAGE, parseBookmarkStore, serializeBookmarkStore, typ
 import type { FormatCommand } from "./format-plan";
 import { macroForAccel, parseMacroBindings, serializeMacroBindings, type MacroBindings } from "./macrokeys";
 import { LaunchInbox } from "./launch";
+import { receiveReload } from "./reload-flow";
 import { ClosedFiles, historyKey, parseSession, serializeSession, StartupPlan, type FileLocation } from "./session";
 import {
   addTag,
@@ -210,11 +210,12 @@ let recoveryBannerEl: HTMLElement | null = null;
 let recoveryEntries: RecoveryEntry[] = [];
 // External-watch reload single-flight (per doc) + one non-blocking bar.
 const watchReloading = new Set<number>();
+const switchingEncoding = new Set<number>();
 const watchPending = new Set<number>();
 const mountingDocs = new Set<number>();
 const externalEvents = new DocumentEvents({
   current: id => docStates.get(id),
-  busy: id => mountingDocs.has(id) || writingDocs.has(id) || watchReloading.has(id),
+  busy: id => mountingDocs.has(id) || writingDocs.has(id) || watchReloading.has(id) || switchingEncoding.has(id),
   deliver: handleExternalEvent,
 });
 let extBarEl: HTMLElement | null = null;
@@ -4534,81 +4535,85 @@ async function reloadDirtyFromDisk(docId: number, path: string): Promise<void> {
 async function reloadDocFromDisk(docId: number, path: string, discard?: EditorSnapshot): Promise<void> {
   const ds = docStates.get(docId);
   if (!ds || ds.path !== path || !tabs.get(docId)) return;
-  if (watchReloading.has(docId)) {
+  if (watchReloading.has(docId) || switchingEncoding.has(docId)) {
     watchPending.add(docId);
     return;
   }
   const handle = editors.get(docId);
   const list = lists.get(docId);
   const before = discard ?? handle?.snapshot();
-  const canApply = (): boolean => {
-    if (docStates.get(docId) !== ds || ds.path !== path || !tabs.get(docId)) return false;
-    if (handle && ((!discard && handle.isDirty()) || !before || !handle.unchanged(before))) {
-      tabs.setExternalFlag(docId, true);
-      showExtBar(docId, path);
-      return false;
-    }
-    return true;
-  };
-  if (!canApply()) return;
+  const sameTab = () => docStates.get(docId) === ds && ds.path === path && !!tabs.get(docId);
   watchReloading.add(docId);
   try {
-    const info = await docReload(docId, () => {}, ds.explicitEncoding);
-    if (!canApply()) return;
-    const total = info.totalLines ?? info.lineCountEstimate;
-    const content = handle && info.mode === "edit" ? await loadAllText(docId, total) : null;
-    if (!canApply()) return;
-    navigation.drop(docId);
-    if (info.mode !== ds.mode) {
-      // Keep the same document id and tab even when crossing 200 MiB.
-      if (info.mode === "readonly") {
-        dropEditorFind(docId);
-        editors.delete(docId);
-        mountList(info, path);
-      } else {
-        dropLogFind(docId);
-        await mountDoc(info, path);
-        lists.delete(docId);
+    const applied = await receiveReload({
+      docId, encoding: ds.explicitEncoding, editable: !!handle,
+      current: () => sameTab() && (!handle || (!!before && handle.unchanged(before) && (!!discard || !handle.isDirty()))),
+      accept: async (info, content) => {
+        const total = info.totalLines ?? info.lineCountEstimate;
+        navigation.drop(docId);
+        if (info.mode !== ds.mode) {
+          // Keep the same document id and tab even when crossing 200 MiB.
+          if (info.mode === "readonly") {
+            dropEditorFind(docId);
+            editors.delete(docId);
+            mountList(info, path);
+          } else {
+            dropLogFind(docId);
+            await mountDoc(info, path);
+            lists.delete(docId);
+          }
+          const current = docStates.get(docId);
+          if (current) current.explicitEncoding = ds.explicitEncoding;
+        } else {
+          ds.revision = info.revision;
+          ds.encoding = info.encoding;
+          ds.eol = info.eol;
+          ds.totalLines = total;
+          ds.invalid = content?.invalidCount ?? 0;
+          ds.size = info.size;
+          ds.mtime = info.mtimeMillis;
+          indexed.set(docId, total);
+          if (handle && content) {
+            const scroll = handle.view.scrollDOM.scrollTop;
+            const sel = handle.view.state.selection.main;
+            handle.replaceText(content.text, bookmarkStore[ds.path] ?? []);
+            handle.markSaved(handle.snapshot(), info.eol, content.text);
+            const len = handle.view.state.doc.length;
+            handle.view.dispatch({
+              selection: { anchor: Math.min(sel.anchor, len), head: Math.min(sel.head, len) },
+            });
+            handle.view.scrollDOM.scrollTop = scroll;
+            tabs.refreshDirty(docId);
+          } else if (list) {
+            const scroll = list.scrollTop();
+            list.loadBookmarkLines((bookmarkStore[path] ?? []).filter(n => n <= total));
+            list.invalidate(false);
+            list.setView(null, false, false);
+            list.clearSelection();
+            const follow = followStates.get(docId);
+            if (follow?.on && !follow.paused) list.scrollToBottom();
+            else list.setScrollTop(scroll);
+          }
+        }
+      },
+    });
+    if (!applied) {
+      if (sameTab() && handle) {
+        tabs.setExternalFlag(docId, true);
+        showExtBar(docId, path);
       }
-      const current = docStates.get(docId);
-      if (current) current.explicitEncoding = ds.explicitEncoding;
-    } else {
-      ds.revision = info.revision;
-      ds.encoding = info.encoding;
-      ds.eol = info.eol;
-      ds.totalLines = total;
-      ds.invalid = content?.invalidCount ?? 0;
-      ds.size = info.size;
-      ds.mtime = info.mtimeMillis;
-      indexed.set(docId, total);
-      if (handle && content) {
-        const scroll = handle.view.scrollDOM.scrollTop;
-        const sel = handle.view.state.selection.main;
-        handle.replaceText(content.text, bookmarkStore[ds.path] ?? []);
-        handle.markSaved(handle.snapshot(), info.eol, content.text);
-        const len = handle.view.state.doc.length;
-        handle.view.dispatch({
-          selection: { anchor: Math.min(sel.anchor, len), head: Math.min(sel.head, len) },
-        });
-        handle.view.scrollDOM.scrollTop = scroll;
-        tabs.refreshDirty(docId);
-      } else if (list) {
-        const scroll = list.scrollTop();
-        list.loadBookmarkLines((bookmarkStore[path] ?? []).filter(n => n <= total));
-        list.invalidate(false);
-        list.setView(null, false, false);
-        list.clearSelection();
-        const follow = followStates.get(docId);
-        if (follow?.on && !follow.paused) list.scrollToBottom();
-        else list.setScrollTop(scroll);
-      }
+      return;
     }
-    ds.partialIndex = false;
+    const current = docStates.get(docId);
+    if (!current || !tabs.get(docId)) return;
+    current.partialIndex = false;
     indexing.delete(docId);
     pendingTail.delete(docId);
     invalidateDocumentTools(docId);
     canStores.delete(docId);
-    cancelRecovery(docId);
+    // An edit can land after accepting the new text, while the shell frees
+    // the previous handle. Leave its recovery timer and shadow alone.
+    if (!editors.get(docId)?.isDirty()) cancelRecovery(docId);
     clearExternalWarning(docId);
     syncStatus(docId);
     if (tabs.active()?.info.docId === docId) {
@@ -4966,11 +4971,12 @@ async function changeEncoding(label: string): Promise<void> {
       return;
     }
   }
-  if (busy || docStates.get(docId) !== ds || (before && !handle?.unchanged(before))) {
+  if (busy || watchReloading.has(docId) || docStates.get(docId) !== ds || (before && !handle?.unchanged(before))) {
     if (docId === tabs.active()?.info.docId) status.setEncoding(ds.encoding);
     return;
   }
   setBusy(true);
+  switchingEncoding.add(docId);
   let revert = true;
   try {
     const updated = await docSetEncoding(docId, label);
@@ -5031,7 +5037,10 @@ async function changeEncoding(label: string): Promise<void> {
     reportError(err);
     if (docId === tabs.active()?.info.docId) status.setEncoding(ds.encoding);
   } finally {
+    switchingEncoding.delete(docId);
     setBusy(false);
+    if (watchPending.delete(docId)) void reloadDocFromDisk(docId, ds.path);
+    externalEvents.flush(docId);
   }
 }
 
