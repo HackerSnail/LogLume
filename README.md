@@ -152,6 +152,8 @@ Windows 需要 10 及以上，这是 Tauri v2 与 WebView2 运行时的最低要
 
 **查找越界段**。在趋势图点「越界检查」，填下限、上限或两者，再检查全组或当前区间。等于界限算正常，缺值或越界方向改变会断段。按序号、前后段或「最长段」定位，可放大该段，跳到起点、极值或终点，再回到原文或 BLF。首末跨度只计算段内首末帧的时间差，段内时间缺失或倒退会标为不可用。缩放后保留上次检查范围，点「检查」可重算。可复制单段，或按底部格式导出所有符合条件的越界段。
 
+**给越界段排序**。点「越界段列表」，按方向、时间是否有效筛选，点表头或用排序框查看超限幅度最大、跨度最长或连续帧数最多的段。超限幅度取极值到对应界限的距离。按跨度排序时，时长不可用的段始终在末尾。用 ↑ ↓、`PageUp` / `PageDown`、`Home` / `End` 选择，双击或按 `Enter` 回到图中查看极值，也可直接定位极值行或 BLF 帧。复制当前页或按列表顺序导出全部匹配段，保留原段号并附超限幅度。
+
 **排除短时尖峰和停采间隔**。例如检查 10 ms 周期报文，可填「至少连续」`4` 帧、「最短跨度」`30` ms、「最大间隔」`15` ms。只要相邻组内帧间隔超过 15 ms、缺少时间或时间倒退，就先断段，再保留同时满足帧数和跨度的段。各项可单独留空，等于条件仍保留。填写最短跨度（含 `0`）会排除时长不可用的段。结果显示排除数量，复制和导出会附上所设条件。
 
 「导出区间」逐帧保存当前横轴范围内的读数，选择 CSV 或 TSV。图上挤在同一像素的帧都会写入。缺值行的「值」留空，「状态」说明原因。DBC 信号另附定义序号、原始值、浮点原始位和枚举。设置参考帧后，即使参考点在区间外，也会写出相对它的时间差和读数差。停止导出不覆盖已有文件。
@@ -480,6 +482,8 @@ Drag across the chart or use the mouse wheel to zoom. Press `0` to reset. Click 
 **Compare two readings** by choosing a second signal, byte, DLC or interval from the same group under 「对照」. The plots use separate vertical scales and statistics. Drag, zoom, step or pin in either plot. Both show the same frame with independent differences from the reference. Limits apply to the primary reading and both plots highlight the selected run. Swap the readings with ⇄ to clear the old limits or select 「无」 to return to one plot. Copy and range export keep both readings on the same source row.
 
 **Find excursions** with 「越界检查」. Set either or both bounds and scan the full filtered group or the visible interval. Values on the bounds are in range. Missing readings or a change of direction split a run. Jump to a run by number or to the longest timed run, zoom in, and inspect its start, extreme or end in the source. The reported span is the last timestamp minus the first. A missing or reversed timestamp within a run makes its span unavailable. Zooming keeps the original scan until you run it again. Copy one run or export all matching runs as CSV or TSV.
+
+**Rank excursions.** Open 「越界段列表」 and filter by direction or timestamp validity. Click a heading to sort by run number, peak reading, distance past the relevant bound, frame count or duration. Unknown durations always follow known ones when sorting by time. Navigate with the arrow and paging keys, press `Enter` to inspect the peak on the chart, or jump directly to its source line or BLF frame. Copy the current page or export all matching runs in display order with their original numbers and distance past the bound.
 
 **Exclude spikes and gaps in sampling.** For a 10 ms message, try a minimum of 4 frames over at least 30 ms, with a maximum gap of 15 ms. The gap rule splits a run when adjacent timestamps differ by more than 15 ms, go backwards or are missing. The remaining runs must meet both minimums. All three settings are optional and inclusive. A minimum span of zero still requires valid timestamps. The summary counts exclusions and the report includes the criteria you used.
 

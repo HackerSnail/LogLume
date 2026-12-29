@@ -385,3 +385,99 @@ describe("declared DBC limits", () => {
     }
   });
 });
+
+describe("excursion list", () => {
+  async function list(binary = false) {
+    const frames = Array.from({ length: 119 }, (_, i) => frame(500 + 2 * i, i % 2 ? -i : i + 1));
+    frames[5].timestampMs = undefined;
+    const ctx = await open(frames, binary);
+    const { root, button } = ctx;
+    const input = (name: string) => root.querySelector<HTMLInputElement>("[name=" + name + "]")!;
+    const limit = (key: string) => root.querySelector<HTMLButtonElement>("[data-limit=" + key + "]")!;
+    const act = (key: string) => root.querySelector<HTMLButtonElement>("[data-list=" + key + "]")!;
+    const dialog = () => root.querySelector<HTMLDialogElement>(".can-limit-list")!;
+    const grid = () => dialog().querySelector<HTMLTableElement>("table")!;
+    const selected = () => grid().querySelector("tr[aria-selected=true] td")?.textContent;
+    const press = (key: string) => grid().dispatchEvent(new KeyboardEvent("keydown", { key }));
+    const ready = () => vi.waitFor(() => expect(grid().getAttribute("aria-busy")).toBe("false"));
+    const show = async () => { limit("list").click(); await ready(); };
+    await ctx.select("compare", "dlc");
+    button("limits").click();
+    input("lower").value = input("upper").value = "0";
+    limit("run").click();
+    await vi.waitFor(() => expect(root.querySelector(".tl-description")?.textContent).toContain("高于上限"));
+    await show();
+    return { ...ctx, dialog, grid, selected, press, act, input, limit, ready, show };
+  }
+
+  it("uses the original run number when navigating a filtered table, copying, zooming and revealing a BLF row", async () => {
+    const writeText = vi.fn(async (_s: string) => {});
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    const { root, dialog, selected, act, grid, press, show, select, cursor, reveal, input } = await list(true);
+    expect(grid().tBodies[0].rows).toHaveLength(50);
+    expect(grid().tHead?.textContent).toContain("起始帧号");
+    expect(act("save").hidden).toBe(true);
+    await select("side", "below");
+    await select("sort", "excess");
+    expect(selected()).toBe("118");
+    press("PageDown");
+    expect(input("page").value).toBe("2");
+    expect(selected()).toBe("18");
+    act("copy").click();
+    const lines = writeText.mock.calls[0][0].split("\n");
+    expect(lines).toHaveLength(10);
+    expect(lines[1].startsWith("534\t534\t534\t18\t")).toBe(true);
+    expect(lines[1].endsWith("\t17")).toBe(true);
+    press("End");
+    press("ArrowUp");
+    press("Enter");
+    expect(dialog()).toBeNull();
+    expect(cursor.value).toBe("4");
+    expect(root.querySelectorAll(".tr-event")).toHaveLength(2);
+    await show();
+    expect(selected()).toBe("4");
+    press("Home");
+    act("zoom").click();
+    expect(cursor.value).toBe("118");
+    expect(root.querySelector(".tr-count")!.textContent).toBe("有效 4 / 4");
+    await show();
+    press("ArrowDown");
+    act("source").click();
+    expect(reveal).toHaveBeenCalledWith(115);
+    expect(root.isConnected).toBe(false);
+  });
+
+  it("isolates empty filters, closes only the list on cancel and discards the query on a new check", async () => {
+    const { dialog, select, act, limit, selected, input, grid, show, ready, cursor } = await list();
+    await select("clock", "issue");
+    expect(selected()).toBe("6");
+    expect(grid().textContent).toContain("缺少时间戳");
+    await select("side", "above");
+    expect(selected()).toBeUndefined();
+    expect(act("copy").disabled && act("source").disabled).toBe(true);
+    dialog().dispatchEvent(new Event("cancel", { cancelable: true }));
+    expect(dialog()).toBeNull();
+    expect(cursor.value).toBe("1");
+    await show();
+    expect(selected()).toBeUndefined();
+    limit("run").click();
+    expect(dialog()).toBeNull();
+    await vi.waitFor(() => expect(input("episode").value).toBe("1"));
+    await new Promise(requestAnimationFrame);
+    await show();
+    expect(selected()).toBe("1");
+    input("page").value = "10";
+    input("page").dispatchEvent(new Event("change"));
+    expect(input("page").value).toBe("1");
+    expect(dialog().querySelector(".tr-tip")!.textContent).toContain("1 至 3");
+    grid().querySelector<HTMLButtonElement>("[data-key=peak] button")!.click();
+    await ready();
+    expect(selected()).toBe("119");
+    act("direction").click();
+    await ready();
+    expect(selected()).toBe("118");
+    grid().tBodies[0].rows[1].dispatchEvent(new MouseEvent("dblclick"));
+    expect(cursor.value).toBe("116");
+    expect(dialog()).toBeNull();
+  });
+});

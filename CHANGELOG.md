@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-29 — 趋势图按超限幅度、极值、跨度和帧数排查越界段
+
+**Files:** `app/frontend/src/{can-limit-order,can-limit-list,can-limit-view,can-limit-export,can-limits.test,can-trace,can-trace.test,can-trace-export.test}.ts`、`can-limit-list.css`、`README.md`、`docs/features.md`。
+**Why:** 逐段跳转难以找到最严重的异常。新增可按方向和时间有效性筛选的分页列表，分块排序可中止，时长缺失单列。按原段号回看双图、跳到原始行或 BLF 帧，复制本页或按列表顺序导出全部匹配段，原有单段和全表格式不变。
+**验证:** `npm --prefix app/frontend test -- src/can-compare.test.ts src/dbc-byte-diff.test.ts src/dbc-trial.test.ts src/can-limits.test.ts src/can-trace.test.ts src/can-trace-data.test.ts src/can-trace-export.test.ts src/canpanel.test.ts src/parser-export.test.ts src/menu-contract.test.ts src/dbc-model.test.ts src/dbc-browser.test.ts` 131 通过，`vitest run --maxWorkers=3 --minWorkers=1` 940 通过，`npm --prefix app/frontend run build` 通过。Windows WebView2 对 5 万帧逐段核对 78 段 CSV 及筛选后 39 段 TSV，38,681 段快速换序后准确定位第 54,365 行。验证 320 像素宽窗口、双图放大、分页键、Esc、复制本页。2,000 帧 BLF 核对 7 段倒序导出及第 1,792 帧回跳。
+
 ## 2026-12-29 — 报文表可固定基准、对照任意两帧并带入 DBC 试算
 
 **Files:** `app/frontend/src/{main,canpanel,canpanel.test,can-compare,can-compare.test,dbc-browser,dbc-browser.test,dbc-trial,dbc-trial-bits,dbc-byte-diff.test}.ts`、`can-compare.css`、`styles.css`、`README.md`、`docs/features.md`。

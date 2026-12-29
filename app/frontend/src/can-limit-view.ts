@@ -1,6 +1,8 @@
 import { compactNumber, frameAt, fullSpan, type Span } from "./can-trace-data";
 import type { TraceRange } from "./can-trace-export";
 import { readLimits, scanLimits, type Excursions, type LimitsOverlay } from "./can-limits";
+import { LimitList } from "./can-limit-list";
+import { defaultLimits, type LimitOrder } from "./can-limit-order";
 import { excursionText } from "./can-limit-export";
 import { declaredRange } from "./can-limit-dbc";
 import { IpcError, type DbcInfo } from "./ipc";
@@ -15,7 +17,9 @@ interface Host {
   seek(at: number): void;
   zoom(span: Span, peak: number): void;
   mark(overlay?: LimitsOverlay): void;
-  export(report: Excursions): void;
+  reveal(): void;
+  format(): string;
+  export(report: Excursions, order?: LimitOrder): void;
 }
 
 const note = "边界值正常，缺值断开。跨度取段内首末时间差。";
@@ -45,6 +49,7 @@ const template = `
       <input name="episode" aria-label="越界段序号" inputmode="numeric">
       <span class="tl-count"></span>
       <button data-limit="next" aria-label="下一越界段">›</button>
+      <button data-limit="list" title="按方向和时间筛选，按超限幅度、极值、跨度或帧数排序">越界段列表…</button>
       <button data-limit="longest" title="跳到首末时间差最长的有效越界段">最长段</button>
       <button data-limit="start">起点</button>
       <button data-limit="peak">极值</button>
@@ -57,6 +62,8 @@ const template = `
 
 export class LimitPanel {
   private report?: Excursions;
+  private list?: LimitList;
+  private query = { ...defaultLimits };
   private version = 0;
   private current = -1;
   private job?: AbortController;
@@ -122,17 +129,34 @@ export class LimitPanel {
         if (this.report && host.active()) host.seek(this.report.at(this.current)[position]);
       };
     }
-    this.button("zoom").onclick = () => {
-      if (!this.report || !host.active()) return;
-      const event = this.report.at(this.current);
-      const edge = Math.max(2, Math.ceil((event.hi - event.lo + 1) / 5));
-      host.zoom({ lo: Math.max(0, event.lo - edge),
-        hi: Math.min(this.report.range.values.length - 1, event.hi + edge) }, event.peak);
+    this.button("zoom").onclick = () => this.zoom();
+    this.button("list").onclick = () => {
+      const report = this.report;
+      if (!report?.count || !host.active()) return;
+      this.list?.close();
+      this.list = new LimitList(this.root, report, this.current, this.query, {
+        binary: host.binary, format: host.canExport ? host.format() : undefined,
+        active: () => this.report === report && host.active(),
+        show: (index, destination) => {
+          this.select(index, destination === "lo" || destination === "hi" ? destination : "peak");
+          if (destination === "source") host.reveal();
+          else if (destination === "zoom") this.zoom();
+        },
+        export: order => host.export(report, order),
+      });
     };
     this.button("copy").onclick = () => void this.copy();
     this.button("save").onclick = () => {
       if (this.report?.count && host.active()) host.export(this.report);
     };
+  }
+
+  private zoom() {
+    if (!this.report || !this.host.active()) return;
+    const event = this.report.at(this.current);
+    const edge = Math.max(2, Math.ceil((event.hi - event.lo + 1) / 5));
+    this.host.zoom({ lo: Math.max(0, event.lo - edge),
+      hi: Math.min(this.report.range.values.length - 1, event.hi + edge) }, event.peak);
   }
 
   private async offerDeclaration() {
@@ -194,6 +218,9 @@ export class LimitPanel {
   private reset(message = this.guidance()) {
     this.job?.abort();
     this.job = undefined;
+    this.list?.close();
+    this.list = undefined;
+    this.query = { ...defaultLimits };
     this.report = undefined;
     this.current = -1;
     this.get(".tl-summary").hidden = this.get(".tl-detail").hidden = true;
@@ -271,7 +298,7 @@ export class LimitPanel {
     }
   }
 
-  private select(index: number) {
+  private select(index: number, position: "lo" | "peak" | "hi" = "peak") {
     const result = this.report;
     if (!result || index < 0 || index >= result.count || !this.host.active()) return;
     this.current = index;
@@ -290,7 +317,7 @@ export class LimitPanel {
     description.textContent = `${below ? "低于下限" : "高于上限"} · ${this.host.binary ? "帧号" : "行号"} ${pos} · 连续 ${hi - lo + 1} 帧 · ${duration} · ${below ? "最低" : "最高"} ${values[peak]} ${field.unit}`;
     this.tell(this.guidance());
     this.paint();
-    this.host.seek(peak);
+    this.host.seek(position === "lo" ? lo : position === "hi" ? hi : peak);
   }
 
   private async copy() {

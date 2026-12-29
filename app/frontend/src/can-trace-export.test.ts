@@ -3,7 +3,7 @@ import { save } from "@tauri-apps/plugin-dialog";
 import { call, type FrameJson } from "./ipc";
 import { CanViewIndex } from "./canseries";
 import { scanLimits } from "./can-limits";
-import { excursionColumns, excursionRow, excursionText, exportExcursions } from "./can-limit-export";
+import { excursionColumns, excursionPageText, excursionRow, excursionText, exportExcursions } from "./can-limit-export";
 import { collectGroup, readValues, timeDelta } from "./can-trace-data";
 import { exportTrace, traceColumns, traceRows, traceText, type TraceRange } from "./can-trace-export";
 
@@ -209,6 +209,29 @@ describe("CAN excursion exports", () => {
     expect(rows[1].cells.slice(-3)).toEqual(["3", "0", "1"]);
     const partial = await scanLimits(data, { lower: 3, minFrames: 2 }, signal);
     expect(excursionRow(partial, 0).cells.slice(-3)).toEqual(["2", "", ""]);
+  });
+
+  it("writes every ranked match in order with original ordinals and excess, independently of the current page", async () => {
+    const data = await range(Array.from({ length: 5001 }, (_, i) => ({
+      ...frame(i), dataHex: i % 2 ? "FFFE" : "00FE",
+    })), "b0");
+    const report = await scanLimits(data, { lower: 3, upper: 254, minFrames: 1 }, signal);
+    const count = 2501;
+    const indices = Uint32Array.from({ length: count }, (_, i) => 5000 - i * 2);
+    const order = { count, frames: count, indices };
+    send.mockResolvedValueOnce(2048).mockResolvedValueOnce(count).mockResolvedValueOnce(count);
+    await expect(exportExcursions(file, report, "csv", signal, vi.fn(), order)).resolves.toBe(count);
+    expect(send.mock.calls[0][1]).toMatchObject({ request: { count, format: "csv" } });
+    expect(vi.mocked(save).mock.calls[0][0]?.defaultPath).toBe("CAN.blf-CAN1-0x123-b0-越界列表-1-5001.csv");
+    const batches = send.mock.calls.slice(1, 3).map(c => (c[1] as { rows: { line: number; cells: string[] }[] }).rows);
+    expect(batches.map(b => b.length)).toEqual([2048, 453]);
+    const rows = batches.flat();
+    expect(rows.map(row => row.cells[2])).toEqual(Array.from(indices, i => String(i + 1)));
+    const page = excursionPageText(report, Array.from(indices.slice(0, 50)), true).split("\n").map(r => r.split("\t"));
+    expect(page[0].slice(-2)).toEqual(["最大间隔 (ms)", "超限幅度"]);
+    expect(page[1].slice(-4)).toEqual(["1", "", "", "3"]);
+    expect(page.slice(1)).toEqual(rows.slice(0, 50).map(row => [String(row.line), ...row.cells]));
+    expect(excursionText(report, 0, true)).not.toContain("超限幅度");
   });
 
   it("aborts an excursion export before publishing any partial document report", async () => {

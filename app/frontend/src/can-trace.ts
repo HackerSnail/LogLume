@@ -5,6 +5,7 @@ import { collectGroup, compactNumber, frameAt, fullSpan, readValues, slideSpan, 
   type Group, type Span, type TraceSeries, type TraceSource } from "./can-trace-data";
 import { TraceLane } from "./can-trace-lane";
 import type { Excursions } from "./can-limits";
+import type { LimitOrder } from "./can-limit-order";
 import { LimitPanel } from "./can-limit-view";
 import { exportExcursions } from "./can-limit-export";
 import "./can-trace.css";
@@ -123,7 +124,9 @@ export class TraceView {
         // Carry just the selected time range across. Units can be different.
         this.altLane.chart?.limits(overlay?.selected ? { ...overlay, limits: {} } : undefined);
       },
-      export: report => void this.exportRange(report),
+      reveal: () => this.reveal(),
+      format: () => this.get<HTMLSelectElement>("[name=format]").value,
+      export: (report, order) => void this.exportRange(report, order),
     });
     const f = host.index.rows[host.selected];
     const label = [`CAN${f.channel}`, f.canIdHex, kindLabel(f), f.msgName].filter(Boolean).join(" · ");
@@ -400,11 +403,11 @@ export class TraceView {
     return { group: this.group, ...this.primary, compare: this.comparison, span: this.span, pin: this.pin };
   }
 
-  private async exportRange(report?: Excursions): Promise<void> {
+  private async exportRange(report?: Excursions, order?: LimitOrder): Promise<void> {
     const file = this.host.file;
     if (!file || !this.active) return;
     const range = this.range();
-    const count = (report?.count ?? range.span.hi - range.span.lo + 1).toLocaleString();
+    const count = (order?.count ?? report?.count ?? range.span.hi - range.span.lo + 1).toLocaleString();
     const unit = report ? "段" : "帧";
     const format = this.get<HTMLSelectElement>("[name=format]").value === "tsv" ? "tsv" : "csv";
     const job = this.writing = new AbortController();
@@ -425,7 +428,7 @@ export class TraceView {
         tip.textContent = committing ? "正在保存导出文件…" : `正在导出 ${n.toLocaleString()} / ${count} ${unit}`;
       };
       const written = report
-        ? await exportExcursions(file, report, format, job.signal, progress)
+        ? await exportExcursions(file, report, format, job.signal, progress, order)
         : await exportTrace(file, range, format, job.signal, progress);
       tip.textContent = written === null ? "已取消导出" : `已导出 ${written.toLocaleString()} ${unit} ${format.toUpperCase()}`;
     } catch (e) {

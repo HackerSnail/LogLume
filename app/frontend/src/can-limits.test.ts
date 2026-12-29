@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { defaultLimits, excess, excessText, orderExcursions, type LimitQuery } from "./can-limit-order";
 import { readLimits, scanLimits } from "./can-limits";
 import { fullSpan, type Group } from "./can-trace-data";
 import type { TraceRange } from "./can-trace-export";
@@ -132,5 +133,63 @@ describe("sustained CAN limit violations", () => {
     const selected = await scanLimits(data, { upper: 5, maxGapMs: .2, minFrames: 2, minMs: .2 }, signal);
     expect(selected).toMatchObject({ count: 3, above: 7, splits: 4, unknownTime: 0, excluded: 3 });
     expect(selected.at(2)).toMatchObject({ lo: 6, hi: 8, peak: 7, elapsed: .2 });
+  });
+});
+
+describe("CAN excursion ranking", () => {
+  const options = (changes: Partial<LimitQuery>): LimitQuery => ({ ...defaultLimits, ...changes });
+  const sample = () => scanLimits(range(
+    [-4, -3, 9, 10, 2, -1, 12, 13, -6, 1, 11, 10, 11],
+    [0, 2, 3, 4, 5, 6, 7, undefined, 8, 9, 12, 11, 13],
+  ), { lower: 0, upper: 8 }, signal);
+
+  it("avoids any scan in the default order and filters independently by side and clock", async () => {
+    const report = await sample();
+    const at = vi.spyOn(report, "at");
+    expect(await orderExcursions(report, defaultLimits, signal)).toEqual({ count: 6, frames: 11 });
+    expect(at).not.toHaveBeenCalled();
+    const selected = await orderExcursions(report, options({ side: "above", clock: "issue", desc: true }), signal);
+    expect(selected).toEqual({ indices: Uint32Array.of(5, 3), count: 2, frames: 5 });
+    const none = await orderExcursions(report, options({ side: "below", clock: "issue" }), signal);
+    expect(none).toEqual({ indices: Uint32Array.of(), count: 0, frames: 0 });
+    const valid = await orderExcursions(report, options({ clock: "valid" }), signal);
+    expect(valid).toEqual({ indices: Uint32Array.of(0, 1, 2, 4), count: 4, frames: 6 });
+  });
+
+  it("compares against the correct bound, breaks ties by original order and puts unusable times last", async () => {
+    const report = await sample();
+    const ids = async (sort: LimitQuery["sort"], desc = true) =>
+      Array.from((await orderExcursions(report, options({ sort, desc }), signal)).indices!);
+    expect(await ids("excess")).toEqual([4, 3, 0, 5, 1, 2]);
+    expect(await ids("peak")).toEqual([3, 5, 1, 2, 0, 4]);
+    expect(await ids("peak", false)).toEqual([4, 0, 2, 1, 5, 3]);
+    expect(await ids("elapsed")).toEqual([0, 1, 2, 4, 3, 5]);
+    expect(await ids("elapsed", false)).toEqual([2, 4, 1, 0, 3, 5]);
+    expect(await ids("frames")).toEqual([5, 0, 1, 3, 2, 4]);
+    expect(await ids("ordinal")).toEqual([5, 4, 3, 2, 1, 0]);
+  });
+
+  it("can compare even two differences exceeding the largest finite double", async () => {
+    const report = await scanLimits(range([-1e308, 1e308, -1.75e308, 1e308, 0]), { lower: 1e308 }, signal);
+    const order = await orderExcursions(report, options({ sort: "excess", desc: true }), signal);
+    expect(order.indices).toEqual(Uint32Array.of(1, 0, 2));
+    expect(excessText(excess(report, report.at(1)))).toBe("超出数值范围");
+    expect(excessText(excess(report, report.at(2)))).toBe("1e+308");
+  });
+
+  it("merges partially filled blocks stably and releases the main thread for cancellation", async () => {
+    const values = Array.from({ length: 25_041 }, (_, i) => (i % 2 ? 1 : -1) * (i * 173 % 89 + 1));
+    const report = await scanLimits(range(values), { lower: 0, upper: 0 }, signal);
+    const query = options({ sort: "excess", desc: true, side: "above" });
+    const ordered = await orderExcursions(report, query, signal);
+    const expected = values.map((_, i) => i).filter(i => values[i] > 0).sort((a, b) => values[b] - values[a]);
+    expect(Array.from(ordered.indices!)).toEqual(expected);
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now += 9);
+    const controller = new AbortController();
+    const pending = orderExcursions(report, query, controller.signal);
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    await expect(orderExcursions(report, defaultLimits, controller.signal)).rejects.toMatchObject({ name: "AbortError" });
   });
 });

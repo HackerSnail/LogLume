@@ -4,6 +4,7 @@ import { clipboardLine } from "./parser-results";
 import { frameAt } from "./can-trace-data";
 import type { TraceFile } from "./can-trace-export";
 import type { Excursions, Limits } from "./can-limits";
+import { excess, excessText, type LimitOrder } from "./can-limit-order";
 import { kindLabel } from "./canseries";
 
 function filtered(limits: Limits): boolean {
@@ -50,24 +51,46 @@ export function excursionRow(report: Excursions, index: number): ParserRow {
   };
 }
 
-export function excursionText(report: Excursions, index: number, binary: boolean) {
+function listColumns(binary: boolean, limits: Limits) {
+  return [...excursionColumns(binary, limits), { key: "excess", label: "超限幅度" }];
+}
+
+function listRow(report: Excursions, index: number): ParserRow {
   const row = excursionRow(report, index);
-  const heading = [binary ? "起始帧号" : "起始行号", ...excursionColumns(binary, report.limits).map(c => c.label)];
-  return clipboardLine(heading) + "\n" + clipboardLine([String(row.line), ...row.cells]);
+  row.cells.push(excessText(excess(report, report.at(index))));
+  return row;
+}
+
+function clipboardRows(binary: boolean, columns: ParserColumn[], rows: ParserRow[]) {
+  const heading = [binary ? "起始帧号" : "起始行号", ...columns.map(c => c.label)];
+  return [clipboardLine(heading), ...rows.map(row => clipboardLine([String(row.line), ...row.cells]))].join("\n");
+}
+
+export function excursionText(report: Excursions, index: number, binary: boolean) {
+  return clipboardRows(binary, excursionColumns(binary, report.limits), [excursionRow(report, index)]);
+}
+
+export function excursionPageText(report: Excursions, indices: number[], binary: boolean) {
+  return clipboardRows(binary, listColumns(binary, report.limits), indices.map(i => listRow(report, i)));
 }
 
 export function exportExcursions(
   file: TraceFile, report: Excursions, format: "csv" | "tsv", signal: AbortSignal, progress: WriteProgress,
+  order?: LimitOrder,
 ): Promise<number | null> {
   const { group, field, span } = report.range;
   const first = frameAt(group, span.lo);
-  const columns = excursionColumns(file.source.kind === "blf", report.limits);
+  const columns = (order ? listColumns : excursionColumns)(file.source.kind === "blf", report.limits);
+  const count = order?.count ?? report.count;
+  const label = order ? "越界列表" : "越界";
   function* rows() {
-    for (let i = 0; i < report.count; i++) yield excursionRow(report, i);
+    for (let i = 0; i < count; i++) {
+      yield order ? listRow(report, order.indices?.[i] ?? i) : excursionRow(report, i);
+    }
   }
   return exportTable({
-    source: file.source, format, count: report.count, columns, trace: true,
-    defaultPath: `${file.name}-CAN${first.channel}-${first.canIdHex}-${field.key}-越界-${span.lo + 1}-${span.hi + 1}.${format}`,
+    source: file.source, format, count, columns, trace: true,
+    defaultPath: `${file.name}-CAN${first.channel}-${first.canIdHex}-${field.key}-${label}-${span.lo + 1}-${span.hi + 1}.${format}`,
     batches: rowBatches(rows(), columns.length),
   }, signal, progress);
 }
