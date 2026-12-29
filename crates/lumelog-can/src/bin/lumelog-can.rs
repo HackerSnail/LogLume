@@ -9,9 +9,13 @@
 //!
 //!   lumelog-can timing --log PATH --format candump|asc|regex|blf [--min-us N] [--max-us N]
 //!
-//! Exit codes: 2 = usage error, 1 = file/parse error, 3 = failed DBC or timing check.
+//!   lumelog-can limits --log PATH --format candump|asc|regex|blf --dbc PATH
+//!
+//! Exit codes: 2 = usage error, 1 = file/parse error, 3 = failed check.
 
 mod dbc;
+mod limits;
+mod selection;
 mod timing;
 
 use std::fs::File;
@@ -33,6 +37,11 @@ const USAGE: &str = "usage:
                      [--kind classic|fd|remote|error]
                      [--min-us N] [--max-us N] [--events N|all] [--out jsonl|csv] [--check]
 
+  lumelog-can limits --log PATH|- --format candump|asc|regex|blf [--regex STR] --dbc PATH [--lenient]
+                     [--id DEC|0xHEX] [--id-format standard|extended] [--channel N] [--kind classic|fd]
+                     [--first N] [--last N] [--signal NAME] [--signal-index N] [--lower N] [--upper N]
+                     [--min-frames N] [--min-span-us N] [--max-gap-us N] [--events N|all] [--out jsonl|csv] [--check]
+
 Use --log - for UTF-8 lines from stdin. BLF requires a file.
 --regex captures: id and data (hex) required. Optional channel, extended, kind
 (classic|fd|remote|error), fd, brs, esi, dlc (RTR only), and one time field:
@@ -47,7 +56,11 @@ timing: per-channel/ID/format/kind periods in microseconds. Bounds are inclusive
 --events shows missing timestamps, clock reversals and out-of-range intervals.
 JSONL includes summaries. CSV prints summaries or, with --events, only the events.
 --check exits 3 on an anomaly or no measurable intervals.
-exit codes: 2 = usage error, 1 = file/parse error, 3 = failed DBC or timing check";
+limits: check all DBC signals with lower < upper. --signal-index is one-based within --id.
+Custom --lower or --upper replaces both limits and requires one ID and one signal.
+--first/--last refer to original lines or BLF frame numbers. --events prints completed runs.
+--check exits 3 on qualifying runs, invalid or short readings, or no valid reading.
+exit codes: 2 = usage error, 1 = file/parse error, 3 = failed check";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -64,6 +77,7 @@ fn run(args: &[String]) -> u8 {
         "dbc" => dbc::OPTIONS,
         "decode" => &["--log", "--format", "--regex", "--dbc", "--limit", "--out"],
         "timing" => timing::OPTIONS,
+        "limits" => limits::OPTIONS,
         "help" | "-h" | "--help" => {
             println!("{USAGE}");
             return 0;
@@ -83,7 +97,7 @@ fn run(args: &[String]) -> u8 {
             eprintln!("{sub}: unknown option '{key}'\n{USAGE}");
             return 2;
         }
-        if matches!(sub.as_str(), "timing" | "dbc") && options.iter().filter(|v| *v == key).count() > 1 {
+        if matches!(sub.as_str(), "timing" | "dbc" | "limits") && options.iter().filter(|v| *v == key).count() > 1 {
             eprintln!("{sub}: repeated option '{key}'");
             return 2;
         }
@@ -95,6 +109,7 @@ fn run(args: &[String]) -> u8 {
     match sub.as_str() {
         "dbc" => dbc::run(options),
         "timing" => timing::run(options),
+        "limits" => limits::run(options),
         _ => cmd_decode(options),
     }
 }
@@ -148,7 +163,7 @@ fn cmd_decode(args: &[String]) -> u8 {
 }
 
 /// Report completion only after the source confirms a clean end of stream.
-/// Both commands share line numbers, stdin handling and deferred BLF errors.
+/// All commands share line numbers, stdin handling and deferred BLF errors.
 fn with_source<R>(
     command: &str,
     args: &[String],

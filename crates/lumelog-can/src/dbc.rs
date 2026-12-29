@@ -128,8 +128,11 @@ impl<'a> MessageIndex<'a> {
         if frame.flags.is_error_frame {
             return None;
         }
-        let id = frame.can_id;
-        let extended = frame.flags.is_extended || id > 0x7ff;
+        self.lookup_id(frame.can_id, frame.flags.is_extended)
+    }
+
+    pub(crate) fn lookup_id(&self, id: u32, extended: bool) -> Option<(usize, &'a Message)> {
+        let extended = extended || id > 0x7ff;
         let &i = self.keys.get(&(id, extended)).or_else(|| {
             if extended {
                 None

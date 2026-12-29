@@ -229,6 +229,9 @@ lumelog-can dbc --file engine.dbc --check --limit 200 --out csv > dbc-issues.csv
 lumelog-can timing --log bus.log --format candump --id 0x123 --channel 0 --min-us 9000 --max-us 11000 --events 10 --check
 lumelog-can timing --log bench.blf --format blf --out csv > periods.csv
 lumelog-can timing --log bus.asc --format asc --max-us 11000 --events all --out csv > gaps.csv
+lumelog-can limits --log bus.log --format candump --dbc engine.dbc --events 10 --check
+lumelog-can limits --log bench.blf --format blf --dbc engine.dbc --min-frames 4 --min-span-us 30000 --max-gap-us 15000 --events all --out csv > runs.csv
+lumelog-can limits --log bus.asc --format asc --dbc engine.dbc --id 0x123 --id-format standard --signal EngineSpeed --upper 6000 --first 20 --last 90000
 ```
 
 `diff` 按行比较两份文本，`--encoding` 和 `--against-encoding` 可分别指定编码。两侧范围从 1 开始，含结束行，`20:` 表示从第 20 行到末尾，`20` 只取一行。默认输出 JSON 统计，`--head N` 在统计前列出前 N 处的起始行和行数。行数为 0 时，行号指插入位置。`--check` 在存在差异时以 3 退出。
@@ -272,6 +275,10 @@ CSV 和 TSV 自动发现全文字段，使用正则、显式选列或导出 JSON
 `lumelog-can dbc --file engine.dbc --check` 检查支持的 DBC 子集。输入采用 UTF-8，`--file -` 可从标准输入读取。检查重复 ID 或同一分支内重名、载荷长度与位重叠、复用选择器、不可达分支和枚举、声明上下限与零比例。互斥的不同分支可以共用位和名称。位冲突为每个信号列出一个冲突位和另一条声明的行号。对枚举列出不可达代码总数和第一个示例。检查不改变解码结果。
 
 默认输出 JSONL，末行汇总。`--out csv` 把汇总写到标准错误。行号和报文内的信号序号从 1 开始。`--limit N` 只限制明细行数，设为 0 可只看总数。检查无问题返回 0，读取或写入失败返回 1，参数错误返回 2，发现导入或结构问题、没有有效报文返回 3。未加 `--check` 时仍输出原有统计。
+
+`lumelog-can limits` 单遍检查整份 DBC 中声明下限小于上限的信号。日志可用 candump、ASC、正则或 BLF。DBC 文件使用 UTF-8，默认遇到语法错误停止，`--lenient` 跳过有问题的声明并报告数量。按通道、ID、格式、普通 CAN / CAN FD 与信号定义分组，最多 10 万组。可用 `--first`、`--last` 限制原始行号或 BLF 帧号，`--signal` 精确匹配信号名，`--signal-index` 按单个 `--id` 中从 1 开始的定义序号选择。`--lower` / `--upper` 要求唯一信号，覆盖两端，未填的一侧不限。
+
+读数等于界限时正常。缺值、方向变化和可选的 `--max-gap-us` 会断段。`--min-frames`、`--min-span-us` 同时生效，最短跨度即使填 0 也需要有效时间。`--events N|all` 按结段顺序输出，含起点、极值、终点、精确原始值、超限幅度和跨度，末段在文件结束时结算。默认 JSONL 附汇总和总计，CSV 默认只输出汇总，带 `--events` 时只写明细。`--check` 在存在保留段、短帧、无效复用选择器、非有限读数或没有任何有效读数时返回 3。未激活的分支单独统计。预览条数不影响检查。
 
 `lumelog-can timing` 按通道、ID、标准 / 扩展和帧类型单遍统计。可用 `--id`（十进制或 `0x`）、`--channel`、`--id-format standard|extended` 和 `--kind classic|fd|remote|error` 限定范围。时间戳先四舍五入到微秒。只计算同组相邻且时间不倒退的有效间隔，列出最小、最大间隔的前后行号。没有时间戳会打断相邻关系。
 
@@ -559,6 +566,9 @@ lumelog-can dbc --file engine.dbc --check --limit 200 --out csv > dbc-issues.csv
 lumelog-can timing --log bus.log --format candump --id 0x123 --channel 0 --min-us 9000 --max-us 11000 --events 10 --check
 lumelog-can timing --log bench.blf --format blf --out csv > periods.csv
 lumelog-can timing --log bus.asc --format asc --max-us 11000 --events all --out csv > gaps.csv
+lumelog-can limits --log bus.log --format candump --dbc engine.dbc --events 10 --check
+lumelog-can limits --log bench.blf --format blf --dbc engine.dbc --min-frames 4 --min-span-us 30000 --max-gap-us 15000 --events all --out csv > runs.csv
+lumelog-can limits --log bus.asc --format asc --dbc engine.dbc --id 0x123 --id-format standard --signal EngineSpeed --upper 6000 --first 20 --last 90000
 ```
 
 `diff` compares two decoded files. Force the encodings separately with `--encoding` and `--against-encoding`. Ranges are one-based and inclusive. Use `20:` for the rest of a file or `20` for a single line. `--head N` lists the first N change ranges before the JSON totals. A zero count marks an insertion point. `--check` exits with 3 on differences.
@@ -602,6 +612,10 @@ Use `kind` for `classic`, `fd`, `remote` (or `rtr`) and `error`. Flags `fd`, `br
 `lumelog-can dbc --file engine.dbc --check` checks the supported DBC subset. Use UTF-8 files or `--file -` for standard input. Checks include duplicate bus IDs and active names, length, bit overlaps, missing or multiple selectors, unreachable branches and enum codes, bad ranges and zero factors. Mutually exclusive branches may reuse bits and names. Each overlap gives one bit and a related declaration line per signal. Unreachable enum reports give a count and the first offending code. Checks leave decoding unchanged.
 
 JSONL ends with totals. `--out csv` sends totals to stderr. Source lines and signal positions are one-based. `--limit N` caps detail rows only, with zero for totals alone. The command exits 0 for a clean check, 1 for I/O errors, 2 for usage errors and 3 for any finding or no usable message. Omitting `--check` preserves the original summary.
+
+`lumelog-can limits` scans candump, ASC, regex or BLF once, checking all DBC signals whose declared lower bound is less than their upper bound. Supply a UTF-8 DBC file. Use `--lenient` to skip and count malformed declarations. A group represents a channel, ID, frame format, classic CAN or CAN FD, and signal definition. The limit is 100,000 groups. Select original lines or BLF frames with `--first` and `--last`. Match an exact `--signal` name or use the one-based `--signal-index` within an `--id`. A custom `--lower` or `--upper` requires a unique definition and replaces both bounds, leaving any omitted side unrestricted.
+
+Bounds are inclusive. Missing readings, a change of direction and the optional `--max-gap-us` split runs. Both `--min-frames` and `--min-span-us` must pass. A minimum span of zero still requires valid timing. `--events N|all` prints completed runs with first, peak and last locations, exact raw peak, excess and duration. Pending runs close at EOF. JSONL includes summaries and totals. CSV reports summaries by default or just the runs with `--events`. `--check` returns 3 for retained runs, short payloads, invalid selectors, non-finite readings or no usable readings. Inactive branches are counted separately. The preview limit never changes the check.
 
 `lumelog-can timing` groups frames by channel, ID, standard or extended format, and frame kind. Narrow a check with `--id` (decimal or `0x`), `--channel`, `--id-format standard|extended` or `--kind classic|fd|remote|error`. Timestamps round to microseconds before subtraction. The shortest and longest periods include both source line numbers. Missing timestamps break the chain, and clock reversals start a new one.
 

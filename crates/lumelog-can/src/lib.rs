@@ -11,6 +11,7 @@ pub mod decode;
 pub mod encode;
 pub mod error;
 pub mod frame;
+pub mod limits;
 pub mod source;
 pub mod tests_common;
 pub mod timing;

@@ -181,7 +181,7 @@ impl Series {
 
 /// Quantize each absolute time once. Subtracting rounded timestamps avoids
 /// false out-of-bounds intervals like 10000.0000001 us on epoch logs.
-fn to_micros(seconds: f64) -> Option<i64> {
+pub(crate) fn to_micros(seconds: f64) -> Option<i64> {
     let rounded = (seconds * 1e6).round();
     ((i64::MIN as f64..-(i64::MIN as f64)).contains(&rounded)).then_some(rounded as i64)
 }

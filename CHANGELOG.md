@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-29 — 命令行流式检查整份 DBC 的物理值越界段
+
+**Files:** `crates/lumelog-can/src/{limits,limits/series,limits/report,dbc,decode,lib,timing}.rs`、`crates/lumelog-can/src/bin/{lumelog-can,limits/mod,selection/mod,timing/mod}.rs`、`crates/lumelog-can/tests/{limits.rs,data/limits.dbc}`、`README.md`、`docs/features.md`。
+**Why:** 多 GB 日志需要直接查多个信号，逐个载入趋势图成本高。新增 `lumelog-can limits`，按通道、ID、格式、类型和定义序号保留当前段，区分复用未激活、短帧、无效选择器与非有限读数。支持声明或自定义限值、连续帧数、跨度、最大间隔、原始行范围、JSONL / CSV 及批处理状态。无需逐帧复制名称或查枚举。
+**验证:** `cargo test --locked -p lumelog-can --test limits --test timing --test cli_can` 31 通过，含同 ID 多定义、自定义限值、时间断点、浮点、文件尾部和精确原始值。`cargo test --locked --workspace` 914 通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings` 通过。`cargo build --locked -p lumelog-can --release --bin lumelog-can` 通过。Windows 发布版读取 272 MiB、8,388,608 帧 candump 并导出 131,072 段 CSV 用时 3.32 秒，另读 120 万帧 BLF 导出 9,375 段 JSONL 用时 0.19 秒。独立脚本逐项核对共 140,447 段的首末、极值位置、帧数、原始值及跨度通过。
+
 ## 2026-12-29 — 从外部修改提醒或保存冲突直接对比磁盘、勾选合并
 
 **Files:** `crates/lumelog-core/src/doc/{file,source}.rs`、`app/src-tauri/src/{compare,compare/tests,lib}.rs`、`app/frontend/src/{main,ipc,compare-model,compare-view,compare.test,save-dialog,save-dialog.test,save-flow,save-flow.test}.ts`、`app/frontend/src/styles.css`、`README.md`、`docs/features.md`。

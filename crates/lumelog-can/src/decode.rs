@@ -202,7 +202,8 @@ impl<'a> MessageDecoder<'a> {
         Ok(())
     }
 
-    pub fn decode(&self, sig: &Signal) -> Result<SignalValue, Unavailable> {
+    /// Numeric analyses need neither copied labels nor an enum lookup per sample.
+    pub fn reading(&self, sig: &Signal) -> Result<(i128, f64), Unavailable> {
         self.check(sig)?;
         let raw_u = extract_raw(self.data, sig);
         let raw = if sig.value_type == SignalType::Integer && sig.is_signed {
@@ -210,7 +211,11 @@ impl<'a> MessageDecoder<'a> {
         } else {
             i128::from(raw_u)
         };
-        let physical = to_physical(raw, sig);
+        Ok((raw, to_physical(raw, sig)))
+    }
+
+    pub fn decode(&self, sig: &Signal) -> Result<SignalValue, Unavailable> {
+        let (raw, physical) = self.reading(sig)?;
         let enum_text = if sig.value_table.is_empty() {
             None
         } else {

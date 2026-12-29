@@ -1,0 +1,14 @@
+VERSION ""
+BO_ 291 Motor: 8 ECU
+ SG_ Mode M : 0|8@1+ (1,0) [0|0] "" HIL
+ SG_ RPM m0 : 8|8@1+ (0.5,-10) [0|10] "r,min" HIL
+ SG_ RPM m1 : 8|8@1- (1,0) [-2|2] "V" HIL
+BO_ 2147483939 Other: 2 ECU
+ SG_ RPM : 7|16@0- (1,0) [-40|40] "V" HIL
+BO_ 292 Clock: 8 ECU
+ SG_ Counter : 0|64@1+ (1,0) [0|10] "count" HIL
+BO_ 293 Voltage: 4 ECU
+ SG_ Reading : 0|32@1+ (0.5,-5) [-10|10] "V" HIL
+SIG_VALTYPE_ 293 Reading : 1;
+BO_ 294 Ignored: 1 ECU
+ SG_ Constant : 0|8@1+ (1,0) [0|0] "" HIL
