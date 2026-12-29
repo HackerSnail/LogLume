@@ -1785,7 +1785,7 @@ function invalidateDocumentTools(id: number, change: SourceChange = "replace"): 
   aiPanel?.cancelPreparation("文档已变化，未发送", id);
   scriptModal?.invalidateSource(id);
   if (bookmarkDialog?.id === id && (change !== "append" || !bookmarkDialog.fromAlerts)) bookmarkDialog.invalidate();
-  if (replaceDialog?.id === id) replaceDialog.invalidate();
+  if (change !== "append") replaceDialog?.invalidate(id);
   compareDialog?.invalidate(id);
   timingDialog?.invalidate(id);
   pendingSourceLines.invalidate(id, change);
@@ -4022,10 +4022,33 @@ async function openCompare(other?: number, inspectDisk?: number): Promise<void> 
 
 let replaceDialog: import("./replace-view").ReplaceDialog | undefined;
 
-async function openReplacePreview(seed?: import("./editor-find").FindPreview): Promise<void> {
+function replacementTargets(): import("./replace-batch").ReplaceTarget[] {
+  const result: import("./replace-batch").ReplaceTarget[] = [];
+  for (const [index, { docId: id }] of tabs.list().entries()) {
+    const editor = editors.get(id);
+    const state = docStates.get(id);
+    if (!editor || !state || editor.isRecording() || documentBusy(id) || editor.view.state.readOnly) continue;
+    const { path, revision } = state;
+    const name = basenameOf(path);
+    result.push({
+      id, name, title: isDraft(path) ? `${name}（草稿 · 标签 ${index + 1}）` : path,
+      dirty: editor.isDirty() || isDraft(path), view: editor.view, activate: () => tabs.activate(id),
+      current: () => docStates.get(id) === state && editors.get(id) === editor && state.path === path &&
+        state.revision === revision && !editor.isRecording() && !documentBusy(id),
+    });
+  }
+  return result;
+}
+
+async function openReplacePreview(seed?: import("./editor-find").FindPreview, multiple = false): Promise<void> {
+  if (replaceDialog || document.querySelector("dialog[open]")) return;
+  if (multiple) {
+    const targets = replacementTargets();
+    if (!targets.length) { toastMsg("没有可编辑的文档，请检查只读状态、录制或文件读写进度"); return; }
+    if (!targets.some(t => t.id === activeEditor()?.docId)) targets[0].activate();
+  }
   const editor = activeEditor();
   if (!editor) { toastMsg("请先打开可编辑的文档"); return; }
-  if (replaceDialog) return;
   const id = editor.docId;
   const state = docStates.get(id);
   if (!state) return;
@@ -4044,6 +4067,7 @@ async function openReplacePreview(seed?: import("./editor-find").FindPreview): P
     }
     replaceDialog = new ReplaceDialog({
       id, view, name: basenameOf(state.path), valid, notify: toastMsg, create: newDraft,
+      targets: replacementTargets, multiple,
       closed: () => { replaceDialog = undefined; },
     }, initial?.options, initial?.scope);
   } catch (e) { reportError(e); }
@@ -6192,6 +6216,7 @@ const ACTION_DEFS: ActionDef[] = [
   { id: "save-all", title: "全部保存", run: () => void saveAll() },
   { id: "query", title: "行过滤 / 高亮命中…", run: () => openQueryPanel() },
   { id: "replace-preview", title: "查找并替换（预览）…", run: () => void openReplacePreview() },
+  { id: "replace-tabs", title: "在多个文档中替换（预览）…", run: () => void openReplacePreview(undefined, true) },
   { id: "compare", title: "文件对比：并排查看差异…", run: () => void openCompare() },
   { id: "fif", title: "在文件中查找…", run: () => openFindInFiles() },
   { id: "fif-tabs", title: "在已打开文档中查找…", run: () => openFindInFiles(undefined, true) },
@@ -6713,6 +6738,7 @@ function registerShortcuts(): void {
     else if (action === "symbol-list") void openSymbols().catch(reportError);
     else if (action === "query") openQueryPanel();
     else if (action === "replace-preview") void openReplacePreview();
+    else if (action === "replace-tabs") void openReplacePreview(undefined, true);
     else if (action === "compare") void openCompare();
     else if (action === "quick-open") void quickOpen();
     else if (action === "reopen") void reopenTab();

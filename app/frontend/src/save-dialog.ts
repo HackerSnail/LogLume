@@ -70,6 +70,7 @@ export function saveDecision<T extends string>(
         const fields = extra ? Array.from(extra.querySelectorAll<HTMLElement>(
           "button, input, select, textarea, [tabindex]",
         )).filter(el => el.tabIndex >= 0 && !el.matches(":disabled") && !el.closest("[hidden]")) : [];
+        if (extra && extra.tabIndex >= 0 && !extra.hidden) fields.unshift(extra);
         const order = [...fields, ...nodes];
         const i = order.indexOf(document.activeElement as HTMLElement);
         order[(i + (e.shiftKey ? -1 : 1) + order.length) % order.length].focus();

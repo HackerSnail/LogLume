@@ -11,6 +11,7 @@ export const ACTION_IDS = [
   "save-all",
   "query",
   "replace-preview",
+  "replace-tabs",
   "compare",
   "fif",
   "fif-tabs",

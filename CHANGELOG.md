@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-30 — 跨可编辑标签预览并按文件或命中勾选替换，应用前核对完整路径
+
+**Files:** `app/frontend/src/{replace-batch,replace-batch.test,replace-documents,replace-list,replace-view,replace-view.test,replacetools,save-dialog,keymap,main}.ts`、`app/frontend/src/replace-view.css`、`app/src-tauri/src/menu.rs`、`README.md`、`docs/features.md`。
+**Why:** 批量修改多个已打开文件或新草稿时，需要看清同名路径、保留局部例外并避免误写磁盘。Ctrl+H 和命令面板可勾选多份可编辑文档，支持仅未保存、逐篇核对、按处排除、返回原文和停止。各篇正则独立查找，共享改动与插入上限。确认后先检查所有文档版本、编辑权限和事务，失败时只回退已核对的本批改动。各标签可单独撤销，不自动保存。
+**验证:** `npm --prefix app/frontend test -- src/replace-view.test.ts src/replace-batch.test.ts src/replacetools.test.ts src/text-job.test.ts src/editor-find.test.ts src/editor.test.ts src/save-dialog.test.ts src/save-flow.test.ts src/menu-contract.test.ts src/keymap.test.ts src/findtabs.test.ts src/virtualscroll.test.ts` 130 通过，`vitest run --maxWorkers=3 --minWorkers=1` 1112 通过，`npm --prefix app/frontend run build` 通过。`cargo test --locked --workspace` 985 通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings` 通过。Windows WebView2 实测两份同名文件、GBK、草稿和 UTF-16 监控，6 处中勾选 3 份 4 处，磁盘逐字节未变，逐篇撤销、正则定位、核对取消和 436 像素窗口通过。粘贴事件一次插入 40,001 行，前两份合计 100,001 处时拒绝整批，缩小到 60,002 处后可跳至第 60,000 行并保留勾选，视窗仅 14 条。
+
 ## 2026-12-30 — 跨已打开标签查找未保存文字、草稿和监控日志，跳过过期位置
 
 **Files:** `app/frontend/src/{findfiles,findfiles.test,findresults,findtabs,findtabs.test,ipc,ipc-doc.test,keymap,main}.ts`、`findfiles.css`、`app/src-tauri/src/{fif,menu}.rs`、`crates/lumelog-core/src/{fif,fif/tests}.rs`、`README.md`、`docs/features.md`。

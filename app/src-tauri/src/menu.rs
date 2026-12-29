@@ -136,6 +136,12 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
             "查找并替换（预览）…",
             None,
         )?)
+        .item(&mi(
+            app,
+            "menu:replace-tabs",
+            "在多个文档中替换（预览）…",
+            None,
+        )?)
         .item(&mi(app, "menu:compare", "文件对比…", None)?)
         .item(&mi(
             app,

@@ -11,7 +11,7 @@ export class ReplaceList {
   private index = 0;
   private anchor = -1;
   private changes: Replacement[] = [];
-  private checks = new Uint8Array();
+  private checks: Uint8Array = new Uint8Array();
   private count = 0;
 
   constructor(
@@ -37,17 +37,19 @@ export class ReplaceList {
 
   get current(): Replacement | undefined { return this.changes[this.index]; }
   get selected(): number { return this.count; }
+  get position(): number { return this.index; }
   get length(): number { return this.changes.length; }
   chosen(): Replacement[] { return this.changes.filter((_, i) => this.checks[i]); }
 
-  load(changes: Replacement[]): void {
+  load(changes: Replacement[], doc = this.doc, checks?: Uint8Array, index = 0): void {
+    this.doc = doc;
     this.changes = changes;
-    this.checks = new Uint8Array(changes.length).fill(1);
-    this.count = changes.length;
-    this.index = 0;
+    this.checks = checks ?? new Uint8Array(changes.length).fill(1);
+    this.count = checks ? checks.reduce((sum, n) => sum + n, 0) : changes.length;
+    this.index = Math.max(0, Math.min(index, changes.length - 1));
     this.anchor = -1;
     this.scroll.update(changes.length * HEIGHT);
-    this.scroll.revealRow(0);
+    this.scroll.revealRow(this.index);
     this.render();
     this.sync();
   }

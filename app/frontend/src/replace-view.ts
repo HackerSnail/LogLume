@@ -1,6 +1,8 @@
 import type { Text } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { ReplaceList } from "./replace-list";
+import { applyBatch, checkedDocuments, planBatch, type DocumentPlan, type ReplaceTarget } from "./replace-batch";
+import { confirmBatch, ReplaceDocuments } from "./replace-documents";
 import { applyReviewed, changePreview, replaceJob, revealChange, selectionInputs } from "./replace-job";
 import type { ReplaceOptions, ReplacePlan } from "./replacetools";
 import type { TextInput } from "./text-job";
@@ -11,6 +13,8 @@ interface Host {
   view: EditorView;
   name: string;
   valid(): boolean;
+  targets?(): ReplaceTarget[];
+  multiple?: boolean;
   closed(): void;
   create(text: string, name: string): Promise<boolean>;
   notify(message: string): void;
@@ -41,6 +45,9 @@ const template = `
       <button data-act="stop" hidden>停止</button>
     </div>
   </section>
+  <div class="rp-layout">
+    <aside class="rp-documents" hidden></aside>
+    <div class="rp-review">
   <div class="rp-heading">
     <label><input type="checkbox" name="all" aria-label="勾选全部改动">行:列</label>
     <span>替换前</span><span>替换后</span>
@@ -50,6 +57,8 @@ const template = `
     <div class="rp-empty"></div>
   </div>
   <div class="rp-detail" hidden><code dir="auto"></code><code dir="auto"></code></div>
+    </div>
+  </div>
   <div class="rp-status" role="status"></div>
   <footer>
     <button data-act="invert">反选</button>
@@ -71,6 +80,8 @@ export class ReplaceDialog {
   private stale = false;
   private creating = false;
   private detail?: object;
+  private documents?: ReplaceDocuments;
+  private applying = false;
 
   constructor(private host: Host, seed?: ReplaceOptions, scopeInput?: TextInput[]) {
     this.id = host.id;
@@ -88,6 +99,10 @@ export class ReplaceDialog {
       scope.options[1].textContent = `仅选区（${this.selected.length} 段）`;
       if (!seed || scopeInput) scope.value = "selection";
     } else scope.options[1].disabled = true;
+    if (host.targets) {
+      scope.add(new Option("多个文档…", "tabs"));
+      if (host.multiple) scope.value = "tabs";
+    }
     const initial = seed ?? recent.get(host.view);
     if (initial) {
       this.area("find").value = initial.find;
@@ -106,7 +121,7 @@ export class ReplaceDialog {
     this.action("preview").onclick = () => void this.preview();
     this.action("stop").onclick = () => this.reset("已停止，原文保持不变");
     this.action("reveal").onclick = () => this.reveal();
-    this.action("apply").onclick = () => this.apply();
+    this.action("apply").onclick = () => void this.apply();
     this.action("draft").onclick = () => void this.draft();
     root.oncancel = e => { e.preventDefault(); this.close(); };
     root.onkeydown = e => {
@@ -139,7 +154,16 @@ export class ReplaceDialog {
     this.host.closed();
   }
 
-  invalidate(): void {
+  invalidate(id = this.id): void {
+    if (this.applying) return;
+    if (id !== this.id) {
+      if (this.documents?.targets.some(t => t.id === id) && (this.documents.picked.has(id) || !this.plan && !this.pending)) {
+        const previous = this.documents.picked;
+        this.documents = undefined;
+        this.reset("有文档发生变化，请核对勾选范围并重新预览", true, previous);
+      }
+      return;
+    }
     this.stale = true;
     this.reset("原文已变化，请关闭并重新打开替换预览", true);
   }
@@ -161,16 +185,42 @@ export class ReplaceDialog {
     };
   }
 
-  private reset(note?: string, error = false): void {
+  private reset(note?: string, error = false, previous?: ReadonlySet<number>): void {
     this.pending?.abort();
     this.pending = undefined;
     this.plan = undefined;
     this.signature = "";
-    this.list.load([]);
+    const multiple = !!this.host.targets && this.scope.value === "tabs";
+    const box = this.el(".rp-documents");
+    this.root.classList.toggle("rp-multi", multiple);
+    box.hidden = !multiple;
+    if (multiple && !this.documents) {
+      this.documents = new ReplaceDocuments(box, this.host.targets!(), () => this.sync(),
+        item => this.showDocument(item), () => this.refreshDocuments(), previous);
+    } else if (multiple) this.documents?.reset();
+    else { this.documents = undefined; box.replaceChildren(); }
+    this.el(".rp-file").textContent = multiple ? "仅可编辑文档 · 排除录宏和读写中的标签" : this.host.name;
+    this.el(".rp-file").title = this.el(".rp-file").textContent ?? "";
+    this.action("draft").hidden = multiple;
+    this.action("invert").textContent = multiple ? "反选本篇" : "反选";
+    this.field("all").setAttribute("aria-label", multiple ? "勾选本篇全部改动" : "勾选全部改动");
+    this.list.load([], this.doc);
     const regex = this.field("regex").checked;
     for (const key of ["multiline", "allowEmpty"]) this.field(key).parentElement!.hidden = !regex;
     this.tell(note ?? (regex ? "支持 $1、$<名称>、$&、$$ · 空匹配默认跳过"
       : "可直接粘贴多行 · Ctrl+Enter 预览 · 留空替换为删除"), error);
+  }
+
+  private refreshDocuments(): void {
+    const previous = this.documents?.picked;
+    this.documents = undefined;
+    this.reset(undefined, false, previous);
+  }
+
+  private showDocument(item: DocumentPlan): void {
+    this.plan = item.plan;
+    this.el(".rp-file").textContent = this.el(".rp-file").title = item.target.title;
+    this.list.load(item.plan.changes, item.doc, item.checks, item.position);
   }
 
   private tell(note: string, error = false): void {
@@ -183,11 +233,20 @@ export class ReplaceDialog {
     const { selected, length, current } = this.list;
     const busy = !!this.pending;
     const locked = this.stale || this.creating;
+    const documents = this.documents;
+    const active = documents?.active;
+    if (active) {
+      active.selected = selected;
+      active.position = this.list.position;
+    }
+    const counts = documents?.refresh();
+    this.el(".rp-documents").inert = locked || busy;
     this.el(".rp-form").inert = locked;
     this.scope.disabled = locked;
     this.el(".rp-list").inert = locked;
     this.action("preview").hidden = busy;
-    this.action("preview").disabled = locked || !this.area("find").value;
+    this.action("preview").disabled = locked || !this.area("find").value || documents?.picked.size === 0;
+    this.action("preview").textContent = documents ? "预览 " + documents.picked.size + " 份" : "预览";
     this.action("stop").hidden = !busy;
     const all = this.field("all");
     all.indeterminate = !!selected && selected < length;
@@ -195,8 +254,13 @@ export class ReplaceDialog {
     all.disabled = locked || !length;
     this.action("invert").disabled = locked || !length;
     this.action("reveal").disabled = locked || !current;
-    this.action("apply").disabled = this.action("draft").disabled = locked || !selected;
-    this.el(".rp-count").textContent = length ? `已勾选 ${selected.toLocaleString()} / ${length.toLocaleString()} 处` : "";
+    this.action("draft").disabled = locked || !!documents || !selected;
+    this.action("apply").disabled = locked || (documents ? !active || !counts?.selected : !selected);
+    this.action("apply").textContent = documents ? "核对并替换…" : "替换勾选项";
+    this.el(".rp-count").textContent = counts
+      ? active ? `${counts.files} 份 · 已勾选 ${counts.selected.toLocaleString()} / ${counts.total.toLocaleString()} 处`
+        : `已选择 ${counts.files} / ${counts.total} 份文档`
+      : length ? `已勾选 ${selected.toLocaleString()} / ${length.toLocaleString()} 处` : "";
     const empty = this.el(".rp-empty");
     empty.hidden = !!length;
     empty.textContent = this.stale ? "请重新预览" : busy ? "正在查找…" :
@@ -204,7 +268,7 @@ export class ReplaceDialog {
     const detail = this.el(".rp-detail");
     detail.hidden = !current;
     if (current && this.detail !== current) {
-      const info = changePreview(this.doc, current, 2048, 0);
+      const info = changePreview(active?.doc ?? this.doc, current, 2048, 0);
       detail.children[0].textContent = info.removed || "（空位置）";
       detail.children[1].textContent = info.added || "（删除）";
       detail.scrollTop = 0;
@@ -225,6 +289,26 @@ export class ReplaceDialog {
     recent.set(this.host.view, options);
     this.sync();
     try {
+      const documents = this.documents;
+      if (documents) {
+        const targets = documents.selection;
+        const plans = await planBatch(targets, options, controller.signal, (target, index, sent, total) => {
+          const phase = sent < total ? `正在准备 ${Math.floor(sent / total * 100)}%` : "正在匹配，可随时停止";
+          this.tell(`${index + 1} / ${targets.length} · ${target.name} · ${phase}`);
+        });
+        if (controller.signal.aborted || !this.valid()) return;
+        if (signature !== this.formKey()) return this.reset("条件已变化，请重新预览");
+        this.pending = undefined;
+        this.signature = signature;
+        documents.review(plans);
+        const sum = (key: "matches" | "skipped" | "unchanged") => plans.reduce((n, item) => n + item.plan[key], 0);
+        const parts = [`匹配 ${sum("matches").toLocaleString()} 处`];
+        if (sum("skipped")) parts.push(`跳过 ${sum("skipped").toLocaleString()} 处零宽匹配`);
+        if (sum("unchanged")) parts.push(`${sum("unchanged").toLocaleString()} 处内容相同`);
+        if (plans.some(p => p.selected)) parts.push("点文件名核对 · 空格勾选 · 各文档可单独撤销");
+        this.tell(parts.join(" · "));
+        return;
+      }
       const plan = await replaceJob(input, options, controller.signal, (sent, total) => {
         this.tell(sent < total ? `正在准备 ${Math.floor(sent / total * 100)}%` : "正在匹配，可随时停止");
       });
@@ -254,12 +338,43 @@ export class ReplaceDialog {
   private reveal(): void {
     const row = this.list.current;
     if (!row || !this.reviewed()) return;
+    const active = this.documents?.active;
+    if (active && (!active.target.current() || active.target.view.state.doc !== active.doc)) {
+      this.reset("原文已变化，请重新预览", true);
+      return;
+    }
     this.close();
-    revealChange(this.host.view, row);
+    active?.target.activate();
+    revealChange(active?.target.view ?? this.host.view, row);
   }
 
-  private apply(): void {
-    if (!this.reviewed() || !this.list.selected) return;
+  private async apply(): Promise<void> {
+    if (!this.reviewed()) return;
+    const documents = this.documents;
+    if (documents?.plans) {
+      const items = checkedDocuments(documents.plans);
+      if (!items.length) return;
+      this.creating = true;
+      this.sync();
+      try {
+        const choice = await confirmBatch(items);
+        if (choice !== "apply" || !this.valid() || documents !== this.documents || !this.plan ||
+            this.signature !== this.formKey()) return;
+        this.applying = true;
+        applyBatch(items);
+        this.close();
+        this.host.view.focus();
+        const count = items.reduce((n, item) => n + item.changes.length, 0);
+        this.host.notify(`已替换 ${items.length} 份文档中的 ${count.toLocaleString()} 处，尚未写盘。各标签可单独撤销`);
+      } catch (e) {
+        if (this.root.isConnected) this.reset(e instanceof Error ? e.message : String(e), true);
+      } finally {
+        this.creating = this.applying = false;
+        if (this.root.isConnected) this.sync();
+      }
+      return;
+    }
+    if (!this.list.selected) return;
     const changes = this.list.chosen();
     try {
       applyReviewed(this.host.view, this.doc, changes);
@@ -270,7 +385,7 @@ export class ReplaceDialog {
   }
 
   private async draft(): Promise<void> {
-    if (!this.reviewed() || !this.list.selected) return;
+    if (this.documents || !this.reviewed() || !this.list.selected) return;
     this.creating = true;
     this.sync();
     try {

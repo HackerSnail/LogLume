@@ -45,6 +45,7 @@ VS Code 功能全，但启动和内存开销大，打开 GB 级日志容易把�
 * **整理 XML**。按 `Ctrl+Shift+P` 输入 `XML`，选择格式化或只校验。保留声明、原始属性、注释、CDATA、混排文本和 `xml:space` 指定的空白。支持多个选区，有错可跳转，全程不加载外部实体。
 * **排版 SQL**。右键「格式化 → SQL：排版」或在命令面板输入 `SQL`。可单独选择完整语句排版。保留单行注释换行、引用文本、命名参数和子查询。遇到未闭合的引号、注释或括号时定位问题。工具按词法排版，不执行 SQL。
 * **核对批量替换**。按 `Ctrl+H`，输入查找和替换内容，用 `Ctrl+Enter` 预览。支持多个选区、跨行文字和正则捕获组。空格勾选，双击返回原文。给每行加前缀时，查找 `^`，同时开启正则、逐行锚点和允许零宽。
+* **一起改多份文件**。在 `Ctrl+H` 范围中选「多个文档」，或从命令面板打开「在多个文档中替换」。可只勾选未保存文档。预览后点文件名核对，按整篇或单处勾选。确认时会列出完整路径和数量，应用后可在各标签单独撤销，保存才写盘。
 * **在只读日志中查找**。按 `Ctrl+F`，输入内容后按 `Enter`。支持区分大小写、整词和逐行正则。`Enter` 或 `F3` 逐处向下，按住 `Shift` 反向。统计期间可先浏览附近的命中，完成后输入序号跳转。过滤后默认只搜可见行。`Esc` 关闭并回到日志。
 * **查看与提取日志行**。点击长行标记、双击行号或选中后按 `Enter` 分页查看，`Ctrl+F` 在本页查找。勾选「整行」后按 `Enter` 可跨页查找，`Shift+Enter` 反向跳转。`Ctrl+G` 在查看器里定位到指定列。上下键、`Page Up/Down`、`Home/End` 移动选中行，按住 `Shift` 移动或单击扩选，`Esc` 清除，`Ctrl+A` 全选当前视图，`Ctrl+C` 复制，`Ctrl+Shift+C` 附原行号。右键可提取到新文档或按原编码导出完整记录。筛选后只取可见行。
 * **保护磁盘上的改动**。每个打开的文件独立合并修改通知。收到外部改写通知后，干净的文档自动刷新，有未保存内容时可从提示条或保存冲突窗口点“对比磁盘…”，只把勾选的差异合并到编辑器。保存可编辑文件时，程序会核对打开时和保存前的完整原始内容，即使文件大小和修改时间未变也能发现中部改写。遇到冲突可以另存副本、重新加载或确认覆盖。确认后目标再次变化会停止保存，保留当前编辑。
@@ -333,7 +334,7 @@ macOS 上 `Ctrl` 对应 `⌘`（`app/frontend/src/keymap.ts` 里 Ctrl 同时匹�
 | `Ctrl+F` / `F3` / `Shift+F3` | 查找 / 下一处 / 上一处。行查询也可按命中行跳转 |
 | `Ctrl+Alt+←` / `Ctrl+Alt+→` | 后退 / 前进，可跨标签返回查找选区和原始日志行 |
 | `Ctrl+Shift+Backspace` | 回到上次编辑位置 |
-| `Ctrl+H` | 预览全文或多选区替换，逐项勾选后可一步撤销，也可生成新副本 |
+| `Ctrl+H` | 预览全文、多选区或多个文档的替换。各文档可单独撤销，单篇可生成副本 |
 | `Ctrl+Shift+F` | 行过滤 / 高亮命中… |
 | `Ctrl+Shift+H` | 在文件中查找… |
 | `F4` / `Shift+F4` | 下一处 / 上一处文件查找结果 |
@@ -412,6 +413,7 @@ The full feature list is in [docs/features.md](docs/features.md), design notes i
 * **Format or check XML.** Search for `XML` in the command palette. Format the whole document or multiple selections. Declarations, attribute spelling, comments, CDATA, mixed text and `xml:space` are preserved. Navigate errors without changing the document. External entities are never loaded.
 * **Format SQL.** Search for `SQL` in the command palette to format a document or selected statements. Line comments stay on their own lines. Quoted text and named parameters keep their spelling. Incomplete quotes, block comments or parentheses are flagged. This is a lexical formatter and never runs SQL.
 * **Review replacements.** Use `Ctrl+H`, enter a search and replacement, then press `Ctrl+Enter` to preview. Multi-range selections, multiline text and regex groups are supported. Toggle changes with Space. To prefix every line, search for `^` and enable regex, multiline anchors and zero-width matches.
+* **Edit several tabs together.** Choose multiple documents in `Ctrl+H`, or run the multi-document replace command. Select editable tabs or limit the review to unsaved work. Check edits by file or by match, then verify full paths and counts. Each tab has its own undo step. Files change on disk only when you save.
 * **Inspect and extract records.** Click the long-line badge, double-click a line number or press `Enter` to page through a record. `Ctrl+F` searches the current page. Check 「整行」 and press `Enter` to search across all pages. Use `Shift+Enter` for the previous match and `Ctrl+G` for a specific column. Move with the arrow keys, `Page Up/Down` or `Home/End`. Hold `Shift` while moving or clicking to extend the selection. `Esc` clears it and `Ctrl+A` selects the current view. Copy with `Ctrl+C` or include source line numbers with `Ctrl+Shift+C`. Right-click to create a draft or stream complete records in the original encoding. Hidden rows stay excluded.
 * **Protect external edits.** Change notifications are grouped per file. When the app detects a change, it refreshes clean documents. With unsaved edits, choose “对比磁盘…” in the notification or save prompt to review the current file and merge selected changes into the editor. Before saving an editable file, the app checks the entire original byte stream for changes, including edits that preserve size and modification time. Save a copy, reload, or confirm an overwrite. If the destination changes again during confirmation, the app stops the save and keeps your edits.
 * **Industrial encodings**: auto-detect and switch between UTF-8 / UTF-16, GBK / GB18030 / Big5 / Shift-JIS, EUC-JP / KR and KOI8-R / U. Encoding and line endings survive save and export, so logs from devices and ECUs need no pre-conversion.
@@ -686,7 +688,7 @@ Search shortcuts by action name, macro, key combination or configuration ID. Sep
 | `Ctrl+F` / `F3` / `Shift+F3` | Find / next match / previous match. Line queries can also navigate matching lines. |
 | `Ctrl+Alt+←` / `Ctrl+Alt+→` | Go back / forward across tabs, search selections and source rows |
 | `Ctrl+Shift+Backspace` | Go to the last edit |
-| `Ctrl+H` | Preview replacements across the file or selected ranges. Apply checked edits with one undo or create a separate draft. |
+| `Ctrl+H` | Preview replacements in a file, selections or multiple tabs. Undo per tab or create a draft for a single document. |
 | `Ctrl+Shift+F` | Filter / highlight lines… |
 | `Ctrl+Shift+H` | Find in files… |
 | `F4` / `Shift+F4` | Next / previous file search result |

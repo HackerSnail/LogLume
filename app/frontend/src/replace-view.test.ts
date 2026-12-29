@@ -184,3 +184,120 @@ it("bounds visible preview text without splitting surrogate pairs or changing co
     line: 2, column: 3, before: "", after: "", removed: "aaaa…", added: "abc…",
   });
 });
+
+function multiple() {
+  const targets = ["val A\nval AA", "b\nval B", "val 草稿", "skip"].map((doc, i) => {
+    const view = new EditorView({ parent: document.body, state: EditorState.create({ doc, extensions: [history()] }) });
+    views.push(view);
+    return { id: i + 5, name: "same.txt", title: "dir" + i + "/same.txt", dirty: i === 2, view,
+      current: vi.fn(() => true), activate: vi.fn() };
+  });
+  const host = { ...targets[0], multiple: true, targets: () => targets.filter(t => t.current()),
+    valid: vi.fn(() => true), notify: vi.fn(), closed: vi.fn(), create: vi.fn().mockResolvedValue(true) };
+  const dialog = new ReplaceDialog(host);
+  input("find", "val");
+  input("replacement", "changed");
+  return { host, targets, dialog, texts: () => targets.map(t => t.view.state.doc.toString()) };
+}
+const file = (id: number) => el(`.rp-doc[data-id='${id}'] button`);
+const check = (id: number) => el(`.rp-doc[data-id='${id}'] input`) as HTMLInputElement;
+const decide = (action: string) => document.querySelector<HTMLButtonElement>(`.rp-confirm [data-choice=${action}]`)!;
+
+describe("multiple document dialog", () => {
+  it("retains individual checks between files and confirms only selected changes with full paths", async () => {
+    const { host, texts, targets } = multiple();
+    expect(field("scope").value).toBe("tabs");
+    expect(btn("draft").hidden).toBe(true);
+    expect(count()).toContain("4 / 4");
+    btn("preview").click();
+    await done();
+    expect(count()).toContain("3 份 · 已勾选 4 / 4");
+    press("ArrowDown");
+    press(" ");
+    expect(check(5).indeterminate).toBe(true);
+    file(6).click();
+    expect(el(".rp-file").textContent).toBe("dir1/same.txt");
+    expect(el(".rp-list b").textContent).toBe("2:1");
+    check(7).click();
+    expect(check(8).disabled).toBe(true);
+    file(5).click();
+    expect(el(".rp-list .current").dataset.index).toBe("1");
+    expect(el(".rp-list .current").getAttribute("aria-selected")).toBe("false");
+    file(8).click();
+    expect(count()).toContain("2 份 · 已勾选 2 / 4");
+    expect(btn("reveal").disabled).toBe(true);
+    btn("apply").click();
+    expect(document.activeElement).toBe(decide("cancel"));
+    expect(Array.from(document.querySelectorAll("#rp-confirm-files bdi"), el => el.textContent)).toEqual([
+      "dir0/same.txt", "dir1/same.txt",
+    ]);
+    decide("cancel").dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true }));
+    expect(document.activeElement?.id).toBe("rp-confirm-files");
+    decide("cancel").click();
+    await until(() => expect(btn("apply").disabled).toBe(false));
+    expect(texts()).toEqual(["val A\nval AA", "b\nval B", "val 草稿", "skip"]);
+    btn("apply").click();
+    decide("apply").click();
+    await until(() => expect(host.closed).toHaveBeenCalledOnce());
+    expect(texts()).toEqual(["changed A\nval AA", "b\nchanged B", "val 草稿", "skip"]);
+    expect(replaceJob).toHaveBeenCalledTimes(4);
+    expect(undo(targets[1].view)).toBe(true);
+    expect(texts().slice(0, 2)).toEqual(["changed A\nval AA", "b\nval B"]);
+  });
+
+  it("distinguishes selecting files from selecting their changes and allows returning to single scope", async () => {
+    multiple();
+    field("files").click();
+    expect(btn("preview").disabled).toBe(true);
+    btn("dirty").click();
+    expect(count()).toContain("1 / 4");
+    file(5).click();
+    btn("preview").click();
+    await done();
+    expect(count()).toContain("3 / 3");
+    field("files").click();
+    expect(btn("apply").disabled).toBe(true);
+    field("all").click();
+    expect(count()).toContain("2 / 3");
+    expect(field("files").indeterminate).toBe(true);
+    btn("again").click();
+    expect(count()).toContain("2 / 4");
+    expect(check(7).checked).toBe(true);
+    input("scope", "all", "change");
+    btn("preview").click();
+    await done();
+    expect(btn("draft").hidden).toBe(false);
+    expect(count()).toContain("2 / 2");
+  });
+
+  it("cannot apply a stale confirmation or silently add excluded files during a reload", async () => {
+    const { targets, texts, dialog, host } = multiple();
+    check(7).click();
+    btn("preview").click();
+    await done();
+    dialog.invalidate(7);
+    expect(btn("apply").disabled).toBe(false);
+    btn("apply").click();
+    targets[1].current.mockReturnValue(false);
+    dialog.invalidate(6);
+    decide("apply").click();
+    await until(() => expect(btn("preview").disabled).toBe(false));
+    expect(status()).toContain("重新预览");
+    expect(btn("apply").disabled).toBe(true);
+    expect(count()).toContain("2 / 3");
+    expect(check(7).checked).toBe(false);
+    expect(texts()[0]).toBe("val A\nval AA");
+    expect(host.closed).not.toHaveBeenCalled();
+  });
+
+  it("jumps to the chosen document and exact original selection", async () => {
+    const { targets, host } = multiple();
+    btn("preview").click();
+    await done();
+    file(6).click();
+    press("Enter");
+    expect(host.closed).toHaveBeenCalledOnce();
+    expect(targets[1].activate).toHaveBeenCalledOnce();
+    expect(targets[1].view.state.selection.main).toMatchObject({ from: 2, to: 5 });
+  });
+});

@@ -118,6 +118,8 @@ export function expansion(match: RegExpExecArray, template: string, budget: numb
 }
 
 export interface ReplaceRequest extends ReplaceOptions {
+  /** Remaining space across previously reviewed documents. */
+  remaining?: { changes: number; insert: number };
   /** A selected hit still needs the entire original search range for
    * lookaround, anchors, named captures and prefix/suffix substitutions. */
   only?: { from: number; to: number };
@@ -130,7 +132,7 @@ function replacementText(options: ReplaceOptions): string {
 export function reviewReplacements(
   slices: Iterable<{ from: number; text: string }>, options: ReplaceRequest,
 ): ReplacePlan {
-  if (!options.only) return planReplacements(slices, options);
+  if (!options.only) return planReplacements(slices, options, options.remaining);
   const re = buildReplaceRe(options.find, options.mode, options.caseSensitive, options);
   if ("error" in re) throw new Error(re.error);
   const { from, to } = options.only;
