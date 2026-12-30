@@ -189,6 +189,7 @@ pub fn run() {
             selection::doc_selection_export,
             selection::report::selection_report,
             selection::report::selection_report_reply,
+            selection::report::generated::export_text_stream,
             export_file::export_text,
             query::export_lines,
             commands::export_cancel,

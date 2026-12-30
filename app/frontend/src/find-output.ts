@@ -2,7 +2,8 @@ import type { Text } from "@codemirror/state";
 import type { MatchIndex } from "./find-index";
 import { BOOKMARKS_PER_DOC_MAX } from "./bookmarks-store";
 import { clipboardLine } from "./parser-results";
-import { HitText, HIT_LIMIT_MESSAGE, MAX_HIT_BYTES } from "./hit-text";
+import { decimal } from "./decimal";
+import { DistinctHits, HIT_LIMIT_MESSAGE, MAX_HIT_BYTES } from "./hit-text";
 
 /** Zero-based, half-open ordinal ranges. Even "check all" on a very dense
  * search needs just one pair. Captured arrays are immutable during output. */
@@ -96,45 +97,118 @@ export function hitBookmarks(doc: Text, hits: MatchIndex, ranges: HitRanges, exi
   return [...lines].sort((a,b) => a - b);
 }
 
-/** Build bounded pieces, never an array containing millions of JS strings.
- * Byte accounting is in UTF-8, including separators and the TSV header. */
-export async function hitOutput(doc: Text, hits: MatchIndex, ranges: HitRanges, mode: HitFormat,
-  signal: AbortSignal, progress?: (n: number) => void, limit = MAX_HIT_BYTES, unique = false) {
-  signal.throwIfAborted();
-  const output = mode === "tsv" ? new HitText(false,limit,"\r\n","行号\t列号\t匹配文本")
-    : new HitText(unique && mode === "matches",limit);
-  const append = (from: number, to: number, rows: number) => {
-    if (to - from > limit) throw tooLong();
-    const value = doc.sliceString(from,to);
-    if (mode === "tsv") {
-      const line = doc.lineAt(from);
-      output.append(clipboardLine([String(line.number), String(from - line.from + 1), value]));
-    } else output.append(value, rows);
-  };
-  let last = performance.now(), checks = 0;
-  const due = () => (++checks & 255) === 0 && performance.now() - last >= 10;
-  const pause = async () => {
-    progress?.(output.count);
-    await new Promise(resolve => setTimeout(resolve,0));
-    signal.throwIfAborted();
-    last = performance.now();
-  };
-  if (mode === "lines") {
-    for (const { first, last, from, to } of hitLines(doc, hits, ranges)) {
-      append(from, to, last - first + 1);
-      if (due()) await pause();
+export interface HitStats { count: number; skipped?: number }
+const SLICE = 64 * 1024;
+const HEADER = "行号\t列号\t匹配文本";
+
+/** Keep astral characters together even when a single match is many MiB. */
+function* slices(doc: Text, start: number, end: number) {
+  for (let pos = start; pos < end;) {
+    let to = Math.min(end, pos + SLICE);
+    let value = doc.sliceString(pos, to);
+    if (to < end && /[\uD800-\uDBFF]$/.test(value)) {
+      value = value.slice(0, -1);
+      to--;
     }
+    yield value;
+    pos = to;
+  }
+}
+
+function* tsvValue(doc: Text, from: number, to: number) {
+  // Decide the prefix before emitting leading whitespace, including when
+  // a tab/newline run crosses a block. Only a signed candidate can need
+  // the whole numeric literal for the shared exact decimal check.
+  for (const part of slices(doc, from, to)) {
+    const first = part.trimStart()[0];
+    if (!first) continue;
+    if (first === "=" || first === "@" ||
+        ((first === "+" || first === "-") && !decimal(doc.sliceString(from, to)))) yield "'";
+    break;
+  }
+  let space = false;
+  for (const part of slices(doc, from, to)) {
+    const clean = (space ? part.replace(/^[\r\n\t]+/, "") : part).replace(/[\r\n\t]+/g, " ");
+    space = /[\r\n\t]$/.test(part);
+    if (clean) yield clean;
+  }
+}
+
+function* entries(doc: Text, hits: MatchIndex, ranges: HitRanges, mode: HitFormat) {
+  if (mode === "lines") {
+    for (const { first, last, from, to } of hitLines(doc, hits, ranges)) yield { from, to, rows: last - first + 1 };
   } else {
-    const n = ranges.reduce((sum,[a,b]) => sum + b - a, 0);
-    if ((!unique || mode !== "matches") && n * 2 - 1 > limit) throw tooLong();
-    for (const [start,end] of ranges) {
-      for (let i = start; i < end; i++) {
-        const { from, to } = hits.at(i);
-        append(from,to,1);
-        if (due()) await pause();
+    for (const [start, end] of ranges) for (let i = start; i < end; i++) {
+      const { from, to } = hits.at(i);
+      yield { from, to, rows: 1 };
+    }
+  }
+}
+
+/** One formatter for the clipboard, drafts and disk. Never expand all
+ * hits into an array, even for dense matches on a single physical line. */
+export async function* hitChunks(doc: Text, hits: MatchIndex, ranges: HitRanges, mode: HitFormat,
+  signal: AbortSignal, progress?: (n: number) => void, unique = false, limit = Infinity): AsyncGenerator<string, HitStats> {
+  signal.throwIfAborted();
+  const seen = unique && mode === "matches" ? new DistinctHits() : undefined;
+  const tsv = mode === "tsv";
+  let count = 0, checks = 0, last = performance.now();
+  let buffer = tsv ? HEADER : "";
+  for (const { from, to, rows } of entries(doc, hits, ranges, mode)) {
+    if ((++checks & 255) === 0 && performance.now() - last >= 10) {
+      progress?.(count);
+      await new Promise(resolve => setTimeout(resolve, 0));
+      signal.throwIfAborted();
+      last = performance.now();
+    }
+    if (to - from > limit) throw tooLong();
+    const value = seen || to - from <= SLICE ? doc.sliceString(from, to) : undefined;
+    if (seen && !seen.add(value!)) continue;
+    count += rows;
+    if (tsv) {
+      const line = doc.lineAt(from);
+      buffer += `\r\n${line.number}\t${from - line.from + 1}\t`;
+    } else if (count !== rows) buffer += "\n";
+    if (to - from <= SLICE) buffer += tsv ? clipboardLine([value!]) : value!;
+    else {
+      for (const part of tsv ? tsvValue(doc, from, to) : slices(doc, from, to)) {
+        buffer += part;
+        if (buffer.length >= SLICE) {
+          progress?.(count);
+          yield buffer;
+          signal.throwIfAborted();
+          buffer = "";
+        }
       }
+    }
+    if (buffer.length >= SLICE) {
+      progress?.(count);
+      yield buffer;
+      signal.throwIfAborted();
+      buffer = "";
     }
   }
   signal.throwIfAborted();
-  return output.finish();
+  if (!count) throw new Error("没有可提取的命中");
+  if (buffer) yield buffer;
+  return { count, ...(seen?.skipped ? { skipped: seen.skipped } : {}) };
+}
+
+export async function hitOutput(doc: Text, hits: MatchIndex, ranges: HitRanges, mode: HitFormat,
+  signal: AbortSignal, progress?: (n: number) => void, limit = MAX_HIT_BYTES, unique = false) {
+  signal.throwIfAborted();
+  if (mode !== "lines" && (!unique || mode !== "matches") &&
+      ranges.reduce((n, [a, b]) => n + b - a, 0) * 2 - 1 > limit) throw tooLong();
+  const chunks = hitChunks(doc, hits, ranges, mode, signal, progress, unique, limit);
+  const encoder = new TextEncoder();
+  const parts: string[] = [];
+  let bytes = 0;
+  for (;;) {
+    const next = await chunks.next();
+    signal.throwIfAborted();
+    if (next.done) return { text: parts.join(""), ...next.value };
+    bytes += encoder.encode(next.value).length;
+    if (bytes > limit) throw tooLong();
+    parts.push(next.value);
+  }
 }

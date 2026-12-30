@@ -1,7 +1,7 @@
 import { Text } from "@codemirror/state";
 import { describe, expect, it, vi } from "vitest";
 import { indexMatches, MatchIndex } from "./find-index";
-import { hitBookmarks, HitChecks, hitLines, hitOutput, type HitRanges } from "./find-output";
+import { hitBookmarks, HitChecks, hitChunks, hitLines, hitOutput, type HitRanges } from "./find-output";
 
 function setup(text: string, find: string) {
   const doc = Text.of(text.split("\n"));
@@ -59,6 +59,44 @@ describe("search result selection", () => {
 });
 
 describe("full search result text", () => {
+  it("streams more than 16 MiB without splitting a surrogate and honours disjoint checked hits", async () => {
+    const value = "x".repeat(65535) + "🚗" + "中".repeat(6000000);
+    const doc = Text.of([value, "skip", "last"]);
+    const hits = new MatchIndex({ words: Uint32Array.of(0, value.length, 0, 1, value.length + 1, 4, 5, 3), skipped: 0 });
+    const signal = new AbortController().signal;
+    const ranges: HitRanges = [[0, 1], [2, 3]];
+    for (const mode of ["matches", "lines"] as const) {
+      let offset = 0;
+      const expected = value + "\nlast";
+      const chunks = hitChunks(doc, hits, ranges, mode, signal);
+      for (;;) {
+        const part = await chunks.next();
+        if (part.done) { expect(part.value.count).toBe(2); break; }
+        expect(part.value.length).toBeLessThan(200000);
+        expect(/^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/.test(part.value)).toBe(false);
+        expect(expected.startsWith(part.value, offset)).toBe(true);
+        offset += part.value.length;
+      }
+      expect(offset).toBe(expected.length);
+    }
+    await expect(hitOutput(doc, hits, ranges, "matches", signal)).rejects.toThrow("16 MiB");
+  });
+
+  it("keeps one field across chunks of tabs, formula prefixes, Unicode and signed numbers", async () => {
+    const signal = new AbortController().signal;
+    for (const [input, clean] of [
+      ["\t".repeat(70000) + "@cmd\t\t🚗", "' @cmd 🚗"],
+      ["-2.5" + "0".repeat(70000), "-2.5" + "0".repeat(70000)],
+      ["+".padStart(70000) + "A", "'" + "+".padStart(70000) + "A"],
+      ["x".repeat(65535) + "\t\n\tabc", "x".repeat(65535) + " abc"],
+    ]) {
+      const doc = Text.of(input.split("\n"));
+      const hits = new MatchIndex({ words: Uint32Array.of(0, input.length, 0, 1), skipped: 0 });
+      const result = await hitOutput(doc, hits, [[0, 1]], "tsv", signal);
+      expect(result.text === "行号\t列号\t匹配文本\r\n1\t1\t" + clean).toBe(true);
+    }
+  });
+
   it("retains exact matches and original lines without duplicate or extra trailing lines", async () => {
     const { doc,hits,checks,signal } = setup("aX X\nY\n\nX\nend", "X\\nY|X\\n|X");
     expect(hits.count).toBe(3);

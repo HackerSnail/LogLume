@@ -14,6 +14,8 @@ use std::sync::{mpsc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{ipc::Channel, AppHandle, Manager};
 
+pub(crate) mod generated;
+
 #[derive(Deserialize)]
 pub struct Section {
     selection: SelectionRequest,

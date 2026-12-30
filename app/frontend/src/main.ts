@@ -6022,7 +6022,7 @@ async function openEditorFind(id: number, initial?: string, repeat?: 1 | -1): Pr
       bar = new EditorFindBar(editor.view, seed => {
         if (activeEditor() === editor) void openReplacePreview(seed);
       }, {
-        create: newDraft,
+        docId: id, create: newDraft,
         bookmarks: () => editor.bookmarkLines(),
         apply: lines => {
           editor.bookmarkBatch()(lines);

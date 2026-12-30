@@ -4,7 +4,7 @@ import { exportText, IpcError } from "./ipc";
 import { changePreview } from "./replace-job";
 import type { MatchIndex } from "./find-index";
 import type { CaptureSource } from "./find-capture";
-import { HitChecks, hitBookmarks, hitOutput, type HitFormat, type HitRanges } from "./find-output";
+import { HitChecks, hitBookmarks, hitChunks, hitOutput, type HitFormat, type HitRanges, type HitStats } from "./find-output";
 import { VirtualScroll } from "./virtualscroll";
 import "./find-list.css";
 
@@ -14,6 +14,7 @@ type Action = "copy" | "draft" | "export" | "preview";
 type Output = HitFormat | "template";
 
 export interface FindActions {
+  docId?: number;
   create(text: string, name: string): Promise<boolean>;
   bookmarks(): number[];
   apply(lines: number[]): void;
@@ -33,7 +34,7 @@ const template = `
     <label class="ef-unique" title="完全相同的值只取第一个，区分大小写，最多 20 万个不同值"><input type="checkbox">去重</label>
     <button data-hit="copy" title="复制勾选项，未勾选时复制全部命中">复制</button>
     <button data-hit="draft" title="提取为新文档，保留原文">提取</button>
-    <button data-hit="export" title="另存为 UTF-8 文件，最多 16 MiB">导出…</button>
+    <button data-hit="export" title="分块另存为 UTF-8 文件，可中途停止。捕获组模板最多 16 MiB">导出…</button>
     <button data-hit="marks" title="给匹配所在的原始行添加书签，最多 2,000 条">加书签</button>
     <button data-hit="stop" hidden>停止</button>
   </div>
@@ -284,7 +285,36 @@ export class FindList {
     if (action !== "preview" || document.activeElement !== this.template) this.focus();
     this.update();
     this.tell("正在提取…");
+    const unit = mode === "lines" ? "行" : "处";
+    const complete = ({ count, skipped }: HitStats) => {
+      if (this.job !== job) return;
+      const actionName = action === "copy" ? "已复制" : action === "draft" ? "已提取" : "已导出";
+      this.tell(`${actionName} ${count.toLocaleString()} ${unit}` +
+        (skipped ? ` · 已去除 ${skipped.toLocaleString()} 处重复值` : ""));
+    };
     try {
+      if (action === "export" && mode !== "template") {
+        const target = await save({ defaultPath: name });
+        signal.throwIfAborted();
+        if (!target) { this.tell(""); return; }
+        const { streamText } = await import("./text-stream");
+        let count = 0;
+        const chunks = hitChunks(doc, hits, ranges, mode, signal, n => { count = n; }, unique);
+        const result = await streamText(chunks, {
+          path: target, docId: this.actions?.docId, signal,
+          current: () => this.job === job && this.doc === doc && this.hits === hits,
+          progress: (bytes, committing) => {
+            if (committing) {
+              this.committing = true;
+              this.update();
+              this.tell("正在写入目标文件…");
+            } else this.tell(`正在导出 ${count.toLocaleString()} ${unit} · ${(bytes / 1048576).toFixed(1)} MiB，可停止`);
+          },
+        });
+        if (result) complete(result);
+        else if (this.job === job) this.tell("已取消导出，目标文件保持原样");
+        return;
+      }
       let output: { text: string; count: number; skipped?: number };
       if (mode === "template") {
         if (!this.capture) throw new Error("请先开启正则查找");
@@ -302,7 +332,7 @@ export class FindList {
         output = await hitOutput(doc, hits, ranges, mode, signal,
           n => this.tell(`已提取 ${n.toLocaleString()} ${mode === "lines" ? "行" : "处"}，可随时停止`), undefined, unique);
       }
-      const { text, count, skipped } = output;
+      const { text } = output;
       signal.throwIfAborted();
       const target = action === "export" ? await save({ defaultPath: name }) : undefined;
       signal.throwIfAborted();
@@ -314,10 +344,7 @@ export class FindList {
         if (!await this.actions?.create(text, name)) throw new Error("无法新建结果文档");
       } else if (target) await exportText(target, text);
       else throw new Error("请选择有效的导出路径");
-      if (this.job !== job) return;
-      const actionName = action === "copy" ? "已复制" : action === "draft" ? "已提取" : "已导出";
-      this.tell(`${actionName} ${count.toLocaleString()} ${mode === "lines" ? "行" : "处"}` +
-        (skipped ? ` · 已去除 ${skipped.toLocaleString()} 处重复值` : ""));
+      complete(output);
     } catch (err) {
       if (this.job === job) this.tell(err instanceof IpcError ? err.zh : err instanceof Error ? err.message : String(err), true);
     } finally {

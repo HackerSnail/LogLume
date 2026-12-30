@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-30 — 编辑器查找结果支持分块导出完整匹配、所在行和 TSV
+
+**Files:** `app/frontend/src/{find-list,find-output,find-output.test,hit-text,main,text-stream,text-stream.test}.ts`、`app/src-tauri/src/{lib,selection/report,selection/report/generated,selection/report/generated/tests}.rs`、`README.md`、`docs/features.md`。
+**Why:** 大量匹配或单条超长记录导出时容易超过 16 MiB。完整匹配、所在行和带行列号的 TSV 现在按需分块写入 UTF-8 文件，保留离散勾选、去重和 TSV 公式防护。导出时可查看进度并停止。逐块核对序号和实际字节数，最终确认后再发布，取消、来源失效或写入中断时保留原目标文件。复制、新建文档和捕获组模板导出仍限 16 MiB。
+**验证:** `npm --prefix app/frontend test -- src/text-stream.test.ts src/find-output.test.ts src/editor-find.test.ts src/find-capture.test.ts src/find-index.test.ts src/parser-results.test.ts src/find-report.test.ts src/bookmark-view.test.ts src/ipc-doc.test.ts` 97 通过，`npm --prefix app/frontend test -- --maxWorkers=3 --minWorkers=1` 1159 通过，`npm --prefix app/frontend run build` 通过。`cargo test --locked -p lumelog-app --lib selection::report::` 7 通过，`cargo test --locked --workspace` 997 通过、1 忽略，`cargo clippy --locked --workspace --all-targets -- -D warnings` 通过。覆盖超过 16 MiB 的中文及表情、跨块 TSV、勾选区间、传输顺序和字节数异常、取消、来源失效及硬链接保护。
+
 ## 2026-12-30 — 恢复含超长行的会话时避免首次切换标签卡住
 
 **Files:** `app/frontend/src/{editor-navigation,editor-wrap,editor,editor.test,main,navigation.test}.ts`、`docs/features.md`。
