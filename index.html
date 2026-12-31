@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="description" content="LogLume 澄章，面向超大日志、工控编码和日常文本编辑的本地优先工具。" />
+    <title>LogLume · 澄章</title>
+    <link rel="stylesheet" href="styles.css" />
+    <script src="site-config.js" defer></script>
+    <script src="site.js" defer></script>
+  </head>
+  <body>
+    <header class="site-header">
+      <a class="brand" href="#top" aria-label="LogLume 首页">
+        <span class="brand-mark">L</span>
+        <span>LogLume</span>
+      </a>
+      <nav class="nav-links" aria-label="主导航">
+        <a href="#features">功能</a>
+        <a href="#platforms">平台</a>
+        <a href="#workflow">工作流</a>
+        <a href="https://github.com/HackerSnail/LogLume" rel="noreferrer">GitHub</a>
+      </nav>
+      <a class="nav-cta" data-release-link href="https://github.com/HackerSnail/LogLume/releases/latest">下载</a>
+    </header>
+
+    <main id="top">
+      <section class="hero shell">
+        <div class="hero-copy">
+          <p class="eyebrow"><span class="dot"></span>本地优先的日志与文本工作台</p>
+          <h1>把复杂日志，<em>读成清晰现场。</em></h1>
+          <p class="hero-lede">LogLume 是一款轻量、快速、离线可用的编辑器。打开超大日志，保留原始编码，定位异常上下文，再把结果交给团队。</p>
+          <div class="hero-actions">
+            <a class="button button-primary" data-release-link href="https://github.com/HackerSnail/LogLume/releases/latest">下载最新版本 <span>↗</span></a>
+            <a class="button button-ghost" href="https://github.com/HackerSnail/LogLume" rel="noreferrer">查看源码 <span>⌘</span></a>
+          </div>
+          <div class="hero-meta"><span>Windows</span><span>macOS</span><span>Linux</span><span>HarmonyOS / 深开鸿</span></div>
+        </div>
+        <div class="hero-art" aria-label="LogLume 界面预览">
+          <div class="window-card">
+            <div class="window-bar"><span class="window-dot red"></span><span class="window-dot yellow"></span><span class="window-dot green"></span><span class="window-title">现场日志 · 2026-12-31</span></div>
+            <div class="window-body">
+              <aside class="mini-sidebar"><span class="mini-icon active">▤</span><span class="mini-icon">⌕</span><span class="mini-icon">⌘</span><span class="mini-icon">◫</span></aside>
+              <div class="mini-editor">
+                <div class="mini-tabs"><span class="tab active">gateway.log</span><span class="tab">can-trace.asc</span></div>
+                <div class="code-lines">
+                  <div><b>00124</b><span class="muted">12:41:08.920</span> <span class="cyan">INFO</span> gateway connected</div>
+                  <div><b>00125</b><span class="muted">12:41:09.104</span> <span class="cyan">INFO</span> channel=can0 bitrate=500k</div>
+                  <div class="selected"><b>00126</b><span class="muted">12:41:09.881</span> <span class="orange">WARN</span> timeout waiting for ECU</div>
+                  <div><b>00127</b><span class="muted">12:41:10.014</span> <span class="pink">ERROR</span> frame 0x7E8 missing response</div>
+                  <div><b>00128</b><span class="muted">12:41:10.120</span> <span class="cyan">INFO</span> retry 1/3</div>
+                  <div><b>00129</b><span class="muted">12:41:10.421</span> <span class="cyan">INFO</span> recovery started</div>
+                </div>
+                <div class="mini-status"><span>UTF-8 · LF</span><span>Ln 126, Col 42</span><span class="status-good">● Watching</span></div>
+              </div>
+            </div>
+          </div>
+          <div class="glow glow-a"></div><div class="glow glow-b"></div>
+        </div>
+      </section>
+
+      <section class="signal-strip shell" aria-label="产品能力摘要">
+        <div><strong>4 GiB+</strong><span>超大日志</span></div>
+        <div><strong>10+</strong><span>常用编码</span></div>
+        <div><strong>0</strong><span>云端上传</span></div>
+        <div><strong>1</strong><span>清晰现场</span></div>
+      </section>
+
+      <section id="features" class="section shell">
+        <div class="section-heading"><p class="eyebrow">为什么是 LogLume</p><h2>专注于你真正要解决的那一行。</h2><p>从设备输出到最终报告，减少转码、复制和来回切换，让排查过程保持在同一个上下文里。</p></div>
+        <div class="feature-grid">
+          <article class="feature-card feature-wide"><span class="feature-icon">↯</span><h3>打开大文件，保持轻盈</h3><p>分块索引和虚拟列表只读取当前视口。滚动条、End 和精确列号都能到达文件末端，异常长行会明确标记预览边界。</p><div class="feature-code"><span>index</span><span>→</span><span>window</span><span>→</span><span>context</span></div></article>
+          <article class="feature-card"><span class="feature-icon">中</span><h3>原编码，原样保留</h3><p>UTF-8、UTF-16、GBK、GB18030、Big5、Shift-JIS 等编码自动识别，保存时保留行尾和源格式。</p></article>
+          <article class="feature-card"><span class="feature-icon">⌕</span><h3>从异常跳到现场</h3><p>目录查找、正则、行过滤、时间窗口和上下文提取组合使用，命中结果可以复制、书签或导出。</p></article>
+          <article class="feature-card"><span class="feature-icon">◈</span><h3>工业数据原生入口</h3><p>DBC、CAN、ASC、BLF、MF4 与日志表格在同一个工作台里，解析结果可以直接回到原文位置。</p></article>
+          <article class="feature-card"><span class="feature-icon">⌘</span><h3>本地、可控、可恢复</h3><p>文件不离开本机。外部改写、保存冲突、草稿恢复和取消操作都有明确的安全边界。</p></article>
+        </div>
+      </section>
+
+      <section id="workflow" class="workflow-section">
+        <div class="shell workflow-layout"><div><p class="eyebrow">一个连贯的排查流程</p><h2>从原始字节，到团队共识。</h2><p>打开文件，筛选异常，保留上下文，导出证据。每一步都可以回到原始行号。</p></div><div class="workflow-steps"><div class="step"><span>01</span><div><h3>打开</h3><p>自动识别编码和行尾，超大文件进入只读分段模式。</p></div></div><div class="step"><span>02</span><div><h3>定位</h3><p>按关键词、正则、时间和字段组合过滤，保留完整上下文。</p></div></div><div class="step"><span>03</span><div><h3>交付</h3><p>复制、书签、提取或导出，让现场证据可以复现。</p></div></div></div></div>
+      </section>
+
+      <section id="platforms" class="section shell platforms-section">
+        <div class="section-heading"><p class="eyebrow">一次构建，到处使用</p><h2>你的系统，你的工作台。</h2><p>桌面端与鸿蒙端共享同一套设计语言和核心工作流，构建产物由 CI 统一生成。</p></div>
+        <div class="platform-grid"><div class="platform-card"><span class="platform-logo">⊞</span><div><h3>Windows</h3><p>NSIS / MSI 安装包</p></div></div><div class="platform-card"><span class="platform-logo">●</span><div><h3>macOS</h3><p>Intel / Apple Silicon DMG</p></div></div><div class="platform-card"><span class="platform-logo">◐</span><div><h3>Linux</h3><p>Deb / AppImage</p></div></div><div class="platform-card platform-harmony"><span class="platform-logo">鸿</span><div><h3>HarmonyOS</h3><p>Stage HAP · 深开鸿适配</p></div></div></div>
+      </section>
+
+      <section class="final-cta shell"><div><p class="eyebrow">准备好开始了吗</p><h2>让下一次排查，少一点等待。</h2></div><a class="button button-primary" data-release-link href="https://github.com/HackerSnail/LogLume/releases/latest">获取 LogLume <span>↗</span></a></section>
+    </main>
+
+    <footer class="site-footer shell"><span>© 2026 LogLume · 澄章</span><span>本地优先，保持清晰。</span><a href="https://github.com/HackerSnail/LogLume" rel="noreferrer">GitHub ↗</a></footer>
+  </body>
+</html>
