@@ -12,9 +12,12 @@ for (const file of ['index.html', 'styles.css', 'site.js']) {
 
 const repository = process.env.GITHUB_REPOSITORY || 'HackerSnail/LogLume';
 const releaseUrl = `https://github.com/${repository}/releases/latest`;
+const giteeReleaseUrl = 'https://gitee.com/hackerSnail/log-lume/releases';
 const payload = `window.LOG_LUME_SITE = ${JSON.stringify({
   repository,
   releaseUrl,
+  githubReleaseUrl: releaseUrl,
+  giteeReleaseUrl,
   version: process.env.GITHUB_REF_NAME || 'development',
 })};\n`;
 await writeFile(join(dist, 'site-config.js'), payload, 'utf8');
