@@ -169,6 +169,71 @@ jobs:
           path: app/harmony/entry/build/default/outputs/default/LogLume-Harmony-${{ matrix.arch }}.hap
           if-no-files-found: error
 
+  # Linux release packages. Keep the build on an Ubuntu 22.04 glibc baseline
+  # so the AppImage remains runnable on older supported distributions. This
+  # also emits the RPM package that the desktop matrix did not collect before.
+  package-linux:
+    name: Linux packages (AppImage, deb, rpm)
+    if: >
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' &&
+      (github.ref == 'refs/heads/main' ||
+       github.ref == 'refs/heads/master' ||
+       github.ref == 'refs/heads/feat/marketing-site-ci' ||
+       startsWith(github.ref, 'refs/tags/v')))
+    runs-on: ubuntu-22.04
+    env:
+      APPIMAGE_EXTRACT_AND_RUN: 1
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential cmake pkg-config curl wget ca-certificates xz-utils unzip \
+            git file sudo binutils \
+            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf \
+            libfuse2 libasound2-dev libssl-dev rpm
+          sudo rm -rf /var/lib/apt/lists/*
+
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app/src-tauri
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm --prefix app/frontend ci
+
+      - name: Build Linux packages
+        run: app/frontend/node_modules/.bin/tauri build --bundles appimage,deb,rpm
+
+      - name: Upload AppImage
+        uses: actions/upload-artifact@v4
+        with:
+          name: lumelog-Linux-AppImage
+          path: target/release/bundle/appimage/*.AppImage
+          if-no-files-found: error
+
+      - name: Upload deb
+        uses: actions/upload-artifact@v4
+        with:
+          name: lumelog-Linux-deb
+          path: target/release/bundle/deb/*.deb
+          if-no-files-found: error
+
+      - name: Upload rpm
+        uses: actions/upload-artifact@v4
+        with:
+          name: lumelog-Linux-rpm
+          path: target/release/bundle/rpm/*.rpm
+          if-no-files-found: error
+
   marketing-site:
     name: Marketing site (build)
     runs-on: ubuntu-latest

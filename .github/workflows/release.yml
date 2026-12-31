@@ -51,7 +51,7 @@ jobs:
         if: matrix.platform.runs-on == 'ubuntu-22.04'
         run: |
           sudo apt update
-          sudo apt install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+          sudo apt install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf rpm
 
       - name: Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -89,6 +89,7 @@ jobs:
             target/${{ matrix.platform.target }}/release/bundle/dmg/*.dmg
             target/${{ matrix.platform.target }}/release/bundle/deb/*.deb
             target/${{ matrix.platform.target }}/release/bundle/appimage/*.AppImage
+            target/${{ matrix.platform.target }}/release/bundle/rpm/*.rpm
           if-no-files-found: warn
 
   harmonyos:
@@ -303,5 +304,5 @@ jobs:
             curl -sf -X POST "https://gitee.com/api/v5/repos/${OWNER}/${REPO}/releases/${TAG}/assets" \
               -F "access_token=${TOKEN}" \
               -F "file=@${f}" || { echo "asset upload failed: ${f}" >&2; fail=1; }
-          done < <(find artifacts -type f \( -name '*.exe' -o -name '*.msi' -o -name '*.dmg' -o -name '*.deb' -o -name '*.AppImage' -o -name '*.hap' \) -print0)
+          done < <(find artifacts -type f \( -name '*.exe' -o -name '*.msi' -o -name '*.dmg' -o -name '*.deb' -o -name '*.AppImage' -o -name '*.rpm' -o -name '*.hap' \) -print0)
           test "$fail" -eq 0 || { echo "one or more Gitee asset uploads failed" >&2; exit 1; }
