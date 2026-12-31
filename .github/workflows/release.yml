@@ -90,7 +90,7 @@ jobs:
 
   harmonyos:
     name: Harmony HAP (${{ matrix.abi }})
-    if:false 
+    if: false
     # GitHub-hosted runners do not ship DevEco Studio or the Harmony SDK.
     # Register a Windows self-hosted runner with these labels and install
     # DevEco Studio at the default path used by app/harmony/build.ps1.
@@ -173,7 +173,7 @@ jobs:
 
   kaihongos:
     name: Kaihong HAP (x86_64)
-    if:false
+    if: false
     runs-on: [self-hosted, windows, kaihongos]
     steps:
       - uses: actions/checkout@v4
