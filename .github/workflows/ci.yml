@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, feat/m0-m1-editor-core]
+    branches: [main, feat/m0-m1-editor-core, feat/marketing-site-ci]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -77,6 +77,26 @@ jobs:
 
       - name: Vitest
         run: npx vitest run
+
+  marketing-site:
+    name: Marketing site (build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Build static site
+        run: npm --prefix site run build
+
+      - name: Upload static site artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: lumelog-marketing-site
+          path: site/dist
 
   # Benchmarks (P4/P5) are deliberately NOT in the PR gate — they build a ~1 GiB
   # log and are timing-sensitive. Run them from the Actions UI via workflow_dispatch.

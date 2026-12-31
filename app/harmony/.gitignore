@@ -10,3 +10,7 @@
 *.cer
 *.hap
 /signing/
+/.sign/sign-config.json5
+/.sign/*.p12
+/.sign/*.p7b
+/.sign/*.cer

@@ -1,7 +1,11 @@
 # Build an unsigned HAP, optionally sign and launch on one KaihongOS development VM.
 param(
     [string]$Target,
-    [string]$DevEco = "$env:ProgramFiles\Huawei\DevEco Studio"
+    [string]$DevEco = "$env:ProgramFiles\Huawei\DevEco Studio",
+    [switch]$Sign,
+    [ValidateSet('arm64', 'x86_64')]
+    [string]$Abi = 'arm64',
+    [string]$OutputHap = 'LogLume-debug.hap'
 )
 $ErrorActionPreference = 'Stop'
 $env:DEVECO_SDK_HOME = "$DevEco\sdk"
@@ -14,6 +18,51 @@ $lib = "$toolchain\lib"
 function Invoke-Checked([string]$Tool, [string[]]$Arguments) {
     & $Tool @Arguments
     if ($LASTEXITCODE -ne 0) { throw "$Tool failed ($LASTEXITCODE)" }
+}
+
+function Resolve-ProjectPath([string]$Value) {
+    if ([string]::IsNullOrWhiteSpace($Value)) { return $null }
+    if ([IO.Path]::IsPathRooted($Value)) { return $Value }
+    return [IO.Path]::GetFullPath((Join-Path $PSScriptRoot $Value))
+}
+
+function Read-SigningConfig {
+    $configFile = Join-Path $PSScriptRoot '.sign\sign-config.json5'
+    if (!(Test-Path -LiteralPath $configFile)) { return $null }
+    $raw = Get-Content -LiteralPath $configFile -Raw
+    $json = $raw -replace '(?m)^\s*//.*$','' -replace ',\s*([}\]])','$1'
+    try {
+        $parsed = $json | ConvertFrom-Json
+    } catch {
+        throw "Cannot parse Harmony signing config $configFile`: $($_.Exception.Message)"
+    }
+    $material = $parsed.signingConfigs | Select-Object -First 1 | Select-Object -ExpandProperty material
+    if (!$material) { throw "Harmony signing config has no signingConfigs[0].material: $configFile" }
+    foreach ($name in 'storeFile','storePassword','keyAlias','keyPassword','profile','certpath') {
+        if ([string]::IsNullOrWhiteSpace([string]$material.$name)) {
+            throw "Harmony signing config is missing material.$name"
+        }
+    }
+    $store = Resolve-ProjectPath ([string]$material.storeFile)
+    $profile = Resolve-ProjectPath ([string]$material.profile)
+    $cert = Resolve-ProjectPath ([string]$material.certpath)
+    foreach ($path in @($store,$profile,$cert)) {
+        if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Harmony signing file not found: $path" }
+    }
+    [pscustomobject]@{
+        StoreFile = $store
+        StorePassword = [string]$material.storePassword
+        KeyAlias = [string]$material.keyAlias
+        KeyPassword = [string]$material.keyPassword
+        SignAlg = if ($material.signAlg) { [string]$material.signAlg } else { 'SHA256withECDSA' }
+        Profile = $profile
+        Cert = $cert
+    }
+}
+
+function Sign-Hap($Config, [string]$Unsigned, [string]$Output) {
+    $common = @('-mode','localSign','-keyPwd',$Config.KeyPassword,'-signAlg',$Config.SignAlg,'-keystoreFile',$Config.StoreFile,'-keystorePwd',$Config.StorePassword)
+    Invoke-Checked java.exe (@('-jar',"$lib\hap-sign-tool.jar",'sign-app','-keyAlias',$Config.KeyAlias,'-appCertFile',$Config.Cert,'-profileFile',$Config.Profile,'-inFile',$Unsigned,'-outFile',$Output,'-compatibleVersion','23') + $common)
 }
 
 Push-Location $PSScriptRoot
@@ -47,15 +96,25 @@ process.exit(code);
     if ($LASTEXITCODE -ne 0) { $env:NODE_OPTIONS = '--require=./tools/no-junction.cjs' }
 
     Invoke-Checked hvigorw.bat @('--mode','module','-p','product=default','-p','module=entry@default','-p','buildMode=debug','assembleHap','--no-daemon')
-    if (!$Target) { return }
 
     $out = "$PSScriptRoot\entry\build\default\outputs\default"
-    $work = "$PSScriptRoot\entry\build\vm-sign"
-    New-Item -ItemType Directory -Force $work | Out-Null
-    if ($Target -match '^[0-9.]+:\d+$') { Invoke-Checked $hdc @('tconn',$Target) }
-    $identity = Invoke-Checked $hdc @('-t',$Target,'shell','bm get -u')
-    $udid = [regex]::Match(($identity -join ' '), '[0-9a-fA-F]{64}').Value
-    if (!$udid) { throw 'Cannot read the selected VM UDID' }
+    $unsigned = "$out\entry-default-unsigned.hap"
+    $config = Read-SigningConfig
+    if ($Sign -and !$config) { throw 'Signing was requested but .sign/sign-config.json5 is missing' }
+
+    $hap = $unsigned
+    if ($config) {
+        $hap = Join-Path $out $OutputHap
+        Sign-Hap $config $unsigned $hap
+    } elseif (!$Target) {
+        return
+    } else {
+        $work = "$PSScriptRoot\entry\build\vm-sign"
+        New-Item -ItemType Directory -Force $work | Out-Null
+        if ($Target -match '^[0-9.]+:\d+$') { Invoke-Checked $hdc @('tconn',$Target) }
+        $identity = Invoke-Checked $hdc @('-t',$Target,'shell','bm get -u')
+        $udid = [regex]::Match(($identity -join ' '), '[0-9a-fA-F]{64}').Value
+        if (!$udid) { throw 'Cannot read the selected VM UDID' }
 
     # The public OpenHarmony SDK test identity is for local debug images only.
     $profile = Get-Content "$lib\UnsgnedDebugProfileTemplate.json" -Raw | ConvertFrom-Json
@@ -76,12 +135,16 @@ process.exit(code);
     $certs | Set-Content -Encoding ascii "$work\app.cer"
     $common = @('-mode','localSign','-keyPwd','123456','-signAlg','SHA256withECDSA','-keystoreFile',"$lib\OpenHarmony.p12",'-keystorePwd','123456')
     Invoke-Checked java.exe (@('-jar',"$lib\hap-sign-tool.jar",'sign-profile','-keyAlias','OpenHarmony Application Profile Debug','-profileCertFile',"$lib\OpenHarmonyProfileDebug.pem",'-inFile',"$work\debug.json",'-outFile',"$work\debug.p7b") + $common)
-    $hap = "$out\LogLume-debug.hap"
+    $hap = Join-Path $out $OutputHap
     Invoke-Checked java.exe (@('-jar',"$lib\hap-sign-tool.jar",'sign-app','-keyAlias','OpenHarmony Application Release','-appCertFile',"$work\app.cer",'-profileFile',"$work\debug.p7b",'-inFile',"$out\entry-default-unsigned.hap",'-outFile',$hap,'-compatibleVersion','23') + $common)
+    }
+
+    if (!$Target) { return }
     $install = Invoke-Checked $hdc @('-t',$Target,'install','-r',$hap)
     $install
     if (($install -join ' ') -notmatch 'install bundle successfully') { throw 'HAP installation failed' }
-    Invoke-Checked $hdc @('-t',$Target,'shell','aa start -a EntryAbility -b com.lumelog.harmony')
+    $bundleName = (Get-Content (Join-Path $PSScriptRoot 'AppScope\app.json5') -Raw | ConvertFrom-Json).app.bundleName
+    Invoke-Checked $hdc @('-t',$Target,'shell',"aa start -a EntryAbility -b $bundleName")
 } finally {
     Pop-Location
 }

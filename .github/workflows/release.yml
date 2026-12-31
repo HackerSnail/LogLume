@@ -88,9 +88,182 @@ jobs:
             target/${{ matrix.platform.target }}/release/bundle/appimage/*.AppImage
           if-no-files-found: warn
 
+  harmonyos:
+    name: Harmony HAP (${{ matrix.abi }})
+    # GitHub-hosted runners do not ship DevEco Studio or the Harmony SDK.
+    # Register a Windows self-hosted runner with these labels and install
+    # DevEco Studio at the default path used by app/harmony/build.ps1.
+    runs-on: [self-hosted, windows, harmonyos]
+    strategy:
+      fail-fast: false
+      matrix:
+        abi: [arm64, x86_64]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install frontend dependencies
+        working-directory: app/frontend
+        run: npm ci
+
+      - name: Restore Harmony signing materials
+        shell: pwsh
+        env:
+          STORE_P12_B64: ${{ secrets.OHOS_RELEASE_STORE_B64 || secrets.HARMONY_SIGN_STORE_P12_B64 }}
+          PROFILE_P7B_B64: ${{ secrets.OHOS_RELEASE_PROFILE_B64 || secrets.HARMONY_SIGN_PROFILE_P7B_B64 }}
+          CERT_CER_B64: ${{ secrets.OHOS_RELEASE_CERT_B64 || secrets.HARMONY_SIGN_CERT_CER_B64 }}
+          STORE_PASSWORD: ${{ secrets.OHOS_RELEASE_STORE_PASSWORD || secrets.HARMONY_SIGN_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.OHOS_RELEASE_KEY_ALIAS || secrets.HARMONY_SIGN_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.OHOS_RELEASE_KEY_PASSWORD || secrets.HARMONY_SIGN_KEY_PASSWORD }}
+          SIGN_ALG: ${{ secrets.OHOS_RELEASE_SIGN_ALG || secrets.HARMONY_SIGN_ALG }}
+        run: |
+          $signDir = Join-Path $env:GITHUB_WORKSPACE 'app/harmony/.sign'
+          New-Item -ItemType Directory -Force $signDir | Out-Null
+          $required = @(
+            [pscustomobject]@{ Name = 'OHOS_RELEASE_STORE_B64'; Value = $env:STORE_P12_B64 }
+            [pscustomobject]@{ Name = 'OHOS_RELEASE_PROFILE_B64'; Value = $env:PROFILE_P7B_B64 }
+            [pscustomobject]@{ Name = 'OHOS_RELEASE_CERT_B64'; Value = $env:CERT_CER_B64 }
+            [pscustomobject]@{ Name = 'OHOS_RELEASE_STORE_PASSWORD'; Value = $env:STORE_PASSWORD }
+            [pscustomobject]@{ Name = 'OHOS_RELEASE_KEY_ALIAS'; Value = $env:KEY_ALIAS }
+            [pscustomobject]@{ Name = 'OHOS_RELEASE_KEY_PASSWORD'; Value = $env:KEY_PASSWORD }
+          )
+          foreach ($entry in $required.GetEnumerator()) {
+            if ([string]::IsNullOrWhiteSpace($entry.Value)) {
+              throw "Missing GitHub Secret: $($entry.Name)"
+            }
+          }
+          function Write-Encoded([string]$Path, [string]$Value) {
+            [IO.File]::WriteAllBytes($Path, [Convert]::FromBase64String($Value))
+          }
+          Write-Encoded (Join-Path $signDir 'loglume.p12') $env:STORE_P12_B64
+          Write-Encoded (Join-Path $signDir 'loglume-release.p7b') $env:PROFILE_P7B_B64
+          Write-Encoded (Join-Path $signDir 'loglume-release.cer') $env:CERT_CER_B64
+          $config = @{
+            signingConfigs = @(@{
+              name = 'default'
+              type = 'HarmonyOS'
+              material = @{
+                storeFile = './.sign/loglume.p12'
+                storePassword = $env:STORE_PASSWORD
+                keyAlias = $env:KEY_ALIAS
+                keyPassword = $env:KEY_PASSWORD
+                signAlg = if ($env:SIGN_ALG) { $env:SIGN_ALG } else { 'SHA256withECDSA' }
+                profile = './.sign/loglume-release.p7b'
+                certpath = './.sign/loglume-release.cer'
+              }
+            })
+          } | ConvertTo-Json -Depth 8
+          Set-Content -LiteralPath (Join-Path $signDir 'sign-config.json5') -Value $config -Encoding utf8
+
+      - name: Build signed HarmonyOS HAP
+        shell: pwsh
+        run: powershell -ExecutionPolicy Bypass -File app/harmony/build.ps1 -Sign -Abi ${{ matrix.abi }} -OutputHap LogLume-harmonyos-${{ matrix.abi }}.hap
+
+      - name: Upload HarmonyOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: lumelog-harmonyos-${{ matrix.abi }}-${{ github.ref_name }}
+          path: app/harmony/entry/build/default/outputs/default/LogLume-harmonyos-${{ matrix.abi }}.hap
+          if-no-files-found: error
+
+  kaihongos:
+    name: Kaihong HAP (x86_64)
+    runs-on: [self-hosted, windows, kaihongos]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install frontend dependencies
+        working-directory: app/frontend
+        run: npm ci
+
+      - name: Restore Kaihong signing materials
+        shell: pwsh
+        env:
+          STORE_P12_B64: ${{ secrets.OHOS_RELEASE_STORE_B64 || secrets.HARMONY_SIGN_STORE_P12_B64 }}
+          PROFILE_P7B_B64: ${{ secrets.OHOS_RELEASE_PROFILE_B64 || secrets.HARMONY_SIGN_PROFILE_P7B_B64 }}
+          CERT_CER_B64: ${{ secrets.OHOS_RELEASE_CERT_B64 || secrets.HARMONY_SIGN_CERT_CER_B64 }}
+          STORE_PASSWORD: ${{ secrets.OHOS_RELEASE_STORE_PASSWORD || secrets.HARMONY_SIGN_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.OHOS_RELEASE_KEY_ALIAS || secrets.HARMONY_SIGN_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.OHOS_RELEASE_KEY_PASSWORD || secrets.HARMONY_SIGN_KEY_PASSWORD }}
+          SIGN_ALG: ${{ secrets.OHOS_RELEASE_SIGN_ALG || secrets.HARMONY_SIGN_ALG }}
+        run: |
+          $signDir = Join-Path $env:GITHUB_WORKSPACE 'app/harmony/.sign'
+          New-Item -ItemType Directory -Force $signDir | Out-Null
+          $required = @(
+            [pscustomobject]@{ Name = 'OHOS_RELEASE_STORE_B64'; Value = $env:STORE_P12_B64 }
+            [pscustomobject]@{ Name = 'OHOS_RELEASE_PROFILE_B64'; Value = $env:PROFILE_P7B_B64 }
+            [pscustomobject]@{ Name = 'OHOS_RELEASE_CERT_B64'; Value = $env:CERT_CER_B64 }
+            [pscustomobject]@{ Name = 'OHOS_RELEASE_STORE_PASSWORD'; Value = $env:STORE_PASSWORD }
+            [pscustomobject]@{ Name = 'OHOS_RELEASE_KEY_ALIAS'; Value = $env:KEY_ALIAS }
+            [pscustomobject]@{ Name = 'OHOS_RELEASE_KEY_PASSWORD'; Value = $env:KEY_PASSWORD }
+          )
+          foreach ($entry in $required.GetEnumerator()) {
+            if ([string]::IsNullOrWhiteSpace($entry.Value)) {
+              throw "Missing GitHub Secret: $($entry.Name)"
+            }
+          }
+          function Write-Encoded([string]$Path, [string]$Value) {
+            [IO.File]::WriteAllBytes($Path, [Convert]::FromBase64String($Value))
+          }
+          Write-Encoded (Join-Path $signDir 'loglume.p12') $env:STORE_P12_B64
+          Write-Encoded (Join-Path $signDir 'loglume-release.p7b') $env:PROFILE_P7B_B64
+          Write-Encoded (Join-Path $signDir 'loglume-release.cer') $env:CERT_CER_B64
+          $config = @{
+            signingConfigs = @(@{
+              name = 'default'
+              type = 'HarmonyOS'
+              material = @{
+                storeFile = './.sign/loglume.p12'
+                storePassword = $env:STORE_PASSWORD
+                keyAlias = $env:KEY_ALIAS
+                keyPassword = $env:KEY_PASSWORD
+                signAlg = if ($env:SIGN_ALG) { $env:SIGN_ALG } else { 'SHA256withECDSA' }
+                profile = './.sign/loglume-release.p7b'
+                certpath = './.sign/loglume-release.cer'
+              }
+            })
+          } | ConvertTo-Json -Depth 8
+          Set-Content -LiteralPath (Join-Path $signDir 'sign-config.json5') -Value $config -Encoding utf8
+
+      - name: Build signed KaihongOS HAP
+        shell: pwsh
+        run: powershell -ExecutionPolicy Bypass -File app/harmony/build.ps1 -Sign -Abi x86_64 -OutputHap LogLume-kaihongos-x86_64.hap
+
+      - name: Upload KaihongOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: lumelog-kaihongos-${{ github.ref_name }}
+          path: app/harmony/entry/build/default/outputs/default/LogLume-kaihongos-x86_64.hap
+          if-no-files-found: error
+
+  marketing-site:
+    name: Build marketing site
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Build static site
+        run: npm --prefix site run build
+      - name: Upload marketing site
+        uses: actions/upload-artifact@v4
+        with:
+          name: lumelog-marketing-site-${{ github.ref_name }}
+          path: site/dist
+
   publish-gitee:
     name: Publish to Gitee releases
-    needs: build
+    needs: [build, harmonyos, kaihongos, marketing-site]
     if: github.event_name == 'workflow_dispatch' && github.event.inputs.publish == 'true'
     runs-on: ubuntu-latest
     steps:
@@ -127,5 +300,5 @@ jobs:
             curl -sf -X POST "https://gitee.com/api/v5/repos/${OWNER}/${REPO}/releases/${TAG}/assets" \
               -F "access_token=${TOKEN}" \
               -F "file=@${f}" || { echo "asset upload failed: ${f}" >&2; fail=1; }
-          done < <(find artifacts -type f \( -name '*.exe' -o -name '*.msi' -o -name '*.dmg' -o -name '*.deb' -o -name '*.AppImage' \) -print0)
+          done < <(find artifacts -type f \( -name '*.exe' -o -name '*.msi' -o -name '*.dmg' -o -name '*.deb' -o -name '*.AppImage' -o -name '*.hap' \) -print0)
           test "$fail" -eq 0 || { echo "one or more Gitee asset uploads failed" >&2; exit 1; }

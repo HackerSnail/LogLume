@@ -1,0 +1,17 @@
+{
+  "signingConfigs": [
+    {
+      "name": "default",
+      "type": "HarmonyOS",
+      "material": {
+        "storeFile": "./.sign/loglume.p12",
+        "storePassword": "<GITHUB_SECRET_HARMONY_STORE_PASSWORD>",
+        "keyAlias": "<GITHUB_SECRET_HARMONY_KEY_ALIAS>",
+        "keyPassword": "<GITHUB_SECRET_HARMONY_KEY_PASSWORD>",
+        "signAlg": "SHA256withECDSA",
+        "profile": "./.sign/loglume-release.p7b",
+        "certpath": "./.sign/loglume-release.cer"
+      }
+    }
+  ]
+}
