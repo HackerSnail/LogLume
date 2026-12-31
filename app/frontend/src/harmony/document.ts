@@ -2,13 +2,14 @@
 //! encoding, cancel and read-only rules can be unit tested without ArkWeb.
 
 import {
-  base64ToBytes, CHUNK, EDIT_LIMIT, parseChooseResult, readAllBytes, stageBytes,
+  base64ToBytes, EDIT_LIMIT, parseChooseResult, readAllBytes, stageBytes,
   type HarmonyBridge,
 } from "./bridge";
 import {
-  canSaveInPlace, decodeBytes, decodeUtf8Segment, encodeText, hasBinaryText,
-  saveEncoding, utf8Boundary, type EolStyle, type EncodingLabel,
+  canSaveInPlace, decodeBytes, encodeText, hasBinaryText,
+  saveEncoding, type EolStyle, type EncodingLabel,
 } from "./encoding";
+import { readSegment, type SegmentPage } from "./segments";
 
 export type DocMode = "edit" | "segment";
 
@@ -25,6 +26,7 @@ export interface HarmonyDoc {
 
 export interface OpenResult {
   doc?: HarmonyDoc;
+  firstSegment?: SegmentPage;
   canceled: boolean;
 }
 
@@ -49,13 +51,21 @@ export async function openFile(bridge: HarmonyBridge): Promise<OpenResult> {
     let bom = false;
     if (meta.size > EDIT_LIMIT) {
       // Only UTF-8 logs are supported in read-only segmented mode.
-      const head = await bridge.read(true, 0, Math.min(CHUNK, meta.size));
-      const raw = base64ToBytes(head);
+      const firstSegment = await readSegment(bridge, meta.size, 0, true);
+      const probe = await bridge.read(true, 0, Math.min(64 * 1024, meta.size));
+      const raw = base64ToBytes(probe);
       bom = raw.length >= 3 && raw[0] === 0xef && raw[1] === 0xbb && raw[2] === 0xbf;
-      const body = bom ? raw.subarray(3) : raw;
-      const bounded = body.subarray(0, utf8Boundary(body, body.length));
-      const sample = decodeUtf8Segment(bounded);
+      const sample = firstSegment.text;
       if (hasBinaryText(sample)) throw new Error("二进制文件");
+      bridge.accept();
+      return {
+        canceled: false,
+        firstSegment,
+        doc: {
+          name: meta.name, size: meta.size, encoding: "UTF-8", bom, eol: "LF",
+          mode: "segment", text: firstSegment.text, dirty: false,
+        },
+      };
     } else {
       const bytes = await readAllBytes(bridge, meta.size, true);
       const decoded = decodeBytes(bytes);
@@ -68,14 +78,7 @@ export async function openFile(bridge: HarmonyBridge): Promise<OpenResult> {
         },
       };
     }
-    bridge.accept();
-    return {
-      canceled: false,
-      doc: {
-        name: meta.name, size: meta.size, encoding: "UTF-8", bom, eol: "LF",
-        mode: "segment", text: "", dirty: false,
-      },
-    };
+    throw new Error("无法打开候选文件");
   } catch (error) {
     bridge.reject();
     if (error instanceof Error && error.name === "BinaryFileError") throw error;

@@ -25,7 +25,7 @@ VS Code 功能全，但启动和内存开销大，打开 GB 级日志容易把�
 
 **适合谁用**：嵌入式、商用车动力电控、HIL 自动化测试的工程师用它打开台架产出的几 GB 连续日志、按 GBK / GB2312 读设备输出、看 DBC 解出的 CAN 信号；普通开发者用它改代码和配置文件，多编码、正则替换、宏、语法高亮和 Git 面板都在。要插件生态或 IDE 级开发，用 VS Code 更合适。
 
-功能清单见 [docs/features.md](docs/features.md)，设计文档在 [docs/specs](docs/specs)，测试口径见 [docs/test-checklist.md](docs/test-checklist.md)，项目约定见 [docs/claude.md](docs/claude.md)。
+功能清单见 [docs/features.md](docs/features.md)，设计文档在 [docs/specs](docs/specs)，测试口径见 [docs/test-checklist.md](docs/test-checklist.md)，项目约定见 [docs/agent.md](docs/agent.md)。
 
 ### 功能亮点
 
@@ -376,7 +376,7 @@ CHANGELOG.md               # 每次提交的改动与验证记录
 
 ### 贡献指南
 
-1. 提交前在根目录 `CHANGELOG.md` 最上方追加条目，按时间倒序排列，写清改了哪些文件、为什么、验证命令与结果。这是 [docs/claude.md](docs/claude.md) 里的项目约定。
+1. 提交前在根目录 `CHANGELOG.md` 最上方追加条目，按时间倒序排列，写清改了哪些文件、为什么、验证命令与结果。这是 [docs/agent.md](docs/agent.md) 里的项目约定。
 2. 保证 `npx tsc --noEmit`、`npm test`、`cargo test --workspace` 通过；涉及界面交互时补人工冒烟记录。
 
 Issue 和 PR 都欢迎，功能建议也可以直接提。
@@ -395,7 +395,7 @@ VS Code does everything, but it starts slow and uses a lot of memory; opening a 
 
 **Who it's for**: engineers in embedded systems, commercial-vehicle powertrain control and HIL automation who open multi-GB continuous logs, read device output in GBK / GB2312 and inspect CAN signals decoded from DBC files; and developers who edit code and config files with the same encoding, regex, macro, highlighting and Git tools. If you want a plugin ecosystem or full IDE features, VS Code is a better fit.
 
-The full feature list is in [docs/features.md](docs/features.md), design notes in [docs/specs](docs/specs), the test checklist in [docs/test-checklist.md](docs/test-checklist.md), and project conventions in [docs/claude.md](docs/claude.md).
+The full feature list is in [docs/features.md](docs/features.md), design notes in [docs/specs](docs/specs), the test checklist in [docs/test-checklist.md](docs/test-checklist.md), and project conventions in [docs/agent.md](docs/agent.md).
 
 ### Highlights
 
@@ -733,7 +733,7 @@ User settings live in `config.toml` under the app config directory: `[keymap]` s
 
 ### Contributing
 
-1. Before committing, add an entry at the top of the root `CHANGELOG.md`, newest first, listing the files changed, why, and the verification commands and results. This is the project convention in [docs/claude.md](docs/claude.md).
+1. Before committing, add an entry at the top of the root `CHANGELOG.md`, newest first, listing the files changed, why, and the verification commands and results. This is the project convention in [docs/agent.md](docs/agent.md).
 2. Make sure `npx tsc --noEmit`, `npm test` and `cargo test --workspace` pass; add a manual smoke-test note for UI changes.
 
 Issues, PRs and feature suggestions are welcome.

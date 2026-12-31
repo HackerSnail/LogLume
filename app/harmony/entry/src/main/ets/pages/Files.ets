@@ -123,7 +123,21 @@ export class Files {
       uri = urls[0];
       if (uri === source?.uri) throw new Error('另存时请选择不同的文件');
     }
-    const file = await fs.open(uri, fs.OpenMode.WRITE_ONLY);
+    // WRITE_ONLY may truncate immediately on some file providers. Check the
+    // source before opening, then use READ_WRITE for in-place writes so an
+    // external change is never erased before the guard runs.
+    if (source && !asCopy) {
+      const checkFile = await fs.open(uri, fs.OpenMode.READ_ONLY);
+      try {
+        source.check(await fs.stat(checkFile.fd));
+      } finally {
+        await fs.close(checkFile);
+      }
+    }
+    const mode = source && !asCopy
+      ? fs.OpenMode.READ_WRITE
+      : fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC;
+    const file = await fs.open(uri, mode);
     try {
       if (source && !asCopy) source.check(await fs.stat(file.fd));
       const size = this.staged.length;

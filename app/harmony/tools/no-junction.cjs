@@ -9,6 +9,15 @@ const MARKER = '.lumelog-hvigor-real';
 const origSymlinkSync = fs.symlinkSync;
 const origLstatSync = fs.lstatSync;
 const origReadlinkSync = fs.readlinkSync;
+const cacheRoot = path.resolve(
+  process.env.USERPROFILE || process.env.HOME || process.cwd(),
+  '.hvigor', 'project_caches',
+);
+
+function isHvigorCachePath(value) {
+  const resolved = path.resolve(String(value));
+  return resolved === cacheRoot || resolved.startsWith(cacheRoot + path.sep);
+}
 
 function markerTarget(linkPath) {
   const marker = path.join(path.resolve(String(linkPath)), MARKER);
@@ -17,7 +26,7 @@ function markerTarget(linkPath) {
 }
 
 fs.symlinkSync = function (target, linkPath, type) {
-  if (type === 'junction') {
+  if (type === 'junction' && isHvigorCachePath(linkPath)) {
     fs.rmSync(linkPath, { recursive: true, force: true });
     fs.cpSync(target, linkPath, { recursive: true, force: true });
     fs.writeFileSync(path.join(linkPath, MARKER), String(target));

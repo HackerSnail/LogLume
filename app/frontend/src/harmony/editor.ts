@@ -32,6 +32,7 @@ export interface EditorOptions {
 
 const language = new Compartment();
 const readOnlyComp = new Compartment();
+const editableComp = new Compartment();
 const wrapComp = new Compartment();
 
 function syntaxTheme(): Extension {
@@ -46,39 +47,46 @@ export class HarmonyEditor {
   private savedText: string | null = "";
   private languageGen = 0;
   private destroyed = false;
+  private loading = false;
+  private readonly baseExtensions: Extension[];
 
   constructor(opts: EditorOptions) {
     this.onChange = opts.onChange;
     this.onCursor = opts.onCursor;
     const readOnly = opts.readOnly ?? false;
     this.wrap = opts.wrap ?? false;
+    this.baseExtensions = [
+      lineNumbers(),
+      highlightActiveLine(),
+      drawSelection(),
+      rectangularSelection(),
+      history(),
+      bracketMatching(),
+      indentOnInput(),
+      foldGutter(),
+      syntaxTheme(),
+      highlightSelectionMatches(),
+      language.of([]),
+      wrapComp.of(this.wrap ? EditorView.lineWrapping : []),
+      keymap.of([
+        ...defaultKeymap, ...historyKeymap, ...searchKeymap, ...foldKeymap, indentWithTab,
+      ]),
+      EditorView.updateListener.of((update) => {
+        if (this.loading) return;
+        if (update.docChanged) {
+          this.onChange(update.state.doc.toString(), this.isDirty());
+        }
+        if (update.docChanged || update.selectionSet) this.reportCursor();
+      }),
+    ];
     this.view = new EditorView({
       parent: opts.parent,
       state: EditorState.create({
         doc: "",
         extensions: [
-          lineNumbers(),
-          highlightActiveLine(),
-          drawSelection(),
-          rectangularSelection(),
-          history(),
-          bracketMatching(),
-          indentOnInput(),
-          foldGutter(),
-          syntaxTheme(),
-          highlightSelectionMatches(),
-          language.of([]),
+          ...this.baseExtensions,
           readOnlyComp.of(EditorState.readOnly.of(readOnly)),
-          wrapComp.of(this.wrap ? EditorView.lineWrapping : []),
-          keymap.of([
-            ...defaultKeymap, ...historyKeymap, ...searchKeymap, ...foldKeymap, indentWithTab,
-          ]),
-          EditorView.updateListener.of((update) => {
-            if (update.docChanged) {
-              this.onChange(update.state.doc.toString(), this.isDirty());
-            }
-            if (update.docChanged || update.selectionSet) this.reportCursor();
-          }),
+          editableComp.of(EditorView.editable.of(!readOnly)),
         ],
       }),
     });
@@ -90,11 +98,21 @@ export class HarmonyEditor {
   setDocument(text: string, path: string, readOnly: boolean, initiallyDirty = false): void {
     const normalized = text.replace(/\r\n|\r/g, "\n");
     this.savedText = initiallyDirty ? null : normalized;
-    this.view.dispatch({
-      changes: { from: 0, to: this.view.state.doc.length, insert: normalized },
-      selection: EditorSelection.cursor(0),
-      effects: readOnlyComp.reconfigure(EditorState.readOnly.of(readOnly)),
-    });
+    this.loading = true;
+    try {
+      this.view.setState(EditorState.create({
+        doc: normalized,
+        selection: EditorSelection.cursor(0),
+        extensions: [
+          ...this.baseExtensions,
+          readOnlyComp.of(EditorState.readOnly.of(readOnly)),
+          editableComp.of(EditorView.editable.of(!readOnly)),
+        ],
+      }));
+    } finally {
+      this.loading = false;
+    }
+    if (initiallyDirty) this.onChange(normalized, true);
     void this.loadLanguage(path);
     this.reportCursor();
   }
@@ -163,35 +181,22 @@ export class HarmonyEditor {
     const state = this.view.state;
     if (!query) return false;
     const norm = caseSensitive ? undefined : (s: string) => s.toLowerCase();
-    const cursor = new SearchCursor(
-      state.doc, query,
-      backwards ? 0 : state.selection.main.to,
-      backwards ? state.selection.main.head : state.doc.length,
-      norm,
-    );
-    const hits: { from: number; to: number }[] = [];
-    while (!cursor.next().done && hits.length < 2) {
-      const value = cursor.value;
-      hits.push({ from: value.from, to: value.to });
+    const from = backwards ? 0 : state.selection.main.to;
+    const to = backwards ? state.selection.main.from : state.doc.length;
+    const cursor = new SearchCursor(state.doc, query, from, to, norm);
+    let hit: { from: number; to: number } | null = null;
+    while (!cursor.next().done) {
+      if (!backwards) { hit = cursor.value; break; }
+      hit = cursor.value;
     }
-    if (backwards) {
-      const hit = hits[hits.length - 1];
-      if (!hit) {
-        // Wrap to the end of the document.
-        const all = new SearchCursor(state.doc, query, 0, state.doc.length, norm);
-        let last: { from: number; to: number } | null = null;
-        while (!all.next().done) last = all.value;
-        if (!last) return false;
-        this.selectMatch(last.from, last.to);
-        return true;
-      }
-      this.selectMatch(hit.from, hit.to);
-      return true;
-    }
-    const hit = hits[0] ?? (() => {
+    if (!hit) {
       const all = new SearchCursor(state.doc, query, 0, state.doc.length, norm);
-      return all.next().done ? null : all.value;
-    })();
+      if (backwards) {
+        while (!all.next().done) hit = all.value;
+      } else if (!all.next().done) {
+        hit = all.value;
+      }
+    }
     if (!hit) return false;
     this.selectMatch(hit.from, hit.to);
     return true;
@@ -205,10 +210,21 @@ export class HarmonyEditor {
     this.view.focus();
   }
 
-  replaceSelection(replacement: string): boolean {
+  replaceSelection(query: string, caseSensitive: boolean, replacement: string): boolean;
+  replaceSelection(replacement: string): boolean;
+  replaceSelection(queryOrReplacement: string, caseSensitiveOrReplacement?: boolean, replacementArg?: string): boolean {
     if (this.view.state.readOnly) return false;
     const sel = this.view.state.selection.main;
     if (sel.empty) return false;
+    const legacy = replacementArg === undefined;
+    const query = legacy ? "" : queryOrReplacement;
+    const caseSensitive = legacy ? true : Boolean(caseSensitiveOrReplacement);
+    const replacement = legacy ? queryOrReplacement : replacementArg;
+    if (!legacy) {
+      const selected = this.view.state.sliceDoc(sel.from, sel.to);
+      const matches = caseSensitive ? selected === query : selected.toLocaleLowerCase() === query.toLocaleLowerCase();
+      if (!matches) return false;
+    }
     this.view.dispatch({ changes: { from: sel.from, to: sel.to, insert: replacement } });
     return true;
   }

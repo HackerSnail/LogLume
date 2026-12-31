@@ -101,6 +101,7 @@ describe("encoding", () => {
     expect(new TextDecoder().decode(saved.subarray(3))).toBe("中文\r\n");
     expect(canSaveInPlace("GBK")).toBe(false);
     expect(canSaveInPlace("UTF-8 BOM")).toBe(true);
+    expect(() => decodeBytes(new Uint8Array([0xef, 0xbb, 0xbf, 0xe4, 0xb8]))).toThrow(/非法字节/);
   });
 
   it("finds UTF-8 character boundaries without splitting multi-byte chars", () => {
@@ -264,6 +265,20 @@ describe("HarmonyEditor", () => {
     expect(onChange).toHaveBeenCalledWith("未保存草稿", true);
     editor.markSaved();
     expect(editor.isDirty()).toBe(false);
+    editor.destroy();
+    host.remove();
+  });
+
+  it("resets history and rejects replacing a non-matching selection", () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const editor = new HarmonyEditor({ parent: host, onChange: vi.fn(), onCursor: vi.fn() });
+    editor.setDocument("alpha beta", "a.txt", false);
+    expect(editor.find("alpha", true, false)).toBe(true);
+    expect(editor.replaceSelection("missing", true, "x")).toBe(false);
+    editor.setDocument("fresh", "b.txt", false);
+    expect(editor.canUndo()).toBe(false);
+    expect(editor.getText()).toBe("fresh");
     editor.destroy();
     host.remove();
   });

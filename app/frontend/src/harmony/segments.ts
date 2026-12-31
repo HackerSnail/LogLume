@@ -27,11 +27,12 @@ export async function boundaryAt(
   bridge: HarmonyBridge,
   total: number,
   nominal: number,
+  candidate = false,
 ): Promise<number> {
   if (nominal <= 0) return 0;
   if (nominal >= total) return total;
   const back = Math.min(3, nominal);
-  const bytes = base64ToBytes(await bridge.read(false, nominal - back, back + 1));
+  const bytes = base64ToBytes(await bridge.read(candidate, nominal - back, back + 1));
   let i = back;
   while (i > 0 && (bytes[i] & 0xc0) === 0x80) i--;
   return nominal - back + i;
@@ -41,17 +42,18 @@ export async function readSegment(
   bridge: HarmonyBridge,
   total: number,
   index: number,
+  candidate = false,
 ): Promise<SegmentPage> {
   const clamped = Math.min(Math.max(index, 0), pageCount(total) - 1);
   const nominalStart = clamped * SEGMENT_BYTES;
   const nominalEnd = Math.min(total, (clamped + 1) * SEGMENT_BYTES);
-  const start = await boundaryAt(bridge, total, nominalStart);
-  const end = nominalEnd >= total ? total : await boundaryAt(bridge, total, nominalEnd);
+  const start = await boundaryAt(bridge, total, nominalStart, candidate);
+  const end = nominalEnd >= total ? total : await boundaryAt(bridge, total, nominalEnd, candidate);
   const out = new Uint8Array(Math.max(0, end - start));
   let offset = start;
   while (offset < end) {
     const count = Math.min(CHUNK, end - offset);
-    const bytes = base64ToBytes(await bridge.read(false, offset, count));
+    const bytes = base64ToBytes(await bridge.read(candidate, offset, count));
     if (bytes.length !== count) throw new Error("分段读取不完整");
     out.set(bytes, offset - start);
     offset += count;

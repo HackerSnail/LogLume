@@ -27,7 +27,7 @@ try {
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const target = process.argv[1];
+const target = process.argv[2];
 const link = path.join(os.tmpdir(), 'lumelog-junction-probe-' + process.pid);
 let code = 0;
 try {

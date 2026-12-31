@@ -13,16 +13,6 @@ import "./styles.css";
 
 const root = document.getElementById("app")!;
 
-function fitViewport(): void {
-  root.style.height = `${window.innerHeight}px`;
-  root.style.width = `${window.innerWidth}px`;
-  const topChrome = bar.offsetHeight + (findBar.hidden ? 0 : findBar.offsetHeight);
-  const bottomChrome = status.offsetHeight + statusGap.offsetHeight;
-  const editorH = Math.max(0, window.innerHeight - topChrome - bottomChrome);
-  editorHost.style.height = `${editorH}px`;
-  editor.view.requestMeasure();
-}
-
 const bar = el("div", "h-toolbar");
 const nameEl = el("span", "h-name");
 const dirtyEl = el("span", "h-dirty");
@@ -67,6 +57,7 @@ bar.append(titleGroup, tools, segmentNav);
 
 const findBar = el("div", "h-find-bar");
 findBar.hidden = true;
+let replaceMode = false;
 const findInput = document.createElement("input");
 findInput.type = "text";
 findInput.placeholder = "查找内容";
@@ -89,11 +80,10 @@ findBar.append(
   btn("find-next", "下一个", "下一个匹配 (F3)", () => findMove(false)),
   caseLabel,
   replaceRow,
-  btn("find-close", "关闭", "关闭查找栏 (Esc)", () => { findBar.hidden = true; fitViewport(); editor.focus(); }),
+  btn("find-close", "关闭", "关闭查找栏 (Esc)", () => { findBar.hidden = true; replaceMode = false; editor.view.requestMeasure(); editor.focus(); }),
 );
 
 const editorHost = el("div", "h-editor");
-const statusGap = el("div", "h-gap");
 const status = el("div", "h-status");
 const statusPos = el("span", "h-pos");
 const statusLines = el("span", "h-lines");
@@ -106,7 +96,7 @@ status.append(statusPos, statusLines, statusEnc, statusEol, statusSize, statusSt
 const toast = el("div", "h-toast");
 const modal = el("div", "h-modal");
 modal.hidden = true;
-root.append(bar, findBar, editorHost, statusGap, status, toast, modal);
+root.append(bar, findBar, editorHost, status, toast, modal);
 
 let bridge: HarmonyBridge;
 try {
@@ -122,7 +112,7 @@ let wrapOn = false;
 let draftTimer: number | undefined;
 let toastTimer: number | undefined;
 
-function el(className: string, tag = "div"): HTMLElement {
+function el(tag: string, className: string): HTMLElement {
   const node = document.createElement(tag);
   node.className = className;
   return node;
@@ -157,14 +147,13 @@ function updateChrome(): void {
   actions.undo.disabled = isSegment;
   actions.redo.disabled = isSegment;
   actions.replace.disabled = isSegment;
-  replaceRow.hidden = isSegment;
+  replaceRow.hidden = findBar.hidden || !replaceMode || isSegment;
   statusEnc.textContent = isSegment ? "UTF-8" : doc.encoding + (doc.bom && !doc.encoding.includes("BOM") ? " (BOM)" : "");
   statusEol.textContent = isSegment ? "—" : doc.eol;
   statusSize.textContent = humanSize(doc.size);
   statusState.textContent = isSegment && segment
     ? `只读分段 · 第 ${segment.index + 1}/${pageCount(doc.size)} 段 · 字节 ${segment.start}–${segment.end}`
     : doc.dirty ? "未保存" : doc.size ? "已保存" : "新文档";
-  fitViewport();
 }
 
 function updateCursor(c: CursorState): void {
@@ -228,7 +217,7 @@ async function confirmDiscard(): Promise<boolean> {
     { id: "save", label: "保存", primary: true },
   ]);
   if (choice === "cancel") return false;
-  if (choice === "discard") { clearDraft(); return true; }
+  if (choice === "discard") return true;
   await doSave(!canSaveInPlace(doc.encoding));
   return !doc.dirty;
 }
@@ -279,7 +268,7 @@ async function openAction(): Promise<void> {
     if (result.canceled || !result.doc) return;
     doc = result.doc;
     if (doc.mode === "segment") {
-      segment = await readSegment(bridge, doc.size, 0);
+      segment = result.firstSegment ?? await readSegment(bridge, doc.size, 0);
       editor.setDocument(segment.text, doc.name, true);
     } else {
       segment = null;
@@ -321,8 +310,9 @@ function toggleWrap(): void {
 
 function showFind(withReplace: boolean): void {
   findBar.hidden = false;
+  replaceMode = withReplace;
   replaceRow.hidden = !withReplace || doc.mode === "segment";
-  fitViewport();
+  editor.view.requestMeasure();
   findInput.focus();
   findInput.select();
 }
@@ -336,7 +326,7 @@ function findMove(backwards: boolean): void {
 function replaceOne(): void {
   const query = findInput.value;
   if (!query) { notify("请输入查找内容"); return; }
-  if (editor.replaceSelection(replaceInput.value)) {
+  if (editor.replaceSelection(query, caseInput.checked, replaceInput.value)) {
     editor.find(query, caseInput.checked, false);
     return;
   }
@@ -367,7 +357,7 @@ document.addEventListener("keydown", (e) => {
   } else if (e.key === "Escape" && !findBar.hidden) {
     e.preventDefault();
     findBar.hidden = true;
-    fitViewport();
+    editor.view.requestMeasure();
     editor.focus();
   }
 });
@@ -398,8 +388,7 @@ try {
   editor.setDocument("", doc.name, false);
   notify((error as Error).message, true);
 }
-fitViewport();
-window.addEventListener("resize", fitViewport);
+window.addEventListener("resize", () => editor.view.requestMeasure());
 updateChrome();
 editor.focus();
 

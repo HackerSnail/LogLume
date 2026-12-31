@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-31 — 修复鸿蒙第一阶段界面布局、文档切换与文件安全
+
+**Files:** `app/frontend/src/harmony/{main,editor,document,segments,encoding,styles.css,harmony.test.ts}`、`app/harmony/{build.ps1,tools/no-junction.cjs}`、`app/harmony/entry/src/main/ets/pages/Files.ets`、`docs/specs/2026-12-31-harmonyos-phase1-fix-spec.md`、`docs/specs/2026-12-31-harmonyos-phase1-acceptance-spec.md`、`README.md`。
+**Why:** 修正 `el()` 参数顺序导致的自定义元素和样式失效，改为整窗 flex 布局并让状态栏位于底部。切换文档时重置 CodeMirror 撤销历史，设置只读编辑能力，查找后退选择最近命中，单次替换校验当前命中。大文件在接受桥接授权前完成候选首段严格 UTF-8 校验并直接复用已验证首段，非法 UTF-8 BOM 拒绝打开，普通分段保留 U+FEFF。未保存的“不保存”操作在成功切换前不清理草稿，原生保存改用 READ_WRITE 预检，避免 WRITE_ONLY 提前截断外部改动。修正 HAP junction 探针参数并更新过时验收记录和 README 项目约定链接。
+**验证:** `npm --prefix app/frontend test -- src/harmony/harmony.test.ts` 14 通过；`NODE_OPTIONS="--localstorage-file=..." npm --prefix app/frontend test -- --maxWorkers=3 --minWorkers=1` 133 文件 / 1173 通过；`npm --prefix app/frontend run build` 与 `npm --prefix app/frontend run build:harmony` 通过；`powershell app/harmony/build.ps1 -Target 192.168.25.131:5555` 33 个 Hvigor 任务成功、签名安装和 `aa start` 成功。真实 VM 通过 `uitest screenCap/uiInput/dumpLayout` 验证完整布局、草稿重启恢复、未保存提示、选择器取消保留、UTF-8/CRLF 保存 33 字节、10.30 MiB UTF-8 只读分段第 1/42 与第 42/42 段及查找栏。ArkTS 仍有 SDK 对异常处理的潜在警告，不影响构建和运行。
+
 ## 2026-12-31 — 新增鸿蒙第一阶段编辑器与 HAP 构建部署链路
 
 **Files:** `app/frontend/{harmony.html,vite.harmony.config.ts,package.json}`、`app/frontend/src/harmony/{bridge,encoding,document,editor,segments,main,styles.css,harmony.test.ts}.ts`、`app/harmony/{AppScope/app.json5,build-profile.json5,build.ps1,hvigorfile.ts,oh-package.json5,.gitignore,entry/build-profile.json5,entry/hvigorfile.ts,entry/oh-package.json5,entry/src/main/module.json5,entry/src/main/ets/entryability/EntryAbility.ets,entry/src/main/ets/pages/{Index,Files}.ets,entry/src/main/resources/base/element/color.json,entry/src/main/resources/base/profile/main_pages.json,AppScope/resources/base/element/string.json,AppScope/resources/base/media/app_icon.png,hvigor/hvigor-config.json5,tools/no-junction.cjs}`、`docs/agent.md`、`docs/claude.md`（删除）、`docs/specs/{2026-12-30-harmonyos-design,2026-12-31-harmonyos-phase1-spec,2026-12-31-harmonyos-phase1-acceptance-spec}.md`。

@@ -21,7 +21,7 @@ export class BinaryFileError extends Error {
 }
 
 function utf8Decoder(fatal: boolean): TextDecoder {
-  return new TextDecoder("utf-8", { fatal });
+  return new TextDecoder("utf-8", { fatal, ignoreBOM: true });
 }
 
 function gbkDecoder(): TextDecoder {
@@ -102,8 +102,11 @@ export function decodeBytes(bytes: Uint8Array): DecodedText {
   if (bomUtf8) {
     encoding = "UTF-8 BOM";
     bom = true;
-    text = utf8Decoder(false).decode(bytes.subarray(3));
-    invalid = countInvalid(text);
+    try {
+      text = utf8Decoder(true).decode(bytes.subarray(3));
+    } catch {
+      throw new Error("UTF-8 BOM 文件包含非法字节");
+    }
   } else if (bom16le || bom16be) {
     encoding = bom16le ? "UTF-16 LE" : "UTF-16 BE";
     bom = true;
