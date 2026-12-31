@@ -6,6 +6,9 @@ name: Release
 # page by itself (a publish is an outward side effect and needs a human decision).
 on:
   push:
+    branches:
+      - main
+      - master
     tags:
       - "v*"
   workflow_dispatch:

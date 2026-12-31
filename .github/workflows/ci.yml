@@ -2,14 +2,17 @@ name: CI
 
 on:
   push:
-    branches: [main, feat/m0-m1-editor-core, feat/marketing-site-ci]
+    # Keep the repository's current `main` branch, while also accepting the
+    # `master` branch used by the release flow and version tags.
+    branches: [main, master, feat/marketing-site-ci]
+    tags: ["v*"]
+  # Validate every PR regardless of its target branch.
   pull_request:
-    branches: [main]
   workflow_dispatch:
 
-# One concurrent run per ref; cancel superseded pushes.
+# One concurrent run per ref. A newer push supersedes an older run.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
