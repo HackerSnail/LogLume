@@ -1,0 +1,200 @@
+:root {
+  --bg: #f7f8fa;
+  --surface: #ffffff;
+  --surface-2: #eef0f4;
+  --text: #1e2430;
+  --muted: #606b7d;
+  --border: #d6dce5;
+  --accent: #2f6feb;
+  --danger: #c43d3d;
+  --shadow: 0 10px 32px rgba(20, 30, 50, 0.18);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #191d26;
+    --surface: #222733;
+    --surface-2: #2c3240;
+    --text: #e6ebf3;
+    --muted: #9aa6b8;
+    --border: #3a4254;
+    --accent: #5b94ff;
+    --danger: #f07676;
+    --shadow: 0 10px 32px rgba(0, 0, 0, 0.45);
+  }
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--text);
+  font: 13px/1.45 "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif;
+}
+
+/* ArkWeb's root height is not always a definite percentage basis; pin the
+   shell to the viewport so the editor flexes to the full window height. */
+#app {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.h-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 6px 10px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+
+.h-title {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 140px;
+  max-width: 28vw;
+}
+
+.h-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.h-dirty { color: var(--accent); font-size: 14px; }
+
+.h-tools, .h-segment-nav {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.h-segment-nav { margin-left: auto; }
+
+button {
+  appearance: none;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 4px 10px;
+  background: var(--surface-2);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
+button:hover:not(:disabled) { border-color: var(--accent); }
+button:disabled { opacity: 0.45; cursor: default; }
+button.is-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+button.is-active { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+
+.h-segment-range { color: var(--muted); font-size: 12px; padding-left: 6px; }
+
+.h-find-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 6px 10px;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--border);
+}
+
+.h-find-bar input[type="text"] {
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 4px 8px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  min-width: 140px;
+}
+
+.h-check, .h-replace-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+}
+
+.h-editor {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  position: relative;
+  z-index: 0;
+  contain: paint;
+  background: var(--surface);
+}
+.h-editor .cm-editor { height: 100%; }
+.h-editor .cm-scroller { overflow: auto; font-family: Consolas, "Cascadia Mono", "Microsoft YaHei", monospace; }
+.h-editor .cm-gutters { background: var(--surface-2); border-right: 1px solid var(--border); color: var(--muted); }
+
+.h-status {
+  position: fixed;
+  left: 0;
+  right: 0;
+  top: 0;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 4px 10px;
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 12px;
+  z-index: 100;
+}
+
+.h-state { margin-left: auto; }
+
+.h-toast {
+  position: fixed;
+  right: 14px;
+  bottom: 36px;
+  padding: 8px 14px;
+  border-radius: 6px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow);
+  color: var(--text);
+  max-width: 60vw;
+  z-index: 20;
+}
+
+.h-toast.is-error { border-color: var(--danger); color: var(--danger); }
+
+.h-modal {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.42);
+  z-index: 30;
+}
+
+.h-modal[hidden], .h-toast[hidden], .h-find-bar[hidden], .h-segment-nav[hidden],
+.h-replace-row[hidden], .h-dirty[hidden] { display: none; }
+
+.h-modal-card {
+  width: min(420px, 88vw);
+  padding: 18px 20px;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow);
+}
+
+.h-modal-title { margin: 0 0 8px; font-size: 16px; }
+.h-modal-msg { margin: 0 0 16px; color: var(--muted); word-break: break-word; }
+.h-modal-actions { display: flex; justify-content: flex-end; gap: 8px; }

@@ -2,6 +2,12 @@
 
 按 git log 时间倒序（最新在最上方）。每条写清：改了哪些文件、为什么、验证结果。
 
+## 2026-12-31 — 新增鸿蒙第一阶段编辑器与 HAP 构建部署链路
+
+**Files:** `app/frontend/{harmony.html,vite.harmony.config.ts,package.json}`、`app/frontend/src/harmony/{bridge,encoding,document,editor,segments,main,styles.css,harmony.test.ts}.ts`、`app/harmony/{AppScope/app.json5,build-profile.json5,build.ps1,hvigorfile.ts,oh-package.json5,.gitignore,entry/build-profile.json5,entry/hvigorfile.ts,entry/oh-package.json5,entry/src/main/module.json5,entry/src/main/ets/entryability/EntryAbility.ets,entry/src/main/ets/pages/{Index,Files}.ets,entry/src/main/resources/base/element/color.json,entry/src/main/resources/base/profile/main_pages.json,AppScope/resources/base/element/string.json,AppScope/resources/base/media/app_icon.png,hvigor/hvigor-config.json5,tools/no-junction.cjs}`、`docs/agent.md`、`docs/claude.md`（删除）、`docs/specs/{2026-12-30-harmonyos-design,2026-12-31-harmonyos-phase1-spec,2026-12-31-harmonyos-phase1-acceptance-spec}.md`。
+**Why:** 面向深开鸿 PC 适配独立 Stage HAP（`com.lumelog.harmony`，API 23），复用 CodeMirror 6 与现有语言高亮，不启动 Tauri IPC，只加载随包 rawfile 并通过 `logLumeFiles` 桥接分块读写系统选择器授予的文件。支持 UTF-8 / UTF-8 BOM / UTF-16 / GBK 读取、BOM 与 CRLF/LF/CR 保留、非 UTF-8 强制另存 UTF-8、二进制拒绝、>4 MiB UTF-8 只读分段、未保存保护与草稿恢复。修复草稿恢复被防抖清除修改标记、>4 MiB UTF-8 BOM 首段残留 BOM、内联后残留空 assets 目录；`build.ps1` 在 Windows RedirectionGuard 拦截非提权 junction 时自动改用真实目录副本探测兜底，并沿用 SDK 公共调试证书链完成签名安装。桌面入口、协议与构建保持不变。
+**验证:** `npm --prefix app/frontend test -- src/harmony/harmony.test.ts` 13 通过；`NODE_OPTIONS="--localstorage-file=..." npm --prefix app/frontend test -- --maxWorkers=3 --minWorkers=1` 133 文件 / 1172 通过；`npm --prefix app/frontend run build` 与 `npm --prefix app/frontend run build:harmony` 通过，rawfile 仅含内联 `harmony.html`；`powershell app/harmony/build.ps1 -Target 192.168.25.131:5555` 33 个 hvigor 任务成功，签名、安装与 `aa start` 成功，`hilog` 中 `NWeb` 正常渲染且无 JS 异常。KaihongOS PC 镜像无 `screencap`/`input`，系统选择器人工点击与截图验证受限，待在 VM 桌面补测；DBC/CAN/MF4、宏、Git、OCR、AI 未接入第一阶段界面。
+
 ## 2026-12-30 — 编辑器查找结果支持分块导出完整匹配、所在行和 TSV
 
 **Files:** `app/frontend/src/{find-list,find-output,find-output.test,hit-text,main,text-stream,text-stream.test}.ts`、`app/src-tauri/src/{lib,selection/report,selection/report/generated,selection/report/generated/tests}.rs`、`README.md`、`docs/features.md`。
