@@ -296,23 +296,32 @@ jobs:
           set -eu
           test -n "$TAG" || { echo "publish needs a version tag input (e.g. v0.1.0)" >&2; exit 1; }
           test -n "$TOKEN" || { echo "GITEE_TOKEN secret not set; aborting publish" >&2; exit 1; }
-          # Gitee requires target_commitish (branch/commit to base the tag on),
-          # otherwise creating a release for a not-yet-existing tag fails.
-          # Use --data-urlencode so body with spaces/punctuation is encoded safely,
-          # and print HTTP status + response body on failure instead of -sf hiding it.
-          resp=$(curl -sS -w '\n%{http_code}' -X POST "https://gitee.com/api/v5/repos/${OWNER}/${REPO}/releases" \
-            --data-urlencode "access_token=${TOKEN}" \
-            --data-urlencode "tag_name=${TAG}" \
-            --data-urlencode "name=LogLume ${TAG}" \
-            --data-urlencode "target_commitish=main" \
-            --data-urlencode "body=M1 editor-core release: streaming large-file open, GBK/GB18030/UTF-16 encodings, literal/regex search.")
-          code=$(printf '%s\n' "$resp" | tail -n1)
-          detail=$(printf '%s\n' "$resp" | sed '$d')
-          echo "create release -> HTTP $code"
-          echo "$detail"
-          case "$code" in
-            2*) ;;
-            *) echo "create release failed (HTTP $code)" >&2; exit 1 ;;
+          # Reuse an existing release for this tag (e.g. an empty shell left by an
+          # earlier partial run) instead of failing with 400 "release exists".
+          # For a new tag, Gitee requires target_commitish to base the tag on.
+          exists=$(curl -sS -o /dev/null -w '%{http_code}' -X GET \
+            "https://gitee.com/api/v5/repos/${OWNER}/${REPO}/releases/tags/${TAG}?access_token=${TOKEN}")
+          echo "check existing release -> HTTP $exists"
+          case "$exists" in
+            2*) echo "release ${TAG} already exists; reusing it for asset upload" ;;
+            *)
+              # Use --data-urlencode so body with spaces/punctuation is encoded safely,
+              # and print HTTP status + response body on failure instead of -sf hiding it.
+              resp=$(curl -sS -w '\n%{http_code}' -X POST "https://gitee.com/api/v5/repos/${OWNER}/${REPO}/releases" \
+                --data-urlencode "access_token=${TOKEN}" \
+                --data-urlencode "tag_name=${TAG}" \
+                --data-urlencode "name=LogLume ${TAG}" \
+                --data-urlencode "target_commitish=main" \
+                --data-urlencode "body=M1 editor-core release: streaming large-file open, GBK/GB18030/UTF-16 encodings, literal/regex search.")
+              code=$(printf '%s\n' "$resp" | tail -n1)
+              detail=$(printf '%s\n' "$resp" | sed '$d')
+              echo "create release -> HTTP $code"
+              echo "$detail"
+              case "$code" in
+                2*) ;;
+                *) echo "create release failed (HTTP $code)" >&2; exit 1 ;;
+              esac
+              ;;
           esac
           # A failed asset upload must fail the job, not print-and-pass. Process
           # substitution (not `find | while`) keeps the loop in the current shell
