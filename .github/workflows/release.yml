@@ -71,7 +71,7 @@ jobs:
         working-directory: app/frontend
         run: npm ci
 
-      # Builds NSIS/MSI (Windows), DMG (macOS), deb/AppImage (Linux) per
+      # Builds NSIS/MSI (Windows), DMG (macOS), deb/rpm/AppImage (Linux) per
       # tauri.conf.json bundle.targets. beforeBuildCommand (tsc --noEmit +
       # vite) runs first, resolved against app/frontend's package.json.
       # The CLI must run from the repo root: it discovers tauri.conf.json in
@@ -92,6 +92,7 @@ jobs:
             target/${{ matrix.platform.target }}/release/bundle/msi/*.msi
             target/${{ matrix.platform.target }}/release/bundle/dmg/*.dmg
             target/${{ matrix.platform.target }}/release/bundle/deb/*.deb
+            target/${{ matrix.platform.target }}/release/bundle/rpm/*.rpm
             target/${{ matrix.platform.target }}/release/bundle/appimage/*.AppImage
           if-no-files-found: warn
 
@@ -296,18 +297,24 @@ jobs:
           set -eu
           test -n "$TAG" || { echo "publish needs a version tag input (e.g. v0.1.0)" >&2; exit 1; }
           test -n "$TOKEN" || { echo "GITEE_TOKEN secret not set; aborting publish" >&2; exit 1; }
-          # Reuse an existing release for this tag (e.g. an empty shell left by an
-          # earlier partial run) instead of failing with 400 "release exists".
-          # For a new tag, Gitee requires target_commitish to base the tag on.
-          exists=$(curl -sS -o /dev/null -w '%{http_code}' -X GET \
+          # Resolve the numeric release id. Gitee's asset upload endpoint is
+          # POST /repos/{owner}/{repo}/releases/{id}/attach_files (a tag name or
+          # /assets path returns 404). Reuse an existing release for this tag
+          # (e.g. one left by an earlier partial run) instead of failing with 400.
+          check_resp=$(curl -sS --max-time 60 -w '\n%{http_code}' -X GET \
             "https://gitee.com/api/v5/repos/${OWNER}/${REPO}/releases/tags/${TAG}?access_token=${TOKEN}")
-          echo "check existing release -> HTTP $exists"
-          case "$exists" in
-            2*) echo "release ${TAG} already exists; reusing it for asset upload" ;;
+          check_code=$(printf '%s\n' "$check_resp" | tail -n1)
+          check_body=$(printf '%s\n' "$check_resp" | sed '$d')
+          echo "check existing release -> HTTP $check_code"
+          case "$check_code" in
+            2*)
+              RELEASE_ID=$(printf '%s' "$check_body" | jq -r '.id')
+              echo "release ${TAG} already exists (id=${RELEASE_ID}); reusing it for asset upload"
+              ;;
             *)
-              # Use --data-urlencode so body with spaces/punctuation is encoded safely,
-              # and print HTTP status + response body on failure instead of -sf hiding it.
-              resp=$(curl -sS -w '\n%{http_code}' -X POST "https://gitee.com/api/v5/repos/${OWNER}/${REPO}/releases" \
+              # For a new tag, Gitee requires target_commitish to base the tag on.
+              # --data-urlencode safely encodes body with spaces/punctuation.
+              resp=$(curl -sS --max-time 120 -w '\n%{http_code}' -X POST "https://gitee.com/api/v5/repos/${OWNER}/${REPO}/releases" \
                 --data-urlencode "access_token=${TOKEN}" \
                 --data-urlencode "tag_name=${TAG}" \
                 --data-urlencode "name=LogLume ${TAG}" \
@@ -318,24 +325,39 @@ jobs:
               echo "create release -> HTTP $code"
               echo "$detail"
               case "$code" in
-                2*) ;;
+                2*) RELEASE_ID=$(printf '%s' "$detail" | jq -r '.id') ;;
                 *) echo "create release failed (HTTP $code)" >&2; exit 1 ;;
               esac
               ;;
           esac
-          # A failed asset upload must fail the job, not print-and-pass. Process
-          # substitution (not `find | while`) keeps the loop in the current shell
-          # so the `fail` flag survives to the final gate (final-review N-7).
+          test -n "$RELEASE_ID" && test "$RELEASE_ID" != "null" || { echo "could not resolve Gitee release id" >&2; exit 1; }
+          echo "release id -> ${RELEASE_ID}"
+          # Fetch already-attached filenames so re-publishing a tag skips files
+          # that are already there (no duplicates, no re-uploading large installers).
+          existing=$(curl -sS --max-time 60 \
+            "https://gitee.com/api/v5/repos/${OWNER}/${REPO}/releases/${RELEASE_ID}/attach_files?access_token=${TOKEN}&per_page=100" \
+            | jq -r '.[].name')
+          # Upload each missing installer to /releases/{id}/attach_files.
+          # --max-time keeps a stalled cross-border transfer from hanging for
+          # hours. A failed asset upload must fail the job, not print-and-pass.
+          # Process substitution (not `find | while`) keeps the loop in the
+          # current shell so the `fail` flag survives to the final gate (N-7).
           fail=0
           while IFS= read -r -d '' f; do
-            resp=$(curl -sS -w '\n%{http_code}' -X POST "https://gitee.com/api/v5/repos/${OWNER}/${REPO}/releases/${TAG}/assets" \
+            name=$(basename "$f")
+            if printf '%s\n' "$existing" | grep -Fxq "$name"; then
+              echo "skip ${name} (already attached)"
+              continue
+            fi
+            resp=$(curl -sS --max-time 300 -w '\n%{http_code}' -X POST \
+              "https://gitee.com/api/v5/repos/${OWNER}/${REPO}/releases/${RELEASE_ID}/attach_files" \
               -F "access_token=${TOKEN}" \
               -F "file=@${f}")
             code=$(printf '%s\n' "$resp" | tail -n1)
-            echo "upload $(basename "$f") -> HTTP $code"
+            echo "upload ${name} -> HTTP $code"
             case "$code" in
               2*) ;;
               *) echo "asset upload failed: ${f} (HTTP $code): $resp" >&2; fail=1 ;;
             esac
-          done < <(find artifacts -type f \( -name '*.exe' -o -name '*.msi' -o -name '*.dmg' -o -name '*.deb' -o -name '*.AppImage' -o -name '*.hap' \) -print0)
+          done < <(find artifacts -type f \( -name '*.exe' -o -name '*.msi' -o -name '*.dmg' -o -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' -o -name '*.hap' \) -print0)
           test "$fail" -eq 0 || { echo "one or more Gitee asset uploads failed" >&2; exit 1; }
