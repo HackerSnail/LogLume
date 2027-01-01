@@ -11,7 +11,9 @@ for (const file of ['index.html', 'styles.css', 'site.js']) {
 }
 
 const repository = process.env.GITHUB_REPOSITORY || 'HackerSnail/LogLume';
-const releaseUrl = `https://github.com/${repository}/releases/latest`;
+const giteeOwner = process.env.GITEE_OWNER || 'hackerSnail';
+const giteeRepo = process.env.GITEE_REPO || 'log-lume';
+const releaseUrl = `https://gitee.com/${giteeOwner}/${giteeRepo}/releases/latest`;
 const payload = `window.LOG_LUME_SITE = ${JSON.stringify({
   repository,
   releaseUrl,
