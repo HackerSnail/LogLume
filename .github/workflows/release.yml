@@ -296,18 +296,37 @@ jobs:
           set -eu
           test -n "$TAG" || { echo "publish needs a version tag input (e.g. v0.1.0)" >&2; exit 1; }
           test -n "$TOKEN" || { echo "GITEE_TOKEN secret not set; aborting publish" >&2; exit 1; }
-          curl -sf -X POST "https://gitee.com/api/v5/repos/${OWNER}/${REPO}/releases" \
-            -d "access_token=${TOKEN}" \
-            -d "tag_name=${TAG}" \
-            -d "name=LogLume ${TAG}" \
-            -d "body=M1 editor-core release: streaming large-file open, GBK/GB18030/UTF-16 encodings, literal/regex search."
+          # Gitee requires target_commitish (branch/commit to base the tag on),
+          # otherwise creating a release for a not-yet-existing tag fails.
+          # Use --data-urlencode so body with spaces/punctuation is encoded safely,
+          # and print HTTP status + response body on failure instead of -sf hiding it.
+          resp=$(curl -sS -w '\n%{http_code}' -X POST "https://gitee.com/api/v5/repos/${OWNER}/${REPO}/releases" \
+            --data-urlencode "access_token=${TOKEN}" \
+            --data-urlencode "tag_name=${TAG}" \
+            --data-urlencode "name=LogLume ${TAG}" \
+            --data-urlencode "target_commitish=main" \
+            --data-urlencode "body=M1 editor-core release: streaming large-file open, GBK/GB18030/UTF-16 encodings, literal/regex search.")
+          code=$(printf '%s\n' "$resp" | tail -n1)
+          detail=$(printf '%s\n' "$resp" | sed '$d')
+          echo "create release -> HTTP $code"
+          echo "$detail"
+          case "$code" in
+            2*) ;;
+            *) echo "create release failed (HTTP $code)" >&2; exit 1 ;;
+          esac
           # A failed asset upload must fail the job, not print-and-pass. Process
           # substitution (not `find | while`) keeps the loop in the current shell
           # so the `fail` flag survives to the final gate (final-review N-7).
           fail=0
           while IFS= read -r -d '' f; do
-            curl -sf -X POST "https://gitee.com/api/v5/repos/${OWNER}/${REPO}/releases/${TAG}/assets" \
+            resp=$(curl -sS -w '\n%{http_code}' -X POST "https://gitee.com/api/v5/repos/${OWNER}/${REPO}/releases/${TAG}/assets" \
               -F "access_token=${TOKEN}" \
-              -F "file=@${f}" || { echo "asset upload failed: ${f}" >&2; fail=1; }
+              -F "file=@${f}")
+            code=$(printf '%s\n' "$resp" | tail -n1)
+            echo "upload $(basename "$f") -> HTTP $code"
+            case "$code" in
+              2*) ;;
+              *) echo "asset upload failed: ${f} (HTTP $code): $resp" >&2; fail=1 ;;
+            esac
           done < <(find artifacts -type f \( -name '*.exe' -o -name '*.msi' -o -name '*.dmg' -o -name '*.deb' -o -name '*.AppImage' -o -name '*.hap' \) -print0)
           test "$fail" -eq 0 || { echo "one or more Gitee asset uploads failed" >&2; exit 1; }
