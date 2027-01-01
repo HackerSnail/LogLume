@@ -1,0 +1,101 @@
+name: HarmonyOS signed APP
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master, feat/marketing-site-ci]
+    tags: ["v*"]
+    paths:
+      - .github/workflows/harmony-app.yml
+      - app/harmony/tools/sign-app.py
+
+permissions:
+  contents: read
+
+env:
+  SDK_VERSION: 26.0.1.450
+
+jobs:
+  assemble:
+    name: Build HarmonyOS release APP
+    if: >-
+      github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' ||
+      github.ref == 'refs/heads/feat/marketing-site-ci' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ErBWs/setup-ohos@4dbb63025116eb6165ceac58a4bf47cbdc5ac721 # v2
+        with:
+          version: ${{ env.SDK_VERSION }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build embedded frontend
+        run: |
+          npm ci --prefix app/frontend
+          npm run build:harmony --prefix app/frontend
+      - name: Assemble project with Hvigor
+        working-directory: app/harmony
+        run: |
+          set -euo pipefail
+          cli="$HOME/ohos-sdk/command-line-tools"
+          export DEVECO_SDK_HOME="$cli/sdk"
+          "$cli/tool/node/bin/node" "$cli/hvigor/bin/hvigorw.js" \
+            --mode project -p product=default -p buildMode=release assembleApp --no-daemon
+          test -s build/outputs/default/harmony-default-unsigned.app
+      - uses: actions/upload-artifact@v4
+        with:
+          name: intermediate-unsigned-app
+          path: app/harmony/build/outputs/default/harmony-default-unsigned.app
+          if-no-files-found: error
+          retention-days: 1
+
+  sign:
+    name: Sign and verify AppGallery APP
+    needs: assemble
+    # Keep release keys out of npm, Hvigor, third-party actions and SDK caches.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            app/harmony/tools
+            app/harmony/AppScope
+      - uses: actions/download-artifact@v4
+        with:
+          name: intermediate-unsigned-app
+          path: staging
+      - name: Extract only the signer from the pinned Linux SDK
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          file=ohos-sdk-linux-amd64.tar.gz
+          url="https://github.com/ErBWs/ohos-sdk/releases/download/$SDK_VERSION/$file"
+          for part in aa ab; do
+            curl --fail --silent --show-error --location --retry 3 "$url.$part" -o "$file.$part"
+          done
+          cat "$file.aa" "$file.ab" > "$file"
+          echo "cd9903e97e8bb5326814799b8616d44aa8fd783ed7d4e1680ae2777c93666327  $file" | sha256sum -c -
+          tar -xOzf "$file" --wildcards '*/sdk/default/openharmony/toolchains/lib/hap-sign-tool.jar' > hap-sign-tool.jar
+          test -s hap-sign-tool.jar
+      - name: Sign and verify release bundle
+        env:
+          OHOS_RELEASE_STORE_B64: ${{ secrets.OHOS_RELEASE_STORE_B64 || secrets.HARMONY_SIGN_STORE_P12_B64 }}
+          OHOS_RELEASE_PROFILE_B64: ${{ secrets.OHOS_RELEASE_PROFILE_B64 || secrets.HARMONY_SIGN_PROFILE_P7B_B64 }}
+          OHOS_RELEASE_CERT_B64: ${{ secrets.OHOS_RELEASE_CERT_B64 || secrets.HARMONY_SIGN_CERT_CER_B64 }}
+          OHOS_RELEASE_STORE_PASSWORD: ${{ secrets.OHOS_RELEASE_STORE_PASSWORD || secrets.HARMONY_SIGN_STORE_PASSWORD }}
+          OHOS_RELEASE_KEY_ALIAS: ${{ secrets.OHOS_RELEASE_KEY_ALIAS || secrets.HARMONY_SIGN_KEY_ALIAS }}
+          OHOS_RELEASE_KEY_PASSWORD: ${{ secrets.OHOS_RELEASE_KEY_PASSWORD || secrets.HARMONY_SIGN_KEY_PASSWORD }}
+          OHOS_RELEASE_SIGN_ALG: ${{ secrets.OHOS_RELEASE_SIGN_ALG || secrets.HARMONY_SIGN_SIGN_ALG }}
+        run: |
+          python3 app/harmony/tools/sign-app.py "$RUNNER_TEMP/hap-sign-tool.jar" \
+            staging/harmony-default-unsigned.app LogLume-HarmonyOS-signed.app
+      - name: Upload signed APP for AppGallery
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          archive: false
+          path: LogLume-HarmonyOS-signed.app
+          if-no-files-found: error
