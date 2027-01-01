@@ -90,15 +90,22 @@ VS Code 功能全，但启动和内存开销大，打开 GB 级日志容易把�
 
 ### 快速开始
 
-**安装**：打包目标配在 `app/src-tauri/tauri.conf.json`，覆盖 nsis / msi / dmg / deb / appimage。CHANGELOG 记录过一次 Windows 本地 `tauri build`，产出 NSIS 5.66 MiB、MSI 8.95 MiB；其它平台的发行包以仓库 Releases 页为准。
+**安装**：打包目标配在 `app/src-tauri/tauri.conf.json`，覆盖 nsis / dmg / deb / rpm / appimage。
 
-| 平台 | 产物 | 安装方式 |
+**下载 v0.1.0**：全部安装包托管在 [Gitee Releases](https://gitee.com/hackerSnail/log-lume/releases/tag/v0.1.0)，点击即下、无需登录。
+
+| 平台 | 安装包 | 下载 |
 | --- | --- | --- |
-| Windows 10+ | NSIS `.exe` 安装包 / `.msi` | 双击安装 |
-| macOS | `.dmg` | 拖入 Applications |
-| Linux | `.deb` / `.AppImage` | `sudo apt install ./xxx.deb`；AppImage 加执行权限后运行 |
+| Windows 10+ (x64) | NSIS 安装程序 | [LogLume_0.1.0_x64-setup.exe](https://gitee.com/hackerSnail/log-lume/releases/download/v0.1.0/LogLume_0.1.0_x64-setup.exe) |
+| macOS · Intel (x64) | DMG 镜像 | [LogLume_0.1.0_x64.dmg](https://gitee.com/hackerSnail/log-lume/releases/download/v0.1.0/LogLume_0.1.0_x64.dmg) |
+| macOS · Apple Silicon (arm64) | DMG 镜像 | [LogLume_0.1.0_aarch64.dmg](https://gitee.com/hackerSnail/log-lume/releases/download/v0.1.0/LogLume_0.1.0_aarch64.dmg) |
+| Linux · Debian (amd64) | DEB 包 | [LogLume_0.1.0_amd64.deb](https://gitee.com/hackerSnail/log-lume/releases/download/v0.1.0/LogLume_0.1.0_amd64.deb) |
+| Linux · RPM (x86_64) | RPM 包 | [LogLume-0.1.0-1.x86_64.rpm](https://gitee.com/hackerSnail/log-lume/releases/download/v0.1.0/LogLume-0.1.0-1.x86_64.rpm) |
+| Linux · 通用 (amd64) | AppImage | [LogLume_0.1.0_amd64.AppImage](https://gitee.com/hackerSnail/log-lume/releases/download/v0.1.0/LogLume_0.1.0_amd64.AppImage) |
+| HarmonyOS · arm64 | Stage HAP | [LogLume-Harmony-arm64.hap](https://gitee.com/hackerSnail/log-lume/releases/download/v0.1.0/LogLume-Harmony-arm64.hap) |
+| HarmonyOS · x86_64 | Stage HAP | [LogLume-Harmony-x86_64.hap](https://gitee.com/hackerSnail/log-lume/releases/download/v0.1.0/LogLume-Harmony-x86_64.hap) |
 
-Windows 需要 10 及以上，这是 Tauri v2 与 WebView2 运行时的最低要求。Linux 需要装好 WebKit2GTK 等 Tauri v2 平台前置依赖；macOS 需要 Xcode Command Line Tools。
+Windows 双击 `.exe` 安装；macOS 打开 `.dmg` 拖入 Applications；Linux `.deb` 用 `sudo apt install ./xxx.deb`、`.rpm` 用 `sudo dnf install ./xxx.rpm`、AppImage 加执行权限后运行。Windows 需要 10 及以上，这是 Tauri v2 与 WebView2 运行时的最低要求。Linux 需要装好 WebKit2GTK 等 Tauri v2 平台前置依赖；macOS 需要 Xcode Command Line Tools。
 
 没有打开的文档时，可以从起始页新建、打开或拖入文件，直接使用目录查找、表格和图片转文字。按 `Ctrl+P` 快速打开，输入文件名或目录片段，多个关键词用空格分隔。方向键选择，Enter 打开，Esc 依次清除筛选和关闭。右键或按 Shift+F10 复制路径、在文件夹中显示或移除记录。最多保留 20 条最近记录，另可固定 20 个路径。清空记录会保留固定项，文件本身不受影响。
 
@@ -455,15 +462,22 @@ The full feature list is in [docs/features.md](docs/features.md), design notes i
 
 ### Quick Start
 
-**Install**: bundle targets are configured in `app/src-tauri/tauri.conf.json` (nsis / msi / dmg / deb / appimage). CHANGELOG records one local Windows `tauri build` producing a 5.66 MiB NSIS package and an 8.95 MiB MSI. For other platforms, check the repo's Releases page.
+**Install**: bundle targets are configured in `app/src-tauri/tauri.conf.json` (nsis / dmg / deb / rpm / appimage).
 
-| Platform | Package | Install |
+**Download v0.1.0**: all installers are hosted on [Gitee Releases](https://gitee.com/hackerSnail/log-lume/releases/tag/v0.1.0); click to download, no login required.
+
+| Platform | Package | Download |
 | --- | --- | --- |
-| Windows 10+ | NSIS `.exe` / `.msi` | Run the installer |
-| macOS | `.dmg` | Drag to Applications |
-| Linux | `.deb` / `.AppImage` | `sudo apt install ./xxx.deb`; make the AppImage executable and run it |
+| Windows 10+ (x64) | NSIS installer | [LogLume_0.1.0_x64-setup.exe](https://gitee.com/hackerSnail/log-lume/releases/download/v0.1.0/LogLume_0.1.0_x64-setup.exe) |
+| macOS · Intel (x64) | DMG | [LogLume_0.1.0_x64.dmg](https://gitee.com/hackerSnail/log-lume/releases/download/v0.1.0/LogLume_0.1.0_x64.dmg) |
+| macOS · Apple Silicon (arm64) | DMG | [LogLume_0.1.0_aarch64.dmg](https://gitee.com/hackerSnail/log-lume/releases/download/v0.1.0/LogLume_0.1.0_aarch64.dmg) |
+| Linux · Debian (amd64) | DEB | [LogLume_0.1.0_amd64.deb](https://gitee.com/hackerSnail/log-lume/releases/download/v0.1.0/LogLume_0.1.0_amd64.deb) |
+| Linux · RPM (x86_64) | RPM | [LogLume-0.1.0-1.x86_64.rpm](https://gitee.com/hackerSnail/log-lume/releases/download/v0.1.0/LogLume-0.1.0-1.x86_64.rpm) |
+| Linux · Universal (amd64) | AppImage | [LogLume_0.1.0_amd64.AppImage](https://gitee.com/hackerSnail/log-lume/releases/download/v0.1.0/LogLume_0.1.0_amd64.AppImage) |
+| HarmonyOS · arm64 | Stage HAP | [LogLume-Harmony-arm64.hap](https://gitee.com/hackerSnail/log-lume/releases/download/v0.1.0/LogLume-Harmony-arm64.hap) |
+| HarmonyOS · x86_64 | Stage HAP | [LogLume-Harmony-x86_64.hap](https://gitee.com/hackerSnail/log-lume/releases/download/v0.1.0/LogLume-Harmony-x86_64.hap) |
 
-Windows 10 or later is required by Tauri v2 and the WebView2 runtime. Linux needs WebKit2GTK and the other Tauri v2 prerequisites; macOS needs the Xcode Command Line Tools.
+Run the Windows `.exe` installer; on macOS open the `.dmg` and drag to Applications; on Linux use `sudo apt install ./xxx.deb`, `sudo dnf install ./xxx.rpm`, or make the AppImage executable and run it. Windows 10 or later is required by Tauri v2 and the WebView2 runtime. Linux needs WebKit2GTK and the other Tauri v2 prerequisites; macOS needs the Xcode Command Line Tools.
 
 With no document open, use the start page to open a file, start a draft, search a folder, inspect a table or transcribe an image. Press `Ctrl+P` to find open tabs, pinned files and recent paths. Separate terms with spaces and use the arrow keys and Enter to open a result. Right-click or press Shift+F10 to copy the path, reveal the file or remove a history entry. Clearing the 20-entry history keeps your pins (up to 20) and never deletes a file.
 
