@@ -47,7 +47,33 @@ def run_tool(jar, task, *args):
     require(result.returncode == 0, f"SDK {task} failed. Check the release certificate, profile, keystore, alias and passwords.")
 
 
-def check_profile(jar, profile, certs, app, work):
+def reissued_chain(chain, leaf, work):
+    """Accept a reissued leaf only for the same identity and verified CA chain."""
+    # AppGallery exports the root, intermediate and release certificate in order.
+    require(len(chain) == 3, "Expected the AppGallery certificate chain")
+    root, issuer = work / "root.pem", work / "issuer.pem"
+    root.write_text(chain[0] + "\n", encoding="ascii")
+    issuer.write_text(chain[1] + "\n", encoding="ascii")
+    env = {k: v for k, v in os.environ.items() if not k.startswith(PREFIX)}
+
+    def openssl(pem, *args):
+        result = subprocess.run(["openssl", *args], env=env, input=pem.encode("ascii"),
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        require(result.returncode == 0, "Release certificate chain validation failed")
+        return result.stdout
+
+    def identity(pem):
+        openssl(pem, "verify", "-trusted", root, "-untrusted", issuer)
+        return openssl(pem, "x509", "-noout", "-pubkey", "-issuer", "-subject", "-nameopt", "RFC2253")
+
+    replacement = ssl.DER_cert_to_PEM_cert(leaf)
+    require(identity(chain[2] + "\n") == identity(replacement),
+            "Release profile and certificate use different identities or keys")
+    print("Using the reissued certificate from the verified AppGallery profile")
+    return [chain[0], chain[1], replacement.strip()]
+
+
+def check_profile(jar, profile, certs, app, work, *, prepare=False):
     report = work / "verified.json"
     run_tool(jar, "verify-profile", "-inFile", profile, "-outFile", report)
     result = json.loads(report.read_text(encoding="utf-8"))
@@ -62,6 +88,9 @@ def check_profile(jar, profile, certs, app, work):
     chain = re.findall(r"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----",
                        certs.read_text(encoding="utf-8"), re.S)
     leaf = ssl.PEM_cert_to_DER_cert(info["distribution-certificate"].strip())
+    if prepare and leaf not in [ssl.PEM_cert_to_DER_cert(c) for c in chain]:
+        chain = reissued_chain(chain, leaf, work)
+        certs.write_text("\n".join(chain) + "\n", encoding="ascii")
     require(leaf in [ssl.PEM_cert_to_DER_cert(c) for c in chain],
             "The certificate does not match the distribution certificate in the profile")
 
@@ -74,7 +103,7 @@ def sign(jar, source, target, app, work):
         value = os.environ[PREFIX + name + "_B64"]
         (work / filename).write_bytes(base64.b64decode("".join(value.split()), validate=True))
     profile, certs = work / "release.p7b", work / "release.cer"
-    check_profile(jar, profile, certs, app, work)
+    check_profile(jar, profile, certs, app, work, prepare=True)
     run_tool(jar, "sign-app", "-mode", "localSign",
              "-keystoreFile", work / "store.p12", "-keystorePwd", os.environ[PREFIX + "STORE_PASSWORD"],
              "-keyAlias", os.environ[PREFIX + "KEY_ALIAS"], "-keyPwd", os.environ[PREFIX + "KEY_PASSWORD"],
