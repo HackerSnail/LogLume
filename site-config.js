@@ -1,1 +1,1 @@
-window.LOG_LUME_SITE = {"repository":"HackerSnail/LogLume","releaseUrl":"https://github.com/HackerSnail/LogLume/releases/latest","githubReleaseUrl":"https://github.com/HackerSnail/LogLume/releases/latest","giteeReleaseUrl":"https://gitee.com/hackerSnail/log-lume/releases","version":"feat/marketing-site-ci"};
+window.LOG_LUME_SITE = {"repository":"HackerSnail/LogLume","releaseUrl":"https://gitee.com/hackerSnail/log-lume/releases/latest","version":"development"};
